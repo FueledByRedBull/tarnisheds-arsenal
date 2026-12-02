@@ -9,11 +9,13 @@
   }
 }
 
-/* Below 1500px the query line keeps every token on one row: sentence joiners and profile version
-   numbers (also under Model coverage) give way first. The version only leaves the screen: it
-   stays in each profile radio's accessible name. The Ctrl K hint stays down to 1200px. */
+/* Below 1500px the query line keeps every token on one row: sentence joiners, profile version
+   numbers (also under Model coverage) and the Ctrl K hint (also in its tooltip and
+   aria-keyshortcuts) give way first. The version only leaves the screen: it stays in each
+   profile radio's accessible name. */
 @media (max-width: 1500px) {
-  .strip-joiner {
+  .strip-joiner,
+  .strip-palette kbd {
     display: none;
   }
 
@@ -27,13 +29,12 @@
   }
 }
 
-@media (max-width: 1199px) {
-  .strip-palette kbd {
+@media (max-width: 1320px) {
+  /* The mark alone carries the brand (the group is named), leaving the width to the query. */
+  .strip-brand span {
     display: none;
   }
-}
 
-@media (max-width: 1320px) {
   .desktop-shell {
     grid-template-columns: minmax(0, 1fr) 300px;
   }
