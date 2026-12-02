@@ -618,7 +618,7 @@ textarea {
 .inspector-actions button,
 .loadout-tradeoffs button,
 .header-controls button,
-.result-scroll-actions button,
+.result-scroll-actions > button,
 .inline-lock,
 .matrix-toolbar button,
 .saved-build-tools button,
@@ -930,7 +930,18 @@ textarea {
 }
 .tradeoff-table th:first-child, .tradeoff-table td:first-child { text-align: left; }
 .tradeoff-table caption { text-align: left; padding: 6px 0; color: var(--text-muted); }
-.tradeoff-table tr.selected { background: color-mix(in srgb, var(--selected) 9.4%, transparent); }
+/* The chosen option reads as selected at a glance: a teal bar, tint and filled button. */
+.tradeoff-table tr.selected {
+  background: color-mix(in srgb, var(--selected) 14%, transparent);
+  box-shadow: inset 3px 0 0 var(--selected);
+}
+.tradeoff-table tr.selected td { color: var(--text-strong); font-weight: 600; }
+.loadout-tradeoffs .tradeoff-table button[aria-pressed="true"] {
+  color: var(--on-accent);
+  background: var(--selected);
+  border-color: var(--selected);
+  font-weight: 700;
+}
 .tradeoff-all, .tradeoff-plot { min-width: 0; overflow-x: auto; }
 .tradeoff-plot { margin: 12px 0; }
 .tradeoff-plot figcaption { display: grid; gap: 4px; margin-bottom: 12px; }
@@ -951,6 +962,23 @@ textarea {
 }
 .compare-deltas td.positive { color: var(--success); font-weight: 600; }
 .compare-deltas td.negative { color: color-mix(in srgb, var(--danger) 65%, var(--danger-ink)); font-weight: 600; }
+
+/* Each cell is the build's value, with its change from the baseline under it. */
+.compare-deltas .delta-value {
+  display: block;
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.compare-deltas .delta-change {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--text-label);
+}
+
+.compare-deltas .baseline-row > * {
+  background: var(--surface-raised);
+}
 
 .tradeoff-controls label {
   margin: 0;
@@ -1141,28 +1169,43 @@ textarea {
   color: var(--text-muted);
 }
 
-.result-scroll-actions button {
-  width: 34px;
-  height: 34px;
+/* Only the toolbar's own buttons: the Export panel's choices are its descendants too. */
+.result-scroll-actions > button {
+  min-width: 34px;
+  height: 32px;
+  white-space: nowrap;
 }
 
-.result-scroll-actions .export-csv-button,
-.result-scroll-actions .column-guide-trigger {
-  width: auto;
+.result-scroll-actions > .export-csv-button,
+.result-scroll-actions > .reverse-order-button {
   padding: 0 11px;
-  white-space: nowrap;
-  height: 32px;
   color: var(--text);
   background: color-mix(in srgb, var(--surface-raised) 78%, transparent);
 }
 
-.result-scroll-actions button:disabled {
+.export-choices button {
+  min-height: 36px;
+  padding: 6px 10px;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--line-control);
+  border-radius: 4px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.export-choices button:hover {
+  color: var(--text-strong);
+  border-color: var(--accent-quiet);
+}
+
+.result-scroll-actions > button:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
 
 .header-controls button,
-.result-scroll-actions button,
+.result-scroll-actions > button,
 .inline-lock {
   display: inline-flex;
   align-items: center;
@@ -1174,7 +1217,7 @@ textarea {
 }
 
 .header-controls button:hover,
-.result-scroll-actions button:hover,
+.result-scroll-actions > button:hover,
 .inline-lock:hover {
   color: var(--text-strong);
   border-color: var(--accent-quiet);
@@ -1863,7 +1906,8 @@ textarea {
   column-gap: 14px;
 }
 
-button.about-trigger {
+/* Every help link ("How it works", "Column guide") looks the same: quiet underlined text. */
+button.help-trigger {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1873,11 +1917,15 @@ button.about-trigger {
   color: var(--text-muted);
   background: none;
   border: 0;
+  font-family: inherit;
   font-size: var(--text-note);
+  font-weight: 400;
+  text-decoration: underline dotted color-mix(in srgb, currentColor 55%, transparent);
+  text-underline-offset: 3px;
   cursor: pointer;
 }
 
-.about-trigger:hover {
+button.help-trigger:hover {
   color: var(--accent-ink);
 }
 
@@ -1995,6 +2043,25 @@ button.about-trigger {
 }
 
 .path-selected-point { fill: var(--path-color); }
+
+/* Affinity Watch's inspected level, drawn like Paths' cursor. */
+.affinity-cursor {
+  stroke: var(--line-strong);
+  stroke-width: 1;
+  stroke-dasharray: 3 5;
+  vector-effect: non-scaling-stroke;
+}
+
+.affinity-selected-point {
+  stroke: var(--surface-panel);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.affinity-inspect-control,
+.affinity-point-summary {
+  margin: 10px 0 0;
+}
 
 .path-y-axis {
   position: absolute;
@@ -2621,6 +2688,7 @@ button.about-trigger {
 
 /* Before a first run, each workspace says what it will show and how to start it. */
 .affinity-chart-empty,
+.affinity-fixed-note,
 .path-plan-empty {
   display: grid;
   place-content: center;
@@ -2631,13 +2699,20 @@ button.about-trigger {
   text-align: center;
 }
 
-.path-plan-empty {
+.path-plan-empty,
+.affinity-fixed-note {
   margin: 14px 18px 18px;
   background: var(--surface-raised);
   border-radius: 4px;
 }
 
+.affinity-fixed-note span {
+  max-width: 60ch;
+  margin-inline: auto;
+}
+
 .affinity-chart-empty strong,
+.affinity-fixed-note strong,
 .path-plan-empty strong {
   color: var(--text-strong);
   font-family: var(--font-display);
@@ -2729,7 +2804,7 @@ textarea:hover {
 .segmented button,
 .inspector-actions button,
 .header-controls button,
-.result-scroll-actions button,
+.result-scroll-actions > button,
 .inline-lock,
 .clear-locks {
   border-radius: 4px;
@@ -2926,14 +3001,16 @@ textarea:hover {
   gap: 8px;
 }
 
+/* A filled field-like control, so it still reads as the type-to-edit box once its words give way
+   to the icon and Ctrl K. */
 .strip-palette {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   min-height: 34px;
-  padding: 4px 10px;
-  color: var(--text-muted);
-  background: transparent;
+  padding: 4px 6px 4px 10px;
+  color: var(--text);
+  background: var(--surface-raised);
   border: 1px solid var(--line-control);
   border-radius: 6px;
   font-size: var(--text-note);
@@ -2943,6 +3020,31 @@ textarea:hover {
 .strip-palette:hover:not(:disabled) {
   color: var(--text-strong);
   border-color: var(--line-strong);
+}
+
+.strip-palette kbd {
+  background: var(--surface-panel);
+}
+
+.strip-palette kbd::before {
+  content: "Ctrl K";
+}
+
+/* Every query token opens a picker; the chevron says so without relying on hover. */
+.strip-token::after {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin: -3px 1px 0 -1px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  opacity: 0.55;
+  transform: rotate(45deg);
+}
+
+.strip-token:disabled::after {
+  opacity: 0;
 }
 
 .strip-palette kbd,
@@ -3498,6 +3600,11 @@ textarea:hover {
 .palette-results li.active {
   background: color-mix(in srgb, var(--selected) 16%, transparent);
   box-shadow: inset 2px 0 0 var(--selected);
+}
+
+/* The faint label loses contrast on the teal tint, so the highlighted row lifts it. */
+.palette-results li.active .palette-group {
+  color: var(--text-muted);
 }
 
 .palette-group {
@@ -4061,12 +4168,12 @@ textarea:hover {
   border-style: dashed;
 }
 
-.tab-note {
-  align-self: center;
-  margin-left: 6px;
-  color: var(--text-muted);
-  font-size: var(--text-note);
-  white-space: nowrap;
+/* Why the analysis tabs are locked, said in Rankings, where the next step happens. */
+.rankings-panel .workspace-header small.workspace-lock-reason {
+  margin-top: 4px;
+  padding-left: 8px;
+  color: var(--text);
+  border-left: 2px solid var(--info);
 }
 
 /* Pins land on the Compare tab, so its count pops when one is added or removed. */
@@ -4343,10 +4450,43 @@ textarea:hover {
   font-weight: 500;
 }
 
-.empty-state .inline-lock {
-  width: auto;
+.empty-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
   margin-top: 12px;
+}
+
+.empty-state .inline-lock,
+.empty-state .empty-state-primary {
+  width: auto;
+  min-height: 34px;
   padding: 8px 12px;
+}
+
+.empty-state .empty-state-primary {
+  color: var(--on-accent);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  font-weight: 700;
+}
+
+.empty-state .empty-state-primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+
+.empty-state .empty-state-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.empty-state-note {
+  flex-basis: 100%;
+  color: var(--text-muted);
+  font-size: var(--text-note);
 }
 
 button[aria-pressed="true"],
@@ -4506,31 +4646,54 @@ summary:focus-visible {
 
 /* Build Detail reads as rows: a named header, the numbers that matter set large, then
    label and value pairs separated by hairlines. Token grids keep their full width. */
-.selection-detail > .inspector-actions.stacked {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
-  margin-bottom: 10px;
+/* Build actions: one full-width primary (it searches), then same-size buttons two per row, so
+   every action sits in the same place whichever ones apply. */
+.selection-detail > .build-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 12px;
 }
 
-.selection-detail > .inspector-actions button {
-  flex: 0 0 auto;
-  min-height: 30px;
-  padding: 4px 8px;
-  color: var(--accent);
-  background: transparent;
-  border: 0;
+.selection-detail > .build-actions > small,
+.selection-detail > .build-actions > .build-action-primary,
+.selection-detail > .build-actions > .build-action-wide {
+  grid-column: 1 / -1;
+}
+
+.selection-detail > .build-actions button {
+  min-height: 34px;
+  padding: 5px 9px;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--line-control);
+  border-radius: 6px;
   font-size: var(--text-note);
+  font-weight: 600;
 }
 
-.selection-detail > .inspector-actions button:hover:not(:disabled) {
-  color: var(--accent-strong);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-
-.selection-detail > .inspector-actions button[aria-pressed="true"] {
+.selection-detail > .build-actions button:hover:not(:disabled) {
   color: var(--text-strong);
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: var(--line-strong);
+}
+
+.selection-detail > .build-actions .build-action-primary {
+  color: var(--on-accent);
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 700;
+}
+
+.selection-detail > .build-actions .build-action-primary:hover:not(:disabled) {
+  color: var(--on-accent);
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+
+.selection-detail > .build-actions button[aria-pressed="true"] {
+  color: var(--text-strong);
+  background: color-mix(in srgb, var(--selected) 18%, var(--surface-raised));
+  border-color: var(--selected);
 }
 
 .inspector .detail-block {
@@ -4789,12 +4952,13 @@ summary:focus-visible {
 }
 
 /* Keyboard shortcut sheet: the palette's dialog treatment with a two-column list. */
+/* Centred with a 24px margin at any window height; the heading stays put while the list scrolls. */
 .shortcuts-dialog {
   width: min(560px, calc(100vw - 32px));
-  max-height: calc(100vh - 48px);
-  margin: 10vh auto auto;
-  padding: 0 0 8px;
-  overflow: auto;
+  max-height: calc(100dvh - 48px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
   color: var(--text);
   background: var(--surface-raised);
   border: 1px solid var(--line-strong);
@@ -4802,7 +4966,24 @@ summary:focus-visible {
   box-shadow: 0 24px 64px var(--shadow);
 }
 
+.shortcuts-dialog:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+
+.shortcuts-body {
+  min-height: 0;
+  padding-bottom: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.shortcuts-body:focus-visible {
+  outline-offset: -2px;
+}
+
 .shortcuts-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;

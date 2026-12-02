@@ -6,7 +6,7 @@ import { AnalysisFailure, AnalysisProgress, PreviousRunLabel } from "../shared/A
 import { chartX, chartY, contiguousMetricSegments, niceTicks, paddedMetricDomain } from "../../lib/chart";
 import { PATH_RUN, useAnalysisRun, useBuiltRequest } from "../../lib/hooks";
 import { statLine } from "../../lib/combat-stats";
-import { fixed1 } from "../../lib/format";
+import { fixed1, signed1 as signed } from "../../lib/format";
 import { objectiveLabel, objectiveUnit } from "../../lib/objectives";
 import { clampHorizon, stableSignature } from "../../lib/session";
 import { useDesktopStore } from "../../lib/state";
@@ -22,7 +22,6 @@ import { levelPlan, levelRange, type PlanLevel, type PlanStep } from "./path-pla
 const PATH_LANES = { selected: "Selected", compare: "Compare" } as const;
 type LaneId = keyof typeof PATH_LANES;
 const laneLabel = (path: PathPreviewDto) => PATH_LANES[path.title as LaneId];
-const signed = (value: number) => `${value < 0 ? "−" : "+"}${fixed1(Math.abs(value))}`;
 
 export function PathsView() {
   const catalog = useDesktopStore((state) => state.catalog);

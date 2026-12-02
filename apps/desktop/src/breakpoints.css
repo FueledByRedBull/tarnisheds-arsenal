@@ -9,12 +9,11 @@
   }
 }
 
-/* Below 1500px the query line keeps every token on one row: sentence joiners, profile version
-   numbers (also under Model coverage) and the Ctrl K hint (also in its tooltip) give way first.
-   The version only leaves the screen: it stays in each profile radio's accessible name. */
+/* Below 1500px the query line keeps every token on one row: sentence joiners and profile version
+   numbers (also under Model coverage) give way first. The version only leaves the screen: it
+   stays in each profile radio's accessible name. The Ctrl K hint stays down to 1200px. */
 @media (max-width: 1500px) {
-  .strip-joiner,
-  .strip-palette kbd {
+  .strip-joiner {
     display: none;
   }
 
@@ -25,6 +24,12 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+}
+
+@media (max-width: 1199px) {
+  .strip-palette kbd {
+    display: none;
   }
 }
 

@@ -9,6 +9,7 @@ import { catalogVersion } from "../lib/preset-activation";
 import { CUSTOM_STATS_CLASS, rowFingerprint } from "../lib/session";
 import { persistProfileQueries, useDesktopStore } from "../lib/state";
 import { WorkspaceTab } from "../lib/types";
+import { WORKSPACE_LOCK_REASON_ID, workspaceLockReason } from "../lib/workspace-lock";
 import { AffinityWatchView } from "../features/affinity-watch/AffinityWatchView";
 import { QueryStrip } from "../features/query-strip/QueryStrip";
 import { Popover } from "../features/shared/Popover";
@@ -277,12 +278,11 @@ function WorkspaceTabs({ ready, classBudget }: { ready: boolean; classBudget: bo
     const unsupportedBudget = id !== "rankings" && (!classBudget || customStats);
     return { requiresSelection, unsupportedBudget, disabled: !ready || requiresSelection || unsupportedBudget };
   };
-  // Why the analysis tabs are unavailable, said once beside them rather than only on hover.
-  const lockReason = !ready ? null
-    : !classBudget ? "Needs verified class budgets"
-      : customStats ? "Choose a class to unlock"
-      : resultsStale && selected ? "Update results to unlock"
-        : !selected ? "Search and select a build to unlock" : null;
+  // Why the analysis tabs are unavailable is said once in Rankings, beside its results, and
+  // each locked tab points to that sentence.
+  const lockReason = ready
+    ? workspaceLockReason({ classBudget, customStats, hasSelection: Boolean(selected), resultsStale })
+    : null;
 
   // Ctrl+1 to Ctrl+4 follow the tab order, and only reach tabs that are currently available.
   const onTabShortcut = useEffectEvent((event: KeyboardEvent) => {
@@ -364,7 +364,7 @@ function WorkspaceTabs({ ready, classBudget }: { ready: boolean; classBudget: bo
             aria-keyshortcuts={`Control+${index + 1}`}
             aria-describedby={[
               id === "compare" && pinnedCount ? "compare-pinned-count" : null,
-              disabled && lockReason ? "tab-lock-reason" : null,
+              disabled && lockReason ? WORKSPACE_LOCK_REASON_ID : null,
             ].filter(Boolean).join(" ") || undefined}
             onClick={() => setWorkspace(id)}
             title={unsupportedBudget ? "Requires verified profile class budgets" : requiresSelection ? `${label} requires a current selected ranking` : `${label} (Ctrl+${index + 1})`}
@@ -380,7 +380,6 @@ function WorkspaceTabs({ ready, classBudget }: { ready: boolean; classBudget: bo
           </button>
         );
       })}
-      {lockReason ? <span className="tab-note" id="tab-lock-reason">{lockReason}</span> : null}
     </nav>
   );
 }

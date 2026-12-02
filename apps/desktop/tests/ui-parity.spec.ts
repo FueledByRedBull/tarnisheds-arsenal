@@ -192,7 +192,10 @@ test("profile switch isolates results and explains Convergence coverage", async 
   for (const name of ["Compare", "Paths", "Affinity Watch"]) {
     await expect(page.getByRole("navigation").getByRole("button", { name, exact: true })).toBeDisabled();
   }
-  await expect(page.getByText("Choose a class to unlock", { exact: true })).toBeVisible();
+  // The reason sits beside Rankings, and each locked tab points at it.
+  const lockReason = "Compare, Paths and Affinity Watch need a starting class. Choose a class to unlock them.";
+  await expect(page.getByText(lockReason, { exact: true })).toBeVisible();
+  await expect(page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true })).toHaveAccessibleDescription(lockReason);
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByText("4 ranked rows")).toBeVisible();
   // No row has modeled skill damage, so the column is replaced by one note in the header.

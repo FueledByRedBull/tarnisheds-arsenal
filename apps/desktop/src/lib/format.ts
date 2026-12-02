@@ -23,6 +23,17 @@ export function fixed1(value: number | null | undefined): string {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
 }
 
+/**
+ * A change with its sign, as fixed1 rounds it: "+12.5", "−110" (a true minus sign), and "+0" for
+ * anything that rounds to zero. The sign is never doubled, as "+-110" would be. A missing value
+ * reads "-", as in fixed1.
+ */
+export function signed1(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "-";
+  const magnitude = fixed1(Math.abs(value));
+  return `${value < 0 && magnitude !== "0" ? "−" : "+"}${magnitude}`;
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "object" && error !== null && "message" in error && typeof error.message === "string") {

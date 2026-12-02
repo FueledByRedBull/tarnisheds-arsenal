@@ -1,10 +1,12 @@
-import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, CircleHelp, Download, LockKeyhole, Pin, RefreshCcw } from "lucide-react";
-import { memo, ReactNode, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Download, Info, LockKeyhole, Pin, RefreshCcw } from "lucide-react";
+import { memo, ReactNode, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { downloadText, rankingsCsvFilename, rankingsToCsv } from "../../lib/csv";
 import { activeMinimumCount, hasCombatStatLocks } from "../../lib/combat-stats";
 import { compactNumber, errorMessage, fixed1 } from "../../lib/format";
 import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel } from "../../lib/objectives";
-import { buildOptimizeRequest, rowFingerprint, upgradeCapPatch, usesFixedStats } from "../../lib/session";
+import { buildOptimizeRequest, CUSTOM_STATS_CLASS, rowFingerprint, upgradeCapPatch, usesFixedStats } from "../../lib/session";
+import { WORKSPACE_LOCK_REASON_ID, workspaceLockReason } from "../../lib/workspace-lock";
+import { resetWeaponFiltersPatch } from "../query-strip/QueryEditors";
 import { EASE_OUT, reducedMotion, settleRanking } from "../../lib/motion";
 import { RankedEntry, RankMovement, RankSortKey, rankMovements, sortRanked } from "../../lib/ranking-view";
 import { useDesktopStore, useLoadedCatalog } from "../../lib/state";
@@ -83,6 +85,12 @@ export function RankingsBoard() {
   const skillColumn = rows.length === 0 || rows.some((row) => hasAowDamage(row, aowSupported));
   const gridClass = `${objective !== "max_ar" ? "with-score" : ""} ${skillColumn ? "" : "no-skill"}`;
   const { separateUpgradeCaps, scadutreeScaling: scadutreeAvailable, extendedScalingGrades } = catalog.dataManifest.rules;
+  const lockReason = workspaceLockReason({
+    classBudget: catalog.dataManifest.capabilities.classBudget,
+    customStats: request.className === CUSTOM_STATS_CLASS,
+    hasSelection: liveSelected !== null,
+    resultsStale,
+  });
 
   // Any input or profile change cancels an export; exportCsv cancels it on leaving Rankings.
   useEffect(() => () => exportController.current?.abort(), [catalog, request, lockedStatMode, searchGeneration]);
@@ -315,6 +323,11 @@ export function RankingsBoard() {
       pushNotice({ scope: "rankings", tone: "warning", message: `No legal ${weaponName} +${upgrade} build fits your retained character constraints. Review your stat locks, floors, and available level budget, then search again.` });
     }
   }
+  // Clears what narrows the weapon pool (saved profile filters stay) and searches again.
+  function resetFiltersAndSearch() {
+    patchRequest(resetWeaponFiltersPatch(useDesktopStore.getState().request));
+    void runSearchFromStore();
+  }
   // Offered only where the profile's data has the example's weapon and affinity.
   const starterExample = catalog.weaponNames.includes(STARTER_EXAMPLE.weaponName) && catalog.affinityNames.includes(STARTER_EXAMPLE.affinity)
     ? () => void runStarterExample() : null;
@@ -330,35 +343,40 @@ export function RankingsBoard() {
     <section className="workspace-panel rankings-panel" ref={panel} data-offstage={shown ? undefined : ""}>
       <div className="workspace-header">
         <div>
-          <h1>Rankings</h1>
+          <div className="workspace-title-row">
+            <h1>Rankings</h1>
+            <Popover
+              label="Column guide"
+              trigger={<><Info size={13} aria-hidden="true" />Column guide</>}
+              triggerLabel="Column guide"
+              triggerClassName="help-trigger"
+              panelClassName="editor-panel column-guide-panel"
+            >
+              <dl className="editor-body column-guide">
+                {COLUMN_GUIDE.map(([key, term, definition]) => (
+                  <div key={key}><dt>{term}</dt><dd id={guideId(key)}>{definition}</dd></div>
+                ))}
+              </dl>
+            </Popover>
+          </div>
           {rows.length ? <span>{rows.length} ranked {rows.length === 1 ? "row" : "rows"}</span> : null}
           {isSearching ? <small id="export-search-hint">Export CSV is available when the search finishes.</small> : null}
           {skillColumn ? null : <small>Skill damage isn't modeled for these results.</small>}
+          {lockReason ? <small className="workspace-lock-reason" id={WORKSPACE_LOCK_REASON_ID}>{lockReason}</small> : null}
         </div>
         <div className="result-scroll-actions">
-          <Popover
-            label="Column guide"
-            trigger={<><CircleHelp size={15} aria-hidden="true" /><span>Column guide</span></>}
-            triggerLabel="Column guide"
-            triggerClassName="column-guide-trigger"
-            panelClassName="editor-panel column-guide-panel"
-          >
-            <dl className="editor-body column-guide">
-              {COLUMN_GUIDE.map(([key, term, definition]) => (
-                <div key={key}><dt>{term}</dt><dd id={guideId(key)}>{definition}</dd></div>
-              ))}
-            </dl>
-          </Popover>
           <button
             type="button"
+            className="reverse-order-button"
             title="Reverse the current order; click again to restore it"
             aria-pressed={sort.reverse}
             onClick={() => setSort((current) => ({ ...current, reverse: !current.reverse }))}
           >
-            <ArrowDownUp size={15} />
-            <span className="sr-only">{sort.key === "rank"
-              ? sort.reverse ? "Show best rank first" : "Show lowest rank first"
-              : sort.reverse ? "Show highest first" : "Show lowest first"}</span>
+            <ArrowDownUp size={15} aria-hidden="true" />
+            {/* Names what a click shows next; the visible part is the whole name minus "Show". */}
+            <span><span className="sr-only">Show </span>{sort.key === "rank"
+              ? sort.reverse ? "Best rank first" : "Lowest rank first"
+              : sort.reverse ? "Highest first" : "Lowest first"}</span>
           </button>
           {horizontalScroll.overflow ? (
             <>
@@ -386,7 +404,8 @@ export function RankingsBoard() {
             >
               {(close) => (
                 <div className="editor-body">
-                  <div className="export-choices" role="group" aria-label="Rows to export">
+                  <strong id="export-choices-title">Rows to export</strong>
+                  <div className="export-choices" role="group" aria-labelledby="export-choices-title">
                     {[25, 100, 500, 2000].map((limit) => (
                       <button type="button" key={limit} onClick={() => { close(); void exportCsv(limit); }}>
                         {limit === 2000 ? "2,000 rows (max)" : `${limit} rows`}
@@ -463,6 +482,7 @@ export function RankingsBoard() {
               ) : (
                 searched
                   ? <NoMatchRows constraints={activeConstraints(request, lockedStatMode, usesFixedStats(catalog, request.className))}
+                    onResetFilters={weaponFiltersActive(request) ? resetFiltersAndSearch : null}
                     onExample={starterExample} busy={isExporting} classBudget={!usesFixedStats(catalog, request.className)} />
                   : <EmptyRows onExample={starterExample} busy={isExporting} classBudget={!usesFixedStats(catalog, request.className)} />
               )}
@@ -764,8 +784,22 @@ function activeConstraints(request: OptimizeRequestDto, lockedStatMode: boolean,
   ].filter((entry): entry is string => entry !== null);
 }
 
+// Whether the weapon, affinity, skill, type or reinforcement choices narrow the search. Saved
+// profile filters are not weapon filters: resetting the weapon filters keeps them.
+function weaponFiltersActive(request: OptimizeRequestDto): boolean {
+  return Boolean(request.weaponName || request.affinity || request.aowName || request.weaponTypeKey)
+    || request.somberFilter !== "all"
+    || request.filters.entries.some((entry) => entry.dimension !== "coverage");
+}
+
 // A finished search with no rows: the constraint to relax is the answer, not the first-run prompt.
-function NoMatchRows({ constraints, onExample, busy, classBudget }: { constraints: string[]; onExample: (() => void) | null; busy: boolean; classBudget: boolean }) {
+function NoMatchRows({ constraints, onResetFilters, onExample, busy, classBudget }: {
+  constraints: string[];
+  onResetFilters: (() => void) | null;
+  onExample: (() => void) | null;
+  busy: boolean;
+  classBudget: boolean;
+}) {
   return (
     <div className="empty-state" role="status">
       <strong>No legal setup fits this query</strong>
@@ -775,7 +809,16 @@ function NoMatchRows({ constraints, onExample, busy, classBudget }: { constraint
           ? `Relax ${constraints.length === 1 ? constraints[0] : `${constraints.slice(0, -1).join(", ")} or ${constraints.at(-1)}`}, or raise the level, then search again.`
           : "Raise the level so a weapon's requirements fit, then search again."}
       </span>
-      {classBudget && onExample ? <StarterButton onExample={onExample} busy={busy} /> : null}
+      {onResetFilters || (classBudget && onExample) ? (
+        <div className="empty-state-actions">
+          {onResetFilters ? (
+            <button className="empty-state-primary" type="button" onClick={onResetFilters} disabled={busy}>
+              Reset weapon filters and search
+            </button>
+          ) : null}
+          {classBudget && onExample ? <StarterButton onExample={onExample} busy={busy} /> : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -789,21 +832,22 @@ function EmptyRows({ onExample, busy, classBudget }: { onExample: (() => void) |
         {classBudget ? "Set your class and stats above, then press Search (Ctrl+Enter)." : "Enter your combat stats above, then press Search (Ctrl+Enter)."}
         {" "}Every legal weapon, affinity and skill is ranked unless you narrow the loadout.
       </span>
-      {classBudget && onExample ? <StarterButton onExample={onExample} busy={busy} /> : null}
+      {classBudget && onExample ? <div className="empty-state-actions"><StarterButton onExample={onExample} busy={busy} /></div> : null}
     </div>
   );
 }
 
+// The example replaces part of the query, so the button says which part before it is pressed.
 function StarterButton({ onExample, busy }: { onExample: () => void; busy: boolean }) {
+  const noteId = useId();
   return (
-    <button
-      className="inline-lock"
-      type="button"
-      onClick={onExample}
-      disabled={busy}
-      title="Keeps your stats, minimums, locks and world settings"
-    >
-      Try an {STARTER_EXAMPLE.weaponName} +{STARTER_EXAMPLE.upgrade} example
-    </button>
+    <>
+      <button className="inline-lock" type="button" onClick={onExample} disabled={busy} aria-describedby={noteId}>
+        Try an {STARTER_EXAMPLE.weaponName} +{STARTER_EXAMPLE.upgrade} example
+      </button>
+      <small className="empty-state-note" id={noteId}>
+        Replaces your weapon, upgrade and objective; keeps your stats, minimums, locks and world settings.
+      </small>
+    </>
   );
 }

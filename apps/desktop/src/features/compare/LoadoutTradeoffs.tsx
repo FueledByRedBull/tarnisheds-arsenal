@@ -353,33 +353,35 @@ function TradeoffPlot({
   const maxAr = Math.max(...arValues);
   const minBleed = Math.min(...bleedValues);
   const maxBleed = Math.max(...bleedValues);
+  // Points sit inside the axes with a margin, and the value labels sit outside them, so neither a
+  // point nor its focus ring ever lands on an axis line or a label.
+  const x = (ar: number) => PLOT.left + ratio(ar, minAr, maxAr) * (PLOT.right - PLOT.left);
+  const y = (bleed: number) => PLOT.bottom - ratio(bleed, minBleed, maxBleed) * (PLOT.bottom - PLOT.top);
   return (
     <figure className="tradeoff-plot">
       <figcaption>
         <strong>Exact points</strong>
         <small>AR horizontal / bleed vertical. {current ? "Outlined square: current allocation." : "Current allocation is not shown without a matching evaluated result."}</small>
       </figcaption>
-      <svg viewBox="0 0 1000 230" role="group" aria-label="Bleed buildup against AR; selectable trade-off points">
-        <line x1="42" x2="42" y1="16" y2="196" className="tradeoff-axis" />
-        <line x1="42" x2="980" y1="196" y2="196" className="tradeoff-axis" />
-        <text x="42" y="218" className="tradeoff-axis-label">{fixed1(minAr)} AR</text>
-        <text x="980" y="218" textAnchor="end" className="tradeoff-axis-label">{fixed1(maxAr)} AR</text>
-        <text x="50" y="18" className="tradeoff-axis-label">{fixed1(maxBleed)} bleed</text>
-        <text x="50" y="188" className="tradeoff-axis-label">{fixed1(minBleed)} bleed</text>
+      <svg viewBox={`0 0 1000 ${PLOT.height}`} role="group" aria-label="Bleed buildup against AR; selectable trade-off points">
+        <line x1={PLOT.axisX} x2={PLOT.axisX} y1={PLOT.top - PLOT.inset} y2={PLOT.axisY} className="tradeoff-axis" />
+        <line x1={PLOT.axisX} x2={PLOT.right + PLOT.inset} y1={PLOT.axisY} y2={PLOT.axisY} className="tradeoff-axis" />
+        <text x={PLOT.left} y={PLOT.axisY + 26} textAnchor="middle" className="tradeoff-axis-label">{fixed1(minAr)} AR</text>
+        <text x={PLOT.right} y={PLOT.axisY + 26} textAnchor="middle" className="tradeoff-axis-label">{fixed1(maxAr)} AR</text>
+        <text x={PLOT.axisX - 10} y={PLOT.top + 5} textAnchor="end" className="tradeoff-axis-label">{fixed1(maxBleed)} bleed</text>
+        <text x={PLOT.axisX - 10} y={PLOT.bottom + 5} textAnchor="end" className="tradeoff-axis-label">{fixed1(minBleed)} bleed</text>
         {current ? <g aria-label="Current allocation">
-          <rect x={42 + ratio(current.ar.total, minAr, maxAr) * 938 - 6} y={196 - ratio(current.bleedBuildup, minBleed, maxBleed) * 180 - 6}
+          <rect x={x(current.ar.total) - 6} y={y(current.bleedBuildup) - 6}
             width="12" height="12" fill="none" stroke="var(--text-strong)" strokeWidth="2" />
           <title>Current allocation: {fixed1(current.ar.total)} AR / {fixed1(current.bleedBuildup)} bleed</title>
         </g> : null}
         {points.map((point, index) => {
-          const x = 42 + ratio(point.result.ar.total, minAr, maxAr) * 938;
-          const y = 196 - ratio(point.result.bleedBuildup, minBleed, maxBleed) * 180;
           const isSelected = index === selectedIndex;
           return (
             <circle
               key={index}
-              cx={x}
-              cy={y}
+              cx={x(point.result.ar.total)}
+              cy={y(point.result.bleedBuildup)}
               r={isSelected ? 9 : 7}
               className={isSelected ? "tradeoff-point selected" : "tradeoff-point"}
               role="button"
@@ -402,6 +404,9 @@ function TradeoffPlot({
     </figure>
   );
 }
+
+// Plot geometry in viewBox units: axes at axisX / axisY, points within left..right and top..bottom.
+const PLOT = { height: 250, axisX: 120, axisY: 200, inset: 24, left: 144, right: 956, top: 30, bottom: 176 } as const;
 
 function ratio(value: number, min: number, max: number): number {
   return max === min ? 0.5 : (value - min) / (max - min);

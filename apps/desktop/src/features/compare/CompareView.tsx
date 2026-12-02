@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AowSelect, MATCH_SELECTED_AOW } from "../../lib/AowSelect";
 import { cachedComparisonSearch, cachedSolveBuild, cachedUpgradeSeries, cachedWeaponProfile } from "../../lib/analysis-cache";
+import { bleedTradeoffUnavailableReason } from "../../lib/bleed-tradeoffs";
 import { noStatLocks, statLine } from "../../lib/combat-stats";
 import { compactNumber, errorMessage, fixed1 } from "../../lib/format";
 import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel, objectiveUnit } from "../../lib/objectives";
@@ -305,6 +306,11 @@ export function CompareView() {
   const aowSupported = aowModelSupported(catalog?.dataManifest);
   const baselineMetric = metricForObjective(selected, request.objective, aowSupported);
   const laneAow = [selected, target, ...series.map((lane) => lane.row)].some((row) => row && hasAowDamage(row, aowSupported));
+  const tradeoffsUnavailable = bleedTradeoffUnavailableReason({
+    selected,
+    fixedStats: usesFixedStats(catalog, request.className),
+    statusBuildup: catalog.dataManifest.capabilities.statusBuildup,
+  });
   return (
     <section className="workspace-panel compare-panel">
       <div className="workspace-header analysis-workspace-header compare-workspace-header">
@@ -433,9 +439,9 @@ export function CompareView() {
         </div>
       </div>
       <DeltaTable baseline={series[0]?.row ?? selected} candidates={series.slice(1)} objective={request.objective} />
-      {catalog && !usesFixedStats(catalog, request.className) && catalog.dataManifest.capabilities.statusBuildup
+      {tradeoffsUnavailable === null
         ? <LoadoutTradeoffs base={baseRequest} current={request} selected={selected} />
-        : <p className="analysis-state">AR and bleed trade-offs need class budgets and status modeling.</p>}
+        : <p className="analysis-state tradeoffs-unavailable">{tradeoffsUnavailable}</p>}
       {/* The delta table answers the comparison; the full build cards are there on request. */}
       <details className="compare-build-details disclosure">
         <summary>Build details</summary>
@@ -497,33 +503,46 @@ function DeltaTable({ baseline, candidates, objective }: { baseline: SolvedBuild
   // A metric no compared build models is left out rather than shown as a column of "Unavailable".
   const metrics = allMetrics.filter(({ value }) => compared.some((row) => value(row) !== null));
   const primaryMetrics = metrics.filter(({ id }) => PRIMARY_METRICS.has(id));
+  // The baseline's own values lead, so every change below it reads against a real number.
   const renderTable = (tableMetrics: CompareMetric[], caption: string) => (
     <table>
       <caption>{caption}</caption>
-      <thead><tr><th scope="col">Compared build</th>{tableMetrics.map(({ id, label }) => <th scope="col" key={id}>{label}</th>)}</tr></thead>
-      <tbody>{candidates.map((lane) => lane.row ? (
-        <tr key={lane.label}>
-          <th scope="row">{lane.row.weaponName}<small>{lane.row.affinity}</small></th>
-          {tableMetrics.map(({ id, unit, value, direction = 1 }) => {
-            const candidateValue = value(lane.row!);
+      <thead><tr><th scope="col">Build</th>{tableMetrics.map(({ id, label }) => <th scope="col" key={id}>{label}</th>)}</tr></thead>
+      <tbody>
+        <tr className="baseline-row">
+          <th scope="row">{baseline.weaponName}<small>{baseline.affinity} · baseline</small></th>
+          {tableMetrics.map(({ id, value }) => {
             const baselineValue = value(baseline);
-            if (candidateValue === null || baselineValue === null) return <td key={id}>Unavailable</td>;
-            // Rounded to the shown precision first, so a change too small to show is never coloured.
-            const delta = Number(fixed1(candidateValue - baselineValue));
-            const improvement = delta * direction;
-            // Colour says better or worse for the player; the arrow and words say which way the
-            // number moved, so the cell reads without colour.
-            return (
-              <td className={improvement > 0 ? "positive" : improvement < 0 ? "negative" : ""} key={id}>
-                {delta === 0 ? "No change" : <>
-                  {delta > 0 ? <ArrowUp size={13} aria-hidden="true" /> : <ArrowDown size={13} aria-hidden="true" />}
-                  {`${fixed1(Math.abs(delta))} ${delta > 0 ? "more" : "less"} ${unit}`}
-                </>}
-              </td>
-            );
+            return <td key={id}>{baselineValue === null ? "Unavailable" : <span className="delta-value">{fixed1(baselineValue)}</span>}</td>;
           })}
         </tr>
-      ) : null)}</tbody>
+        {candidates.map((lane) => lane.row ? (
+          <tr key={lane.label}>
+            <th scope="row">{lane.row.weaponName}<small>{lane.row.affinity}</small></th>
+            {tableMetrics.map(({ id, unit, value, direction = 1 }) => {
+              const candidateValue = value(lane.row!);
+              const baselineValue = value(baseline);
+              if (candidateValue === null || baselineValue === null) return <td key={id}>Unavailable</td>;
+              // Rounded to the shown precision first, so a change too small to show is never coloured.
+              const delta = Number(fixed1(candidateValue - baselineValue));
+              const improvement = delta * direction;
+              // Colour says better or worse for the player; the arrow and words say which way the
+              // number moved, so the cell reads without colour.
+              return (
+                <td className={improvement > 0 ? "positive" : improvement < 0 ? "negative" : ""} key={id}>
+                  <span className="delta-value">{fixed1(candidateValue)}</span>{" "}
+                  <span className="delta-change">
+                    {delta === 0 ? "No change" : <>
+                      {delta > 0 ? <ArrowUp size={13} aria-hidden="true" /> : <ArrowDown size={13} aria-hidden="true" />}
+                      {`${fixed1(Math.abs(delta))} ${delta > 0 ? "more" : "less"} ${unit}`}
+                    </>}
+                  </span>
+                </td>
+              );
+            })}
+          </tr>
+        ) : null)}
+      </tbody>
     </table>
   );
   return (

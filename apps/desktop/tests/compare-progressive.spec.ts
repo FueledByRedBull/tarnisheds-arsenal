@@ -45,7 +45,8 @@ test("a failed optional chart preserves verified deltas and other charts", async
   await page.evaluate(() => (window as any).comparisonProbe.calls.forEach((call: any, i: number) => i === 1 ? call.reject() : call.resolve()));
   await expect(page.getByText("Upgrade chart unavailable: controlled chart failure", { exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Top #2", exact: true })).toContainText(names[1]);
-  await expect(page.getByRole("table", { name: "AR and bleed vs. baseline" }).getByRole("row")).toHaveCount(4);
+  // Header, baseline and three targets.
+  await expect(page.getByRole("table", { name: "AR and bleed vs. baseline" }).getByRole("row")).toHaveCount(5);
   expect(await page.evaluate(async () => (await import("/src/lib/state.ts")).useDesktopStore.getState().compareTarget?.weaponName)).toBe(names[1]);
   await expect(page.locator(".matrix-row").filter({ hasText: "Selected" }).getByRole("cell").first()).not.toHaveText("—");
 });
@@ -80,8 +81,13 @@ test("stamina desirability reverses cost direction without changing arithmetic s
   await openCompare(page);
   await page.getByText("Full metric breakdown", { exact: true }).click();
   const rows = page.getByRole("table", { name: "Every metric vs. baseline" }).getByRole("row");
-  for (const [index, text, staminaClass, damageClass] of [[1, "5 more stamina", "negative", "positive"], [2, "5 less stamina", "positive", "negative"], [3, "No change", "", ""]] as const) {
-    await expect(rows.nth(index).getByRole("cell").last()).toHaveText(text);
+  // The baseline row shows its own values; each target shows its value and the change from it.
+  await expect(rows.nth(1).getByRole("rowheader")).toContainText("baseline");
+  await expect(rows.nth(1).getByRole("cell").last()).toHaveText("10");
+  await expect(rows.nth(1).getByRole("cell").first()).toHaveText("100");
+  for (const [index, value, text, staminaClass, damageClass] of [[2, "15", "5 more stamina", "negative", "positive"], [3, "5", "5 less stamina", "positive", "negative"], [4, "10", "No change", "", ""]] as const) {
+    await expect(rows.nth(index).getByRole("cell").last().locator(".delta-value")).toHaveText(value);
+    await expect(rows.nth(index).getByRole("cell").last().locator(".delta-change")).toHaveText(text);
     await expect(rows.nth(index).getByRole("cell").last()).toHaveAttribute("class", staminaClass);
     await expect(rows.nth(index).getByRole("cell").first()).toHaveAttribute("class", damageClass);
   }
@@ -94,9 +100,9 @@ test("stamina desirability reverses cost direction without changing arithmetic s
   const breakdown = page.locator(".compare-deltas > details");
   await expect(async () => {
     if (!await breakdown.evaluate((node) => (node as HTMLDetailsElement).open)) await breakdown.locator("summary").click();
-    await expect(rows.nth(1).getByRole("cell").last()).toHaveText("Unavailable", { timeout: 1000 });
+    await expect(rows.nth(2).getByRole("cell").last()).toHaveText("Unavailable", { timeout: 1000 });
   }).toPass();
-  await expect(rows.nth(1).getByRole("cell").last()).not.toHaveAttribute("class", /positive|negative/);
+  await expect(rows.nth(2).getByRole("cell").last()).not.toHaveAttribute("class", /positive|negative/);
 });
 
 test("only a verified non-upgradeable pin selects explicit +0 under an exact budget", async ({ page }) => {
@@ -190,7 +196,9 @@ for (const conflict of ["somber", "excluded-type", "weapon-and-skill", "locks"] 
     expect(request).toMatchObject({ weaponTypeKey: null, weaponName: "Uchigatana", affinity: "Standard", aowName: null,
       somberFilter: "all", filters: { version: 1, entries: [] }, standardMaxUpgrade: 3, exactUpgrade: true, objective: "max_ar" });
     for (const field of ["className", "vig", "mnd", "end", "minStr", "minDex", "minInt", "minFai", "minArc", "lockStr", "lockDex", "lockInt", "lockFai", "lockArc"] as const) expect(request[field]).toBe(before[field]);
-    await expect(page.getByRole("button", { name: "Try an Uchigatana +3 example", exact: true })).toHaveAttribute("title", /Keeps your stats, minimums, locks and world settings/);
+    // What the example keeps is visible text beside the button, not only a tooltip.
+    await expect(page.getByRole("button", { name: "Try an Uchigatana +3 example", exact: true })).toHaveAccessibleDescription(/keeps your stats, minimums, locks and world settings/);
+    await expect(page.getByText(/keeps your stats, minimums, locks and world settings/)).toBeVisible();
     if (conflict === "locks") await expect(page.getByText(/No legal Uchigatana \+3 build fits your retained character constraints/)).toBeVisible();
   });
 }
@@ -206,7 +214,7 @@ test("a delta that rounds to 0.0 reads as no change", async ({ page }) => {
   });
   await page.locator(".result-row").first().click();
   await page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true }).click();
-  const arDelta = page.getByRole("table", { name: "AR and bleed vs. baseline" }).getByRole("row").nth(1).getByRole("cell").first();
-  await expect(arDelta).toHaveText("No change");
+  const arDelta = page.getByRole("table", { name: "AR and bleed vs. baseline" }).getByRole("row").nth(2).getByRole("cell").first();
+  await expect(arDelta.locator(".delta-change")).toHaveText("No change");
   await expect(arDelta).not.toHaveClass(/positive|negative/);
 });

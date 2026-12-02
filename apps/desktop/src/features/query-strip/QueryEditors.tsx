@@ -412,10 +412,16 @@ export function UpgradeEditor({ request, patchRequest, separateUpgradeCaps, stan
       <div className="editor-readout">
         <span>
           {separateUpgradeCaps
-            ? weaponProfile ? weaponProfile.isSomber ? "Selected Somber cap" : "Selected Standard cap" : "Profile upgrade limit"
+            ? weaponProfile ? weaponProfile.isSomber ? "Selected Somber cap" : "Selected Standard cap" : "Profile upgrade limits"
             : "Selected Convergence cap"}
         </span>
-        <strong>{request.weaponName && !weaponProfile ? "Unavailable" : `+${weaponProfile?.maxUpgrade ?? standardUpgradeLimit}`}</strong>
+        {/* With no weapon chosen, both paths apply: neither limit alone describes the search. */}
+        <strong>
+          {request.weaponName && !weaponProfile ? "Unavailable"
+            : weaponProfile ? `+${weaponProfile.maxUpgrade}`
+            : separateUpgradeCaps ? `+${standardUpgradeLimit} standard / +${somberUpgradeLimit} somber`
+            : `+${standardUpgradeLimit}`}
+        </strong>
       </div>
       <p className="editor-note">
         {request.exactUpgrade
@@ -550,12 +556,12 @@ export function LimitsEditor({ request, patchRequest, fixedStats, lockedStatMode
             ? "Search uses the entered combat stats exactly."
             : "Use Lock stats on a ranked build to pin its stats. Search then keeps each pinned stat at that value."}
         </p>
-        <label className="toggle-line" title="Search with the stats pinned by Lock stats">
+        <label className="toggle-line">
           <input
             type="checkbox"
             checked={fixedStats || lockedStatMode}
             disabled={fixedStats}
-            aria-describedby={fixedStats ? exactNoteId : undefined}
+            aria-describedby={exactNoteId}
             onChange={(event) => setLockedStatMode(event.target.checked)}
           />
           {fixedStats ? "Use entered combat stats exactly" : "Use exact stats"}
