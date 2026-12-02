@@ -64,10 +64,18 @@ export function CommandPalette({ open, context, onRun, onClose }: {
     [context, deferredQuery, hiddenResults, open, recent],
   );
   const active = Math.min(activeIndex, Math.max(results.length - 1, 0));
+  const list = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
     latestOnClose.current = onClose;
   }, [onClose]);
+
+  // The highlighted entry stays in view as the arrow keys move it past the list's edge. Home
+  // and End belong to the text field, where they move the cursor.
+  useEffect(() => {
+    if (!open) return;
+    list.current?.children[active]?.scrollIntoView({ block: "nearest" });
+  }, [active, open, results]);
 
   useEffect(() => {
     const element = panel.current;
@@ -129,9 +137,6 @@ export function CommandPalette({ open, context, onRun, onClose }: {
       if (!results.length) return;
       const step = event.key === "ArrowDown" ? 1 : -1;
       setActiveIndex((active + step + results.length) % results.length);
-    } else if (event.key === "Home" || event.key === "End") {
-      event.preventDefault();
-      setActiveIndex(event.key === "Home" ? 0 : Math.max(results.length - 1, 0));
     } else if (event.key === "Enter") {
       event.preventDefault();
       // The list follows a deferred query; Enter applies what is typed, even before it renders.
@@ -170,7 +175,7 @@ export function CommandPalette({ open, context, onRun, onClose }: {
           onKeyDown={handleKeyDown}
         />
       </div>
-      <ul className="palette-results" id={`${id}-results`} role="listbox" aria-label="Matching commands">
+      <ul ref={list} className="palette-results" id={`${id}-results`} role="listbox" aria-label="Matching commands">
         {results.map((command, index) => (
           <li
             key={command.id}

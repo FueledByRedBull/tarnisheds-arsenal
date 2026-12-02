@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { chooseClass, openEditor, openSection } from "./editors";
 
+// The button names the selected saved build: "Replace <name> with current setup".
+const REPLACE = /^Replace .+ with current setup$/;
+
 for (const outcome of ["cancelled", "failed"] as const) {
   test(`keeps the saved comparison when its upgrade series is ${outcome}`, async ({ page }) => {
     await page.goto("/");
@@ -116,7 +119,7 @@ test("rejects malformed comparison pins without importing them or disabling sear
   });
   const before = await page.evaluate(() => JSON.stringify(localStorage));
   await page.locator(".saved-build-import summary").click();
-  await page.getByRole("textbox", { name: "Import JSON or Share Text", exact: true }).fill(malformed);
+  await page.getByRole("textbox", { name: "Import JSON or share text", exact: true }).fill(malformed);
   await expect(page.getByRole("button", { name: "Import", exact: true })).toBeDisabled();
   await expect(page.getByText(/compareBench\[0\] must be a build/)).toBeVisible();
   expect(await page.evaluate(() => JSON.stringify(localStorage))).toBe(before);
@@ -265,7 +268,7 @@ test("a Replace choice applies only to the pasted text it was made for", async (
     return JSON.parse(localStorage.getItem(key)!);
   });
   await page.locator(".saved-build-import summary").click();
-  const text = page.getByRole("textbox", { name: "Import JSON or Share Text", exact: true });
+  const text = page.getByRole("textbox", { name: "Import JSON or share text", exact: true });
   const conflict = page.getByRole("combobox", { name: "Conflict handling", exact: true });
   await text.fill(JSON.stringify(saved));
   await conflict.selectOption("replace");
@@ -300,7 +303,7 @@ test("Convergence saves, updates and reloads the displayed Custom stats", async 
   await page.getByRole("button", { name: "Save new", exact: true }).click();
   await expect(page.getByText("Saved Build Preset.", { exact: true })).toBeVisible();
   await page.getByRole("spinbutton", { name: "STR", exact: true }).fill("40");
-  await page.getByRole("button", { name: "Update selected", exact: true }).click();
+  await page.getByRole("button", { name: REPLACE }).click();
   const total = Number(await page.getByRole("textbox", { name: "Stat total", exact: true }).inputValue());
   const saved = await page.evaluate(() => {
     const key = Object.keys(localStorage).find((key) => key.startsWith("tarnisheds-arsenal.savedBuild.v2."))!;
@@ -324,7 +327,7 @@ test("Convergence saves, updates and reloads its class and level", async ({ page
   await page.getByRole("button", { name: "Save new", exact: true }).click();
   await expect(page.getByText("Saved Build Preset.", { exact: true })).toBeVisible();
   await page.getByRole("spinbutton", { name: "STR", exact: true }).fill("40");
-  await page.getByRole("button", { name: "Update selected", exact: true }).click();
+  await page.getByRole("button", { name: REPLACE }).click();
   const saved = await page.evaluate(() => {
     const key = Object.keys(localStorage).find((key) => key.startsWith("tarnisheds-arsenal.savedBuild.v2."))!;
     return JSON.parse(localStorage.getItem(key)!);
@@ -340,17 +343,17 @@ test("Convergence saves, updates and reloads its class and level", async ({ page
   await expect(page.getByText("4 ranked rows")).toBeVisible();
 });
 
-for (const action of ["Save new", "Update selected"]) {
+for (const action of ["Save new", "Replace"]) {
   test(`${action} discards solved rows after inputs change`, async ({ page }) => {
     await page.goto("/");
     await page.getByRole("button", { name: "Search", exact: true }).click();
     await expect(page.getByText("4 ranked rows")).toBeVisible();
     await page.locator(".result-row").first().getByRole("button", { name: /^Compare / }).click();
     await openSection(page, "Saved Builds");
-    if (action === "Update selected") await page.getByRole("button", { name: "Save new", exact: true }).click();
+    if (action === "Replace") await page.getByRole("button", { name: "Save new", exact: true }).click();
     await page.getByRole("checkbox", { name: "Two-handing", exact: true }).check();
     await expect(page.getByText("Inputs changed", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: action, exact: true }).click();
+    await page.getByRole("button", { name: action === "Replace" ? REPLACE : action, exact: action !== "Replace" }).click();
     await expect(page.getByText(/Inputs only; rerun search for current results/)).toBeVisible();
     const saved = await page.evaluate(() => {
       const key = Object.keys(localStorage).find((key) => key.startsWith("tarnisheds-arsenal.savedBuild.v2."))!;
@@ -399,7 +402,7 @@ for (const action of ["delete", "edit", "profile", "update"]) {
       await expect(page.getByText("Experimental model", { exact: true })).toBeVisible();
     } else {
       await page.getByRole("checkbox", { name: "Two-handing", exact: true }).check();
-      if (action === "update") await page.getByRole("button", { name: "Update selected", exact: true }).click();
+      if (action === "update") await page.getByRole("button", { name: REPLACE }).click();
     }
     await page.evaluate(async () => {
       if (!(window as unknown as { migrationSignal: AbortSignal }).migrationSignal.aborted) {

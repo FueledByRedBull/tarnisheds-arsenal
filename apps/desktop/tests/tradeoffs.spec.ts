@@ -22,18 +22,19 @@ test("tradeoff views select exact threshold choices and persist an exact apply",
       return points;
     };
   });
-  const section = page.getByRole("region", { name: "AR / Bleed trade-offs" });
+  const section = page.getByRole("region", { name: "AR and bleed trade-offs" });
   await section.getByRole("button", { name: "Compute trade-offs", exact: true }).click();
   await expect(section.getByRole("status")).toContainText("4 exact trade-off points");
   const shortlist = section.locator(".tradeoff-shortlist");
   await expect(shortlist.locator("tbody tr")).toHaveCount(3);
-  await expect(shortlist.getByRole("button", { name: /^Max AR/ })).toContainText("Within 1%");
-  const input = section.getByRole("spinbutton", { name: "Max AR sacrifice (%)" });
+  await expect(shortlist.getByRole("button", { name: /^Most AR/ })).toContainText("Within 1%");
+  const input = section.getByRole("spinbutton", { name: "AR you're willing to lose" });
   await expect(section.locator("#tradeoff-sacrifice-help")).toContainText("this fixed loadout's maximum AR");
   await input.fill("1");
-  await expect(section.locator(".tradeoff-inspection")).toContainText("Gain 0.0 bleed buildup");
+  await expect(section.locator("#tradeoff-sacrifice-points")).toHaveText("up to 7 AR");
+  await expect(section.locator(".tradeoff-inspection")).toContainText("Gain 0 bleed buildup");
   await input.fill("1.01");
-  await expect(section.locator(".tradeoff-inspection")).toContainText("Gain 5.0 bleed buildup");
+  await expect(section.locator(".tradeoff-inspection")).toContainText("Gain 5 bleed buildup");
   await input.fill("1.001");
   await expect(section.getByRole("alert")).toContainText("steps of 0.01%");
   await section.getByText("Explore all trade-offs (4)", { exact: true }).click();
@@ -41,14 +42,14 @@ test("tradeoff views select exact threshold choices and persist an exact apply",
   const point = section.getByRole("button", { name: /^Point 4:/ });
   await point.press("Enter");
   await expect(point).toHaveAttribute("aria-pressed", "true");
-  await expect(section.locator(".tradeoff-inspection")).toContainText("Gain 15.0 bleed buildup");
+  await expect(section.locator(".tradeoff-inspection")).toContainText("Gain 15 bleed buildup");
   await expect(section.locator(".tradeoff-inspection")).toContainText("VIG 12 / MND 11 / END 13");
   const chosenPointRow = section.locator(".tradeoff-all tbody tr.selected");
   await expect(chosenPointRow).toHaveCount(1);
   const chosenPointAr = await chosenPointRow.locator("td").nth(0).innerText();
   const chosenPointBleed = await chosenPointRow.locator("td").nth(1).innerText();
-  expect(chosenPointAr).toBe("665.0");
-  expect(chosenPointBleed).toBe("99.0");
+  expect(chosenPointAr).toBe("665");
+  expect(chosenPointBleed).toBe("99");
   expect(await page.evaluate(() => (window as any).frontierCalls)).toBe(1);
   await expect(page.locator(".selected-build")).toContainText("Blood / Seppuku / +25");
   await page.evaluate(async ({ chosenAr, chosenBleed }) => {
@@ -102,7 +103,7 @@ test("tradeoff views select exact threshold choices and persist an exact apply",
   await expect(appliedRow.locator(".loadout-skill")).toHaveText("Seppuku");
   await expect(appliedRow.locator(".loadout-upgrade")).toHaveText("+25");
   expect(await combatStats(appliedRow)).toEqual(["Strength 13", "Dexterity 19", "Intelligence 9", "Faith 8", "Arcane 63"]);
-  await expect(appliedRow.locator(".ar-cell strong")).toHaveText("665.0");
+  await expect(appliedRow.locator(".ar-cell strong")).toHaveText("665");
   await expect(page.locator('[aria-label="Bleed buildup: 99"]:visible')).toBeVisible();
   const returnedResult = await page.evaluate(() => (window as any).appliedTradeoffResult);
   expect(returnedResult).toMatchObject({
@@ -135,7 +136,7 @@ test("tradeoff views select exact threshold choices and persist an exact apply",
     };
   }, returnedResult);
   await openSection(page, "Saved Builds");
-  await page.getByRole("combobox", { name: "Saved", exact: true }).selectOption({ label: `${presetName} (vanilla, current data)` });
+  await page.getByRole("combobox", { name: "Saved", exact: true }).selectOption({ label: `${presetName} (Vanilla)` });
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await page.getByText(`Loaded ${presetName}; saved results verified on current data.`, { exact: true }).waitFor();
   expect(await page.evaluate(() => (window as any).reloadedTradeoffSolves)).toEqual(expect.arrayContaining([
@@ -152,10 +153,11 @@ test("tradeoff views select exact threshold choices and persist an exact apply",
   await expect(reloadedRow.locator(".loadout-skill")).toHaveText("Seppuku");
   await expect(reloadedRow.locator(".loadout-upgrade")).toHaveText("+25");
   expect(await combatStats(reloadedRow)).toEqual(["Strength 13", "Dexterity 19", "Intelligence 9", "Faith 8", "Arcane 63"]);
-  await expect(reloadedRow.locator(".ar-cell strong")).toHaveText("665.0");
+  await expect(reloadedRow.locator(".ar-cell strong")).toHaveText("665");
   await expect(page.locator('[aria-label="Bleed buildup: 99"]:visible')).toBeVisible();
   await expect(page.locator(".selected-build")).toContainText("Blood / Seppuku / +25");
-  await expect(page.locator(".detail-block").filter({ hasText: "Combat Stats" }).locator("strong")).toHaveText("STR 13 / DEX 19 / INT 9 / FAI 8 / ARC 63");
+  expect((await combatStats(page.locator(".inspector"))).map(stat => stat?.split(",")[0]))
+    .toEqual(["Strength 13", "Dexterity 19", "Intelligence 9", "Faith 8", "Arcane 63"]);
   const reloadedState = await page.evaluate(async () => {
     const { useDesktopStore } = await import("/src/lib/state.ts");
     const state = useDesktopStore.getState();
@@ -168,7 +170,20 @@ test("tradeoff views select exact threshold choices and persist an exact apply",
   });
   await page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true }).click();
   await page.getByText("Comparison current", { exact: true }).waitFor();
-  await expect(page.getByRole("region", { name: "AR / Bleed trade-offs" })).toContainText("All five combat locks are active, so there is no stat allocation left to vary.");
+  await expect(page.getByRole("region", { name: "AR and bleed trade-offs" })).toContainText("All five combat locks are active, so there is no stat allocation left to vary.");
+});
+
+test("Build Detail opens and calculates the selected build's AR and bleed trade-offs", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByText("4 ranked rows")).toBeVisible();
+  await page.locator(".inspector").getByRole("button", { name: "Explore AR and bleed trade-offs", exact: true }).click();
+  await expect(page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true })).toHaveAttribute("aria-current", "page");
+  const section = page.getByRole("region", { name: "AR and bleed trade-offs" });
+  await expect(section).toBeFocused();
+  await expect(section.getByRole("status")).toHaveText("4 exact trade-off points ready.");
+  await expect(section.getByRole("spinbutton", { name: "AR you're willing to lose" })).toHaveValue("5");
+  await expect(section.locator("#tradeoff-sacrifice-points")).toHaveText("up to 35 AR");
 });
 
 test("singleton frontier explains tied allocations", async ({ page }) => {
@@ -178,7 +193,7 @@ test("singleton frontier explains tied allocations", async ({ page }) => {
     const original = api.arBleedFrontier;
     api.arBleedFrontier = async (...args) => [(await original(...args))[0]];
   });
-  const section = page.getByRole("region", { name: "AR / Bleed trade-offs" });
+  const section = page.getByRole("region", { name: "AR and bleed trade-offs" });
   await expect(section).not.toContainText("Only one non-dominated AR / bleed outcome exists under these constraints; other allocations may tie.");
   await section.getByRole("button", { name: "Compute trade-offs", exact: true }).click();
   await expect(section.getByRole("status")).toHaveText("1 exact trade-off point ready.");
@@ -223,7 +238,7 @@ test("a finished frontier and its chosen point survive leaving Compare", async (
     (window as any).frontierCalls = 0;
     api.arBleedFrontier = async (...args) => { (window as any).frontierCalls++; return original(...args); };
   });
-  const section = page.getByRole("region", { name: "AR / Bleed trade-offs" });
+  const section = page.getByRole("region", { name: "AR and bleed trade-offs" });
   await section.getByRole("button", { name: "Compute trade-offs", exact: true }).click();
   await expect(section.getByRole("status")).toContainText("4 exact trade-off points ready");
   await section.getByText("Explore all trade-offs (4)", { exact: true }).click();
@@ -235,7 +250,7 @@ test("a finished frontier and its chosen point survive leaving Compare", async (
   await page.keyboard.press("Control+2");
   await expect(section.getByRole("status")).toContainText("4 exact trade-off points ready");
   await expect(section.getByRole("button", { name: /^Point 4:/ })).toHaveAttribute("aria-pressed", "true");
-  await expect(section.locator(".tradeoff-inspection")).toContainText("Gain 15.0 bleed buildup");
+  await expect(section.locator(".tradeoff-inspection")).toContainText("Gain 15 bleed buildup");
   expect(await page.evaluate(() => (window as any).frontierCalls)).toBe(1);
 });
 
@@ -252,7 +267,7 @@ test("an input change while Compare is hidden cancels a pending frontier", async
 test("a frontier cancelled while Compare is hidden is ready again when its context returns", async ({ page }) => {
   await searchAndCompare(page);
   await holdFrontier(page);
-  const section = page.getByRole("region", { name: "AR / Bleed trade-offs" });
+  const section = page.getByRole("region", { name: "AR and bleed trade-offs" });
   await section.getByRole("button", { name: "Compute trade-offs", exact: true }).click();
   await expect(section.getByRole("status")).toContainText("Calculating");
   await page.keyboard.press("Control+1");
@@ -260,7 +275,7 @@ test("a frontier cancelled while Compare is hidden is ready again when its conte
   await expect.poll(() => page.evaluate(() => (window as any).frontierProbe.aborted)).toBe(true);
   await page.locator(".result-row").nth(0).click();
   await page.keyboard.press("Control+2");
-  await expect(section.getByRole("status")).toContainText("Ready to calculate this loadout once.");
+  await expect(section.getByRole("status")).toHaveText("");
   await expect(section.getByRole("button", { name: "Compute trade-offs", exact: true })).toBeEnabled();
 });
 

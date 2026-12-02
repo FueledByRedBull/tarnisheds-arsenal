@@ -1,10 +1,10 @@
-import { SlidersHorizontal, X } from "lucide-react";
+import { ArrowDown, ArrowUp, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AowSelect, MATCH_SELECTED_AOW } from "../../lib/AowSelect";
 import { cachedComparisonSearch, cachedSolveBuild, cachedUpgradeSeries, cachedWeaponProfile } from "../../lib/analysis-cache";
 import { noStatLocks, statLine } from "../../lib/combat-stats";
 import { compactNumber, errorMessage, fixed1 } from "../../lib/format";
-import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel } from "../../lib/objectives";
+import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel, objectiveUnit } from "../../lib/objectives";
 import { CheckboxMultiSelect, SearchableSelect, openOption } from "../../lib/SearchableSelect";
 import { clearTypeAndAffinityFilters, compareUpgradeHorizon, replaceFilterEntries, rowFingerprint, stableSignature, upgradeCapForRow, upgradeCapPatch, usesFixedStats } from "../../lib/session";
 import { selectedFilterIds } from "../query-strip/QueryEditors";
@@ -34,6 +34,8 @@ type CompareChip = { key: string; kind: string; label: string; patch: Partial<Co
 type CompareMetric = {
   id: string;
   label: string;
+  /** What a difference counts, as "30 less AR". */
+  unit: string;
   value: (row: SolvedBuildDto) => number | null;
   direction?: 1 | -1;
 };
@@ -329,7 +331,7 @@ export function CompareView() {
         ) : <span className="compare-default">{compareSource}</span>}
         <Popover
           label="Comparison filters"
-          trigger={<><SlidersHorizontal size={14} aria-hidden="true" />Filters</>}
+          trigger={<><SlidersHorizontal size={14} aria-hidden="true" />{chips.length ? `Filters (${chips.length})` : "Filters"}</>}
           triggerLabel={`Comparison filters: ${chips.length ? `${chips.length} active` : "none"}`}
           triggerClassName="chip-action filters-trigger"
           panelClassName="editor-panel compare-filters-panel"
@@ -423,8 +425,11 @@ export function CompareView() {
         </div>
       </div>
       <DeltaTable baseline={series[0]?.row ?? selected} candidates={series.slice(1)} objective={request.objective} />
+      {catalog && !usesFixedStats(catalog, request.className) && catalog.dataManifest.capabilities.statusBuildup
+        ? <LoadoutTradeoffs base={baseRequest} current={request} selected={selected} />
+        : <p className="analysis-state">AR and bleed trade-offs need class budgets and status modeling.</p>}
       {/* The delta table answers the comparison; the full build cards are there on request. */}
-      <details className="compare-build-details">
+      <details className="compare-build-details disclosure">
         <summary>Build details</summary>
         <div className="compare-lanes" aria-busy={seriesStatus === "loading"}>
           <Lane title="Selected baseline" row={series[0]?.row ?? selected} objective={request.objective} extendedScalingGrades={extendedScalingGrades} showAow={laneAow} emptyLabel="Selected build unavailable" />
@@ -434,7 +439,7 @@ export function CompareView() {
         </div>
       </details>
       {/* Folded: the delta table above is the answer; the per-upgrade lines are reference. */}
-      <details className="compare-matrix">
+      <details className="compare-matrix disclosure">
         <summary>Upgrade matrix</summary>
         <div className="matrix-toolbar">
           <span>{objectiveLabel(request.objective)} at each upgrade</span>
@@ -455,31 +460,31 @@ export function CompareView() {
           </div>
         </div>
       </details>
-      {catalog && !usesFixedStats(catalog, request.className) && catalog.dataManifest.capabilities.statusBuildup
-        ? <LoadoutTradeoffs base={baseRequest} current={request} selected={selected} />
-        : <p className="analysis-state">AR / bleed trade-offs require class budgets and status modeling.</p>}
     </section>
   );
 }
 
 function DeltaTable({ baseline, candidates, objective }: { baseline: SolvedBuildDto; candidates: CompareLane[]; objective: ReturnType<typeof useDesktopStore.getState>["request"]["objective"] }) {
   const aowSupported = useDesktopStore((state) => aowModelSupported(state.catalog?.dataManifest));
-  const objectiveMetric: CompareMetric[] = objective === "max_ar"
+  // An objective that ranks by a column below (AR, Bleed, AoW full sequence) is not repeated.
+  const objectiveMetric: CompareMetric[] = objective === "max_ar" || objective === "max_ar_plus_bleed" || objective === "aow_full_sequence"
     ? []
-    : [{ id: "objective", label: "Objective", value: (row) => metricForObjective(row, objective, aowSupported) }];
+    : [{ id: "objective", label: objectiveLabel(objective),
+      unit: objective === "max_physical_ar" ? "physical AR" : objectiveUnit(objective),
+      value: (row) => metricForObjective(row, objective, aowSupported) }];
   const compared = [baseline, ...candidates.flatMap((lane) => lane.row ? [lane.row] : [])];
   const allMetrics: CompareMetric[] = [
     ...objectiveMetric,
-    { id: "ar", label: "AR", value: (row) => row.ar.total },
-    { id: "physical", label: "Physical", value: (row) => row.ar.physical },
-    { id: "magic", label: "Magic", value: (row) => row.ar.magic },
-    { id: "fire", label: "Fire", value: (row) => row.ar.fire },
-    { id: "lightning", label: "Lightning", value: (row) => row.ar.lightning },
-    { id: "holy", label: "Holy", value: (row) => row.ar.holy },
-    { id: "bleed", label: "Bleed", value: (row) => row.bleedBuildup },
-    { id: "aowFirst", label: "AoW first", value: (row) => hasAowDamage(row, aowSupported) ? row.aowFirstHitDamage : null },
-    { id: "aowFull", label: "AoW full", value: (row) => hasAowDamage(row, aowSupported) ? row.aowFullSequenceDamage : null },
-    { id: "stamina", label: "Stamina", value: (row) => hasAowDamage(row, aowSupported) ? row.aowRoute?.totalStaminaCost ?? null : null, direction: -1 },
+    { id: "ar", label: "AR", unit: "AR", value: (row) => row.ar.total },
+    { id: "physical", label: "Physical", unit: "physical", value: (row) => row.ar.physical },
+    { id: "magic", label: "Magic", unit: "magic", value: (row) => row.ar.magic },
+    { id: "fire", label: "Fire", unit: "fire", value: (row) => row.ar.fire },
+    { id: "lightning", label: "Lightning", unit: "lightning", value: (row) => row.ar.lightning },
+    { id: "holy", label: "Holy", unit: "holy", value: (row) => row.ar.holy },
+    { id: "bleed", label: "Bleed", unit: "bleed", value: (row) => row.bleedBuildup },
+    { id: "aowFirst", label: "AoW first hit", unit: "damage", value: (row) => hasAowDamage(row, aowSupported) ? row.aowFirstHitDamage : null },
+    { id: "aowFull", label: "AoW full sequence", unit: "damage", value: (row) => hasAowDamage(row, aowSupported) ? row.aowFullSequenceDamage : null },
+    { id: "stamina", label: "Stamina cost", unit: "stamina", value: (row) => hasAowDamage(row, aowSupported) ? row.aowRoute?.totalStaminaCost ?? null : null, direction: -1 },
   ];
   // A metric no compared build models is left out rather than shown as a column of "Unavailable".
   const metrics = allMetrics.filter(({ value }) => compared.some((row) => value(row) !== null));
@@ -491,14 +496,23 @@ function DeltaTable({ baseline, candidates, objective }: { baseline: SolvedBuild
       <tbody>{candidates.map((lane) => lane.row ? (
         <tr key={lane.label}>
           <th scope="row">{lane.row.weaponName}<small>{lane.row.affinity}</small></th>
-          {tableMetrics.map(({ id, value, direction = 1 }) => {
+          {tableMetrics.map(({ id, unit, value, direction = 1 }) => {
             const candidateValue = value(lane.row!);
             const baselineValue = value(baseline);
             if (candidateValue === null || baselineValue === null) return <td key={id}>Unavailable</td>;
-            // Rounded to the shown precision first, so "0.0" is never coloured as a change.
+            // Rounded to the shown precision first, so a change too small to show is never coloured.
             const delta = Number(fixed1(candidateValue - baselineValue));
             const improvement = delta * direction;
-            return <td className={improvement > 0 ? "positive" : improvement < 0 ? "negative" : ""} key={id}>{delta > 0 ? "+" : ""}{fixed1(delta)}</td>;
+            // Colour says better or worse for the player; the arrow and words say which way the
+            // number moved, so the cell reads without colour.
+            return (
+              <td className={improvement > 0 ? "positive" : improvement < 0 ? "negative" : ""} key={id}>
+                {delta === 0 ? "No change" : <>
+                  {delta > 0 ? <ArrowUp size={13} aria-hidden="true" /> : <ArrowDown size={13} aria-hidden="true" />}
+                  {`${fixed1(Math.abs(delta))} ${delta > 0 ? "more" : "less"} ${unit}`}
+                </>}
+              </td>
+            );
           })}
         </tr>
       ) : null)}</tbody>
@@ -507,15 +521,25 @@ function DeltaTable({ baseline, candidates, objective }: { baseline: SolvedBuild
   return (
     <div className="compare-deltas">
       {!candidates.length ? <small>No comparison target is currently available.</small> : null}
-      {candidates.length ? renderTable(primaryMetrics, "Primary deltas versus baseline") : null}
+      {candidates.length ? renderTable(primaryMetrics, `${listPhrase(primaryMetrics.map(captionName))} vs. baseline`) : null}
       {candidates.length ? (
-        <details>
+        <details className="disclosure">
           <summary>Full metric breakdown</summary>
-          {renderTable(metrics, "All candidate deltas versus baseline")}
+          {renderTable(metrics, "Every metric vs. baseline")}
         </details>
       ) : null}
     </div>
   );
+}
+
+// "AR" and "AoW" keep their capitals inside a sentence; other column names drop theirs.
+function captionName({ label }: CompareMetric): string {
+  return /^(AR|AoW)\b/.test(label) ? label : label.toLowerCase();
+}
+
+function listPhrase(names: string[]): string {
+  const phrase = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "Metrics";
+  return phrase.charAt(0).toUpperCase() + phrase.slice(1);
 }
 
 function MatrixRow({

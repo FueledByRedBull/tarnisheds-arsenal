@@ -34,7 +34,7 @@ test("missing skill routes stay unavailable across displays, reports, and saved-
   await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Selected baseline", exact: true })).toContainText("AoW Unavailable");
   await expect(page.getByRole("group", { name: "Top #2", exact: true })).toContainText("AoW 0");
-  await expect(page.getByRole("table", { name: "Primary deltas versus baseline" }).getByRole("cell").last()).toHaveText("Unavailable");
+  await expect(page.getByRole("table", { name: "AR, bleed and AoW full sequence vs. baseline" }).getByRole("cell").last()).toHaveText("Unavailable");
   await page.getByRole("navigation").getByRole("button", { name: "Rankings", exact: true }).click();
   await resultRows.nth(1).click();
   await page.getByRole("button", { name: "Preview reproduction report", exact: true }).click();

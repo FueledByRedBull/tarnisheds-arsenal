@@ -137,11 +137,11 @@ test("arrow keys move between ranked rows and Build Detail shows the rank", asyn
   await expect(rows.nth(3)).toBeFocused();
   await page.keyboard.press("Home");
   await expect(rows.nth(0)).toBeFocused();
-  await expect(page.locator(".rank-context")).toHaveText("Rank 1 of 4 · 30.0 ahead of #2");
+  await expect(page.locator(".rank-context")).toHaveText("Rank 1 of 4 · 30 ahead of #2");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
-  await expect(page.locator(".rank-context")).toHaveText("Rank 2 of 4 · 30.0 behind #1");
+  await expect(page.locator(".rank-context")).toHaveText("Rank 2 of 4 · 30 behind #1");
 });
 
 test("shortcuts search, switch workspaces and list themselves", async ({ page }) => {

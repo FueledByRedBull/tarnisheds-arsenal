@@ -64,7 +64,7 @@ test("long Paths curves retain all points with sparse markers and keyboard inspe
   const inspect = page.getByRole("slider", { name: "Inspect path level" });
   await inspect.focus();
   await page.keyboard.press("End");
-  await expect(inspect).toHaveAttribute("aria-valuetext", /Level 257.*Selected 900.0 AR.*Compare 1000.0 AR/);
+  await expect(inspect).toHaveAttribute("aria-valuetext", /Level 257.*Selected 900 AR.*Compare 1000 AR/);
   await page.keyboard.press("Home");
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("ArrowRight");
@@ -282,7 +282,7 @@ test("session-driven search, lock, compare, paths, and affinity watch", async ({
   const firstRankedRow = page.locator(".result-row").first();
   await expect(firstRankedRow).toContainText("Uchigatana");
   await expect(firstRankedRow.getByRole("list", { name: "Attack rating split" })).toHaveCount(0);
-  await expect(firstRankedRow.locator(".ar-cell")).toHaveText("700.0");
+  await expect(firstRankedRow.locator(".ar-cell")).toHaveText("700");
   expect(await firstRankedRow.getByRole("list", { name: "Combat stats" }).getByRole("listitem")
     .evaluateAll(items => items.map(item => item.getAttribute("aria-label"))))
     .toEqual(["Strength 13", "Dexterity 22", "Intelligence 9", "Faith 8", "Arcane 60"]);
@@ -304,9 +304,9 @@ test("session-driven search, lock, compare, paths, and affinity watch", async ({
   await expect.poll(() => page.locator(".result-row").first().locator("[role=gridcell]").nth(1).evaluate(
     (node) => getComputedStyle(node).position,
   )).toBe("sticky");
-  await page.getByRole("row", { name: "Select Uchigatana, Occult, rank 2, AR 670.0", exact: true }).click();
+  await page.getByRole("row", { name: "Select Uchigatana, Occult, rank 2, AR 670", exact: true }).click();
   await expect(page.locator(".selected-build")).toContainText("Occult / Seppuku / +25");
-  await expect(page.locator(".inspector .weapon-poise-detail")).toContainText("Weight 7.0 · 5 mapped poise moves · 1H");
+  await expect(page.locator(".inspector .weapon-poise-detail")).toContainText("Weight 7 · 5 mapped poise moves · 1H");
   await expect(page.locator(".inspector .weapon-poise-detail")).toContainText("PvE stance / poise damage");
   await expect(page.locator(".inspector .weapon-poise-detail")).toContainText("R15");
   await expect(page.locator(".inspector .weapon-poise-detail")).toContainText("Jumping R17.5");
@@ -843,11 +843,11 @@ test("analysis controls align inputs with buttons and path levels compare side b
   await expect(table.getByRole("row")).toHaveCount(11);
   await expect(table.getByRole("columnheader")).toHaveCount(3);
   await expect(table.getByRole("row").nth(1).getByRole("cell").nth(0)).toHaveText("9");
-  await expect(table.getByRole("row").nth(1)).toContainText("500.0 AR");
-  await expect(table.getByRole("row").nth(1)).toContainText("600.0 AR");
+  await expect(table.getByRole("row").nth(1)).toContainText("500 AR");
+  await expect(table.getByRole("row").nth(1)).toContainText("600 AR");
   await expect(table.getByRole("row").nth(1)).toContainText("Starting stats");
   await expect(table.getByRole("row").nth(1)).not.toContainText("Gain -");
-  await expect(table.getByRole("row").nth(2)).toContainText("Gain 0.0 | Added DEX");
+  await expect(table.getByRole("row").nth(2)).toContainText("Gain 0 | Added DEX");
   await expect(table.getByRole("row").nth(3)).toContainText("Gain unavailable | No stat added | Requirement gap 3");
   await expect(table.getByRole("row").nth(5)).toContainText("Respec required");
   await expect(table).not.toContainText("Added RESPEC");
@@ -856,7 +856,7 @@ test("analysis controls align inputs with buttons and path levels compare side b
   await expect(page.getByRole("button", { name: "Previous levels" })).toBeDisabled();
   await page.getByRole("button", { name: "Next levels" }).click();
   await expect(table.getByRole("row").nth(1).getByRole("cell").nth(0)).toHaveText("19");
-  await expect(table.getByRole("row").nth(1)).toContainText("Gain 2.0");
+  await expect(table.getByRole("row").nth(1)).toContainText(/Gain 2(?![\d.])/);
   await page.getByRole("combobox", { name: "Path level range" }).selectOption("4");
   await expect(table.getByRole("row")).toHaveCount(2);
   await expect(table.getByRole("row").nth(1).getByRole("cell").nth(0)).toHaveText("49");
