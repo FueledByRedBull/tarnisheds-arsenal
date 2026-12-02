@@ -247,6 +247,25 @@ test("fixed skill controls use the same native selection in Rankings and Compare
   await expect(comparisonSkill).toHaveValue("White Light Charge");
 });
 
+test("a chosen comparison weapon is compared even when it misses the Rankings requirements", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => {
+    const modulePath = "/src/lib/state.ts";
+    const { useDesktopStore } = await import(modulePath);
+    useDesktopStore.getState().patchRequest({ requirements: { minBleedBuildup: 70, minAr: null, stance: null } });
+  });
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  const grid = page.getByRole("grid", { name: "Ranked builds" });
+  await expect(grid).toContainText("Uchigatana");
+  // The requirement keeps the greatsword out of Rankings...
+  await expect(grid).not.toContainText("Ancient Meteoric Ore Greatsword");
+  await page.locator(".result-row").first().click();
+  await openCompare(page);
+  await chooseSearchableOption(page, "Compare weapon", "Ancient Meteoric Ore Greatsword");
+  // ...but a rival the player picks by name is compared as it is.
+  await expect(page.locator(".compare-lane").nth(1)).toContainText("Ancient Meteoric Ore Greatsword");
+});
+
 test("session-driven search, lock, compare, paths, and affinity watch", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");

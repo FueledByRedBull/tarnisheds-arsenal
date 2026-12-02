@@ -208,6 +208,8 @@ export function CompareView() {
               : includeSomber ? "somber_only" : "standard_only",
             filters: compareControls.filters,
             ...noStatLocks(),
+            // Rankings requirements choose what ranks there; the chosen rival is compared as it is.
+            requirements: undefined,
             resultGrouping: compareControls.weaponName ? "loadout" : "weapon",
             topK: 6,
           }, controller.signal)
