@@ -28,14 +28,14 @@ test("profile radios use one tab stop; arrows move focus and Enter switches", as
   await expect(vanilla).toHaveAttribute("aria-checked", "true");
 });
 
-test("long Paths curves retain all points with sparse markers and keyboard inspection", async ({ page }) => {
+test("long Paths curves retain all points, mark only respecs and support keyboard inspection", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByText("4 ranked rows")).toBeVisible();
   await page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true }).click();
   await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
   await page.getByRole("navigation").getByRole("button", { name: "Paths", exact: true }).click();
-  await page.getByRole("button", { name: "Trace paths", exact: true }).click();
+  await page.getByRole("button", { name: "Plan levels", exact: true }).click();
   await expect(page.locator(".analysis-progress:visible")).toHaveAttribute("data-analysis-status", "completed");
   // Lanes are matched by stable ids; the labels are display text.
   expect(await page.evaluate(async () => {
@@ -57,8 +57,9 @@ test("long Paths curves retain all points with sparse markers and keyboard inspe
   const chart = page.locator(".path-chart");
   await expect(chart.locator(".path-series")).toHaveCount(4);
   expect(await chart.locator(".path-series").evaluateAll(lines => lines.reduce((count, line) => count + line.getAttribute("points")!.split(" ").length, 0))).toBe(400);
-  expect(await chart.locator(".path-change-marker").count()).toBeLessThanOrEqual(18);
-  expect(await chart.locator(".path-change-marker").count()).toBeGreaterThan(0);
+  // Every allocation change here adds one point, so nothing is marked and nothing is sampled.
+  await expect(chart.locator(".path-change-marker")).toHaveCount(0);
+  await expect(chart).not.toContainText(/sampled|Respec/);
   await expect(chart.locator(".path-y-axis span")).toHaveText(["1000", "800", "600"]);
   await expect(chart.locator(".path-x-axis span")).toHaveText(["57", "107", "157", "207", "257"]);
   const inspect = page.getByRole("slider", { name: "Inspect path level" });
@@ -69,7 +70,8 @@ test("long Paths curves retain all points with sparse markers and keyboard inspe
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("ArrowRight");
   await expect(inspect).toHaveAttribute("aria-valuetext", /Level 59.*Selected unavailable.*Compare unavailable/);
-  await expect(page.getByRole("table", { name: "Path steps", exact: true })).toBeVisible();
+  // The whole plan is one list: 200 alternating levels are 200 steps, none paginated away.
+  await expect(page.getByRole("list", { name: "Level-up steps", exact: true }).getByRole("listitem")).toHaveCount(200);
   for (const width of [1200, 1650]) {
     await page.setViewportSize({ width, height: 950 });
     expect(await chart.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
@@ -355,17 +357,29 @@ test("session-driven search, lock, compare, paths, and affinity watch", async ({
 
   await page.getByRole("navigation").getByRole("button", { name: "Paths" }).click();
   await page.getByRole("spinbutton", { name: "Levels ahead" }).fill("90");
-  await page.getByRole("button", { name: "Trace paths" }).click();
+  await page.getByRole("button", { name: "Plan levels" }).click();
   await expect(page.locator(".path-lanes").getByText("Selected", { exact: true })).toBeVisible();
   await expect(page.locator(".path-lanes").getByText("Compare", { exact: true })).toBeVisible();
-  await expect(page.locator(".path-chart")).toContainText("Allocation changes (sampled)");
   await expect(page.locator(".analysis-progress:visible")).toHaveAttribute("data-analysis-status", "completed");
+  // No respec moves no point, so the chart marks nothing and claims no sampling.
+  await expect(page.locator(".path-chart .path-change-marker")).toHaveCount(0);
+  await expect(page.locator(".path-chart")).not.toContainText("sampled");
+  await expect(page.locator(".plan-summary")).toContainText("Never levelled");
   await page.getByRole("button", { name: "Best per level", exact: true }).click();
   await expect(page.getByRole("button", { name: "Best per level", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".analysis-progress:visible")).toHaveAttribute("data-analysis-status", "ready");
   await expect(page.locator(".path-chart .path-series")).toHaveCount(0);
-  await page.getByRole("button", { name: "Trace paths", exact: true }).click();
+  await page.getByRole("button", { name: "Plan levels", exact: true }).click();
   await expect(page.locator(".analysis-progress:visible")).toHaveAttribute("data-analysis-status", "completed");
+  // Every respec, and only a respec, is marked on the chart and is its own step in the plan.
+  const respecs = await page.evaluate(async () => {
+    const { useDesktopStore } = await import("/src/lib/state.ts");
+    return useDesktopStore.getState().paths.map((path) => path.steps.filter((step) => step.addedStat === "respec").length);
+  });
+  expect(respecs[0]).toBeGreaterThan(0);
+  await expect(page.locator(".path-chart .path-change-marker")).toHaveCount(respecs[0] + respecs[1]);
+  await expect(page.locator(".path-chart .chart-legend")).toContainText("Respec");
+  await expect(page.locator(".plan-step.kind-respec")).toHaveCount(respecs[0]);
   await expect.poll(() => page.locator(".path-chart").evaluate(
     (node) => node.scrollWidth <= node.clientWidth + 1,
   )).toBe(true);
@@ -378,7 +392,10 @@ test("session-driven search, lock, compare, paths, and affinity watch", async ({
   await page.getByRole("button", { name: "Watch affinities" }).click();
   const affinityRankings = page.getByRole("table", { name: "Affinity watch rankings" });
   await expect(affinityRankings).toContainText("Keen");
-  await expect(page.locator(".affinity-chart")).toContainText("Best-affinity crossover");
+  // The preview's best affinity never changes: the verdict says so and no crossover is drawn.
+  await expect(page.locator(".affinity-verdict")).toHaveText(/^Blood stays best from Lv \d+ to \d+\.$/);
+  await expect(page.locator(".affinity-chart")).not.toContainText("Best-affinity crossover");
+  await expect(page.getByRole("table", { name: "Affinity watch breakpoints" })).toHaveCount(0);
   await expect(page.locator(".affinity-plot svg")).toBeVisible();
   await expect(affinityRankings).toContainText("Occult");
   await expect(page.locator(".analysis-progress:visible")).toHaveAttribute("data-analysis-status", "completed");
@@ -796,7 +813,7 @@ async function chooseSearchableOption(page: import("@playwright/test").Page, lab
   await page.keyboard.press("Enter");
 }
 
-test("analysis controls align inputs with buttons and path levels compare side by side in pages", async ({ page }) => {
+test("analysis controls align inputs with buttons and the level plan lists every step", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByText("4 ranked rows")).toBeVisible();
@@ -824,46 +841,65 @@ test("analysis controls align inputs with buttons and path levels compare side b
   }
   await page.setViewportSize({ width: 1294, height: 856 });
   await nav.getByRole("button", { name: "Paths", exact: true }).click();
-  await page.getByRole("button", { name: "Trace paths", exact: true }).click();
+  await page.getByRole("button", { name: "Plan levels", exact: true }).click();
   await expect(page.locator(".analysis-progress:visible")).toHaveAttribute("data-analysis-status", "completed");
   await page.evaluate(async () => {
     const modulePath = "/src/lib/state.ts";
     const { useDesktopStore } = await import(modulePath);
     const state = useDesktopStore.getState();
-    state.setPaths(state.paths.map((path: any, lane: number) => ({
-      ...path,
-      steps: Array.from({ length: 41 }, (_, index) => ({
-        ...path.steps[0], level: 9 + index, metric: index === 2 ? null : 500 + lane * 100 + (index === 1 ? 0 : index * 2),
-        addedStat: index === 4 ? "respec" : index && index !== 2 ? "dex" : null,
-        requirementGap: index === 2 ? 3 : 0,
-      })),
-    })), state.pathSignature);
+    state.setPaths(state.paths.map((path: any, lane: number) => {
+      let stats = { ...path.steps[0].stats };
+      return {
+        ...path,
+        steps: Array.from({ length: 41 }, (_, index) => {
+          if (index === 4) stats = { ...stats, strStat: stats.strStat - 2, dex: stats.dex + 3 };
+          else if (index && index !== 2) stats = { ...stats, dex: stats.dex + 1 };
+          return {
+            ...path.steps[0], stats, level: 9 + index, metric: index === 2 ? null : 500 + lane * 100 + (index === 1 ? 0 : index * 2),
+            addedStat: index === 4 ? "respec" : index && index !== 2 ? "dex" : null,
+            requirementGap: index === 2 ? 3 : 0,
+          };
+        }),
+      };
+    }), state.pathSignature);
   });
-  const table = page.getByRole("table", { name: "Path steps", exact: true });
-  await expect(table.getByRole("row")).toHaveCount(11);
-  await expect(table.getByRole("columnheader")).toHaveCount(3);
-  await expect(table.getByRole("row").nth(1).getByRole("cell").nth(0)).toHaveText("9");
-  await expect(table.getByRole("row").nth(1)).toContainText("500.0 AR");
-  await expect(table.getByRole("row").nth(1)).toContainText("600.0 AR");
-  await expect(table.getByRole("row").nth(1)).toContainText("Starting stats");
-  await expect(table.getByRole("row").nth(1)).not.toContainText("Gain -");
-  await expect(table.getByRole("row").nth(2)).toContainText("Gain 0.0 | Added DEX");
-  await expect(table.getByRole("row").nth(3)).toContainText("Gain unavailable | No stat added | Requirement gap 3");
-  await expect(table.getByRole("row").nth(5)).toContainText("Respec required");
-  await expect(table).not.toContainText("Added RESPEC");
-  await expect(page.getByRole("combobox", { name: "Path level range" }).locator('option[value="0"]')).toHaveText("9-18");
-  await expect(page.locator(".path-steps")).not.toContainText("\uFFFD");
-  await expect(page.getByRole("button", { name: "Previous levels" })).toBeDisabled();
-  await page.getByRole("button", { name: "Next levels" }).click();
-  await expect(table.getByRole("row").nth(1).getByRole("cell").nth(0)).toHaveText("19");
-  await expect(table.getByRole("row").nth(1)).toContainText("Gain 2.0");
-  await page.getByRole("combobox", { name: "Path level range" }).selectOption("4");
-  await expect(table.getByRole("row")).toHaveCount(2);
-  await expect(table.getByRole("row").nth(1).getByRole("cell").nth(0)).toHaveText("49");
-  await expect(page.getByRole("button", { name: "Next levels" })).toBeDisabled();
-  await expect.poll(() => table.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  // One scrolling list with no pagination: runs of one stat, gaps kept apart, the respec its own step.
+  await expect(page.getByRole("combobox", { name: "Path level range" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Next levels" })).toHaveCount(0);
+  const summary = page.locator(".plan-summary");
+  await expect(summary).toContainText("Lv 9 \u2192 49");
+  await expect(summary).toContainText("500.0 \u2192 580.0 AR +80.0");
+  await expect(summary).toContainText("Starting stats");
+  await expect(summary).toContainText("Final stats");
+  await expect(summary).toContainText("Never levelled");
+  const steps = page.getByRole("list", { name: "Level-up steps", exact: true }).getByRole("listitem");
+  await expect(steps).toHaveCount(5);
+  await expect(steps.nth(0)).toContainText("Lv 10");
+  await expect(steps.nth(0)).toContainText("DEX +1");
+  await expect(steps.nth(0)).toContainText("+0.0 AR");
+  await expect(steps.nth(0)).not.toContainText("\u2212");
+  await expect(steps.nth(1)).toContainText("Lv 11");
+  await expect(steps.nth(1)).toContainText("No stat changes");
+  await expect(steps.nth(1)).toContainText("Gain unavailable");
+  await expect(steps.nth(2)).toContainText("Gain unavailable");
+  await expect(steps.nth(3)).toContainText(/Lv 13.*Respec: STR \d+\u2192\d+, DEX \d+\u2192\d+.*\+2\.0 AR/);
+  await expect(page.locator(".plan-steps")).not.toContainText("RESPEC");
+  await expect(steps.nth(4)).toContainText(/Lv 14-49.*DEX \+36.*\+72\.0 AR total.*\+2\.0 per level/);
+  // Each step opens to its exact levels, gaps and requirement shortfalls included.
+  await steps.nth(1).getByRole("button").click();
+  await expect(steps.nth(1).getByRole("button")).toHaveAttribute("aria-expanded", "true");
+  await expect(steps.nth(1).getByRole("row").nth(1)).toContainText(/11.*Requirement gap 3.*Unavailable.*Gain unavailable/);
+  await page.getByRole("button", { name: "Expand all", exact: true }).click();
+  await expect(page.locator(".plan-levels-table tbody tr")).toHaveCount(40);
+  await expect(steps.nth(4).getByRole("row").nth(1)).toContainText(/14.*510\.0.*\+2\.0/);
+  await expect(page.locator(".level-plan")).not.toContainText("\uFFFD");
+  // The respec is the one allocation change the chart marks, once per lane.
+  await expect(page.locator(".path-chart .path-change-marker")).toHaveCount(2);
+  await page.getByRole("group", { name: "Plan for" }).getByRole("button", { name: "Compare", exact: true }).click();
+  await expect(summary).toContainText("600.0 \u2192 680.0 AR +80.0");
+  await expect.poll(() => page.locator(".level-plan").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   await page.getByRole("button", { name: "Best per level", exact: true }).click();
-  await expect(table).toHaveCount(0);
+  await expect(page.locator(".level-plan")).toHaveCount(0);
 });
 
 async function toggleMultiSelectOption(page: import("@playwright/test").Page, label: string, option: string) {

@@ -2,7 +2,7 @@ import { Pause, Play } from "lucide-react";
 import { memo, useMemo } from "react";
 import { api } from "../../lib/api";
 import { analysisStatus } from "../../lib/analysis-status";
-import { AnalysisProgress } from "../shared/AnalysisProgress";
+import { AnalysisFailure, AnalysisProgress, PreviousRunLabel } from "../shared/AnalysisProgress";
 import { chartX, chartY, contiguousMetricSegments, niceTicks, paddedMetricDomain } from "../../lib/chart";
 import { AFFINITY_RUN, useAnalysisRun, useBuiltRequest } from "../../lib/hooks";
 import { statLine } from "../../lib/combat-stats";
@@ -16,6 +16,7 @@ import { WorkspaceHeading } from "../shared/WorkspaceHeading";
 import { WorkspaceGate } from "../shared/WorkspaceGate";
 import { ChartDataTable } from "../../lib/ChartDataTable";
 import { AFFINITY_STROKE_WIDTH, AFFINITY_SWATCH_WIDTH, affinityLineStyle } from "./affinity-style";
+import { affinityVerdict } from "./affinity-verdict";
 
 export function AffinityWatchView() {
   const catalog = useDesktopStore((state) => state.catalog);
@@ -30,6 +31,8 @@ export function AffinityWatchView() {
   const affinityProgress = useDesktopStore((state) => state.affinityProgress);
   const pushNotice = useDesktopStore((state) => state.pushNotice);
   const base = useBuiltRequest(catalog, request, lockedStatMode);
+  // The field shows the horizon a run will use: the stored one, limited to the levels left.
+  const horizonCap = clampHorizon(request, Number.POSITIVE_INFINITY);
   const effectiveHorizon = clampHorizon(request, horizon);
   const signature = useMemo(
     () => stableSignature({ base, selected, horizon: effectiveHorizon }),
@@ -44,6 +47,9 @@ export function AffinityWatchView() {
     hasResult: payload !== null,
     outcome: analysis.outcome,
   });
+  const levels = payload?.lines.flatMap((line) => line.points.map((point) => point.level)) ?? [];
+  // The verdict names the skill the result was watched with, which travels with its build.
+  const verdict = payload ? affinityVerdict(payload, payload.lines[0]?.finalBuild?.aowName ?? selected?.aowName ?? null) : null;
 
   async function refresh() {
     if (useDesktopStore.getState().resultsStale) return;
@@ -81,7 +87,7 @@ export function AffinityWatchView() {
         <div className="header-controls">
           <label>
             Levels ahead
-            <DraftNumberInput value={horizon} min={1} max={200} onCommit={setHorizon} />
+            <DraftNumberInput value={effectiveHorizon} min={Math.min(1, horizonCap)} max={horizonCap} onCommit={setHorizon} disabled={horizonCap === 0} />
           </label>
           <button type="button" className="analysis-action" onClick={() => void (isAffinityBusy ? analysis.stop() : refresh())} aria-describedby={!selected && !isAffinityBusy ? "affinity-requires-selection" : undefined} disabled={!selected && !isAffinityBusy}>
             {isAffinityBusy ? <Pause size={15} /> : <Play size={15} />}
@@ -89,14 +95,18 @@ export function AffinityWatchView() {
           </button>
         </div>
       </div>
+      {analysis.failure ? <AnalysisFailure title="Affinity watch failed." reason={analysis.failure} onRetry={() => void refresh()} /> : null}
       <AnalysisProgress
         checked={affinityProgress?.checked ?? 0}
         total={affinityProgress?.total ?? (payload?.lines.length || 1)}
         status={status}
-        running="Analyzing affinities"
+        running="Watching affinities"
         completed={`Completed · ${payload?.lines.length ?? 0} affinit${payload?.lines.length === 1 ? "y" : "ies"}`}
       />
-      <AffinityChart payload={payload} objective={objectiveLabel(request.objective)} unit={objectiveUnit(request.objective)} />
+      {payload && levels.length ? <PreviousRunLabel status={status} range={`Lv ${Math.min(...levels)}-${Math.max(...levels)}`} /> : null}
+      {verdict ? <p className="affinity-verdict" data-crossovers={payload?.breakpoints.length ?? 0}>{verdict}</p> : null}
+      <AffinityChart payload={payload} objective={objectiveLabel(request.objective)} unit={objectiveUnit(request.objective)}
+        emptyMessage={horizonCap === 0 ? "Combat stats are already capped for this character." : selected ? "Watch affinities to see each one's curve and where the best changes." : "Select a build in Rankings first."} />
       {/* Before a run the chart says what to do; a header over no rows would only add noise. */}
       {payload?.lines.length ? <div className="affinity-ranking" role="table" aria-label="Affinity watch rankings">
         <div className="affinity-row table-header" role="row">
@@ -112,20 +122,19 @@ export function AffinityWatchView() {
           </div>
         ))}
       </div> : null}
-      <div className="crossover-table" role="table" aria-label="Affinity watch breakpoints">
-        {payload?.breakpoints.length ? (
-          <div role="row" className="table-header">
-            {["Level", "Best affinity changes", "Old / new and lead"].map((label) => <span role="columnheader" key={label}>{label}</span>)}
-          </div>
-        ) : null}
-        {payload?.breakpoints.map((point) => (
+      {/* With no crossover the verdict above says so; an empty table would only add a header. */}
+      {payload?.breakpoints.length ? <div className="crossover-table" role="table" aria-label="Affinity watch breakpoints">
+        <div role="row" className="table-header">
+          {["Level", "Best affinity changes", "Old / new and lead"].map((label) => <span role="columnheader" key={label}>{label}</span>)}
+        </div>
+        {payload.breakpoints.map((point) => (
           <div key={`${point.level}-${point.incomingAffinity}`} role="row">
             <span role="cell">Level {point.level}</span>
             <strong role="cell">{point.outgoingAffinity} to {point.incomingAffinity}</strong>
             <span role="cell">{fixed1(point.outgoingMetric)} / {fixed1(point.incomingMetric)} {objectiveUnit(request.objective)} · +{fixed1(point.lead)} {objectiveUnit(request.objective)} ({fixed1(point.leadPercent)}%) · {leadQuality(point.quality)}</span>
           </div>
         ))}
-      </div>
+      </div> : null}
     </section>
   );
 }
@@ -140,7 +149,12 @@ function endpointMetric(value: number | null): string {
 }
 
 // Memoised: progress polls re-render the view, but the chart changes only with its payload.
-const AffinityChart = memo(function AffinityChart({ payload, objective, unit }: { payload: AffinityWatchPayloadDto | null; objective: string; unit: string }) {
+const AffinityChart = memo(function AffinityChart({ payload, objective, unit, emptyMessage }: {
+  payload: AffinityWatchPayloadDto | null;
+  objective: string;
+  unit: string;
+  emptyMessage: string;
+}) {
   const values = payload?.lines.flatMap((line) => line.points.map((point) => point.metric).filter((metric): metric is number => metric !== null)) ?? [];
   const domain = paddedMetricDomain(values);
   const axisMetrics = niceTicks(domain);
@@ -172,7 +186,7 @@ const AffinityChart = memo(function AffinityChart({ payload, objective, unit }: 
                 </span>
               );
             })}
-            <span className="affinity-crossover-key"><i /> Best-affinity crossover</span>
+            {payload?.breakpoints.length ? <span className="affinity-crossover-key"><i /> Best-affinity crossover</span> : null}
           </div>
           <div className="affinity-plot" aria-hidden="true">
             <div className="affinity-y-axis">
@@ -233,7 +247,7 @@ const AffinityChart = memo(function AffinityChart({ payload, objective, unit }: 
       ) : (
         <div className="affinity-chart-empty">
           <strong>Compare every legal affinity over future levels</strong>
-          <span>Watch affinities to reveal scaling curves and exact crossover points.</span>
+          <span>{emptyMessage}</span>
         </div>
       )}
       <ChartDataTable caption={`${objective} (${unit}) affinity values by character level`} headers={["Affinity", "Level", `${objective} (${unit})`]}

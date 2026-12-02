@@ -505,7 +505,7 @@ textarea {
 .inline-lock,
 .matrix-toolbar button,
 .saved-build-tools button,
-.path-step-pagination button,
+.plan-list-tools button,
 .saved-build-recovery > button,
 .saved-build-recovery .import-preview button {
   background: var(--surface-raised);
@@ -1302,12 +1302,18 @@ textarea {
   font-size: var(--text-label);
 }
 
-.compare-lanes,
-.path-lanes {
+.compare-lanes {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
   padding: 14px;
+}
+
+/* Paths lanes are one line each; a missing comparison is a quiet note, not half the screen. */
+.path-lanes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 /* Compare scope: what the selected build is measured against, as removable chips. */
@@ -1592,11 +1598,34 @@ textarea {
   animation: none;
 }
 
-.compare-lane,
-.path-lane {
+.compare-lane {
   display: grid;
   gap: 7px;
   padding: 14px;
+}
+
+.path-lane {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+  padding: 8px 12px;
+}
+
+.path-lane > span,
+.path-lane > small {
+  display: inline;
+  font-size: var(--text-note);
+}
+
+.path-lane > small {
+  color: var(--text-muted);
+}
+
+.path-lane.is-empty {
+  background: none;
+  border: 1px dashed var(--line);
 }
 
 .compare-lane > span {
@@ -1686,12 +1715,9 @@ button.about-trigger {
 }
 
 .paths-panel .path-lanes {
-  gap: 14px;
-  padding: 16px 18px;
+  padding: 12px 18px 0;
 }
 
-.paths-panel .path-chart,
-.paths-panel .step-table,
 .affinity-panel .affinity-chart,
 .affinity-panel .affinity-ranking,
 .affinity-panel .crossover-table {
@@ -1858,59 +1884,335 @@ button.about-trigger {
   border-bottom: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
 }
 
-.path-step-table {
-  height: auto;
+/* Paths: the level-up plan leads; the chart sits beside it when there is room, below it when
+   there is not, and stays in view while the plan scrolls. */
+.paths-panel {
+  container-type: inline-size;
 }
 
-.path-step-row {
-  align-items: start;
-  padding-block: 10px;
+.paths-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin: 14px 18px 18px;
 }
 
-.path-steps {
-  margin: 0 18px 18px;
+@container (min-width: 940px) {
+  .paths-body {
+    grid-template-columns: minmax(0, 1.3fr) minmax(340px, 1fr);
+    align-items: start;
+  }
+
+  .paths-body .path-chart {
+    position: sticky;
+    top: 0;
+  }
 }
 
-.paths-panel .path-steps .step-table {
+.paths-body .path-chart {
   margin: 0;
 }
 
-.path-step-pagination {
+.paths-body .path-plot {
+  height: 190px;
+}
+
+.level-plan {
+  --plan-color: var(--selected);
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.level-plan[data-lane="compare"] {
+  --plan-color: var(--accent);
+}
+
+.level-plan-head {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 10px;
+  gap: 8px 12px;
 }
 
-.path-step-pagination label {
+.level-plan-head h2 {
   margin: 0;
-  text-align: center;
-}
-
-.path-step-pagination button {
-  padding: 7px 10px;
   color: var(--text-strong);
+  font-family: var(--font-display);
+  font-size: var(--text-title);
+  font-weight: 500;
 }
 
-.path-step-pagination button:disabled {
-  opacity: 0.5;
+.segmented.plan-lane-switch {
+  grid-template-columns: auto auto;
+  margin: 0;
 }
 
-.path-step-build,
-.path-step-row [role="columnheader"] {
-  display: grid;
-  gap: 4px;
+.plan-lane-switch button {
+  min-height: 30px;
+  padding: 4px 14px;
+}
+
+.plan-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--surface-raised);
+  border-radius: 4px;
+}
+
+.plan-summary > div {
+  flex: 1 1 170px;
   min-width: 0;
-  white-space: normal;
+}
+
+.plan-summary dt {
+  color: var(--text-muted);
+  font-size: var(--text-label);
+}
+
+.plan-summary dd {
+  margin: 2px 0 0;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
-.path-step-build > span,
-.path-step-row small {
+.plan-summary dd b {
+  color: var(--accent-ink);
+}
+
+.plan-summary-note {
+  display: block;
+  color: var(--text-muted);
+}
+
+.plan-list-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-muted);
   font-size: var(--text-note);
+}
+
+.plan-list-tools button {
+  min-height: 30px;
+  padding: 0 10px;
+  color: var(--text-strong);
+  cursor: pointer;
+}
+
+.plan-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.plan-step {
+  border-bottom: 1px solid var(--line);
+}
+
+.plan-step.kind-respec {
+  background: color-mix(in srgb, var(--warning) 7%, transparent);
+}
+
+.plan-run-toggle {
+  display: grid;
+  grid-template-columns: 16px 84px minmax(0, 1.4fr) minmax(0, 1fr) minmax(120px, 0.9fr);
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 10px;
+  color: var(--text);
+  background: none;
+  border: 0;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.plan-run-toggle:hover {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.plan-run-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.plan-run-toggle > svg {
+  color: var(--text-muted);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.plan-run-toggle[aria-expanded="true"] > svg {
+  transform: rotate(90deg);
+}
+
+.plan-levels {
+  color: var(--text-muted);
+}
+
+.plan-action {
+  color: var(--text-strong);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.kind-respec .plan-action {
+  color: var(--warning-ink);
+}
+
+.kind-unchanged .plan-action {
+  color: var(--text-muted);
   font-weight: 400;
+}
+
+.plan-rate {
+  display: grid;
+  grid-template-columns: minmax(40px, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.plan-rate small {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.gain-bar {
+  display: block;
+  height: 6px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  border-radius: 3px;
+}
+
+.gain-bar i {
+  display: block;
+  height: 100%;
+  background: var(--plan-color);
+  border-radius: inherit;
+}
+
+.plan-levels-table {
+  width: calc(100% - 26px);
+  margin: 0 0 10px 26px;
+  border-collapse: collapse;
+  font-size: var(--text-note);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-levels-table th,
+.plan-levels-table td {
+  padding: 5px 8px;
+  text-align: left;
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.plan-levels-table thead th {
+  color: var(--text-muted);
+  font-size: var(--text-label);
+  font-weight: 400;
+}
+
+.plan-levels-table tbody th {
+  color: var(--text-strong);
+}
+
+.plan-levels-table td {
+  color: var(--text);
+}
+
+.plan-levels-table td small {
+  color: var(--warning-ink);
+}
+
+.plan-levels-table th:nth-child(n + 3),
+.plan-levels-table td:nth-child(n + 3) {
+  text-align: right;
+}
+
+.plan-gain-cell {
+  display: inline-grid;
+  grid-template-columns: 72px auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.plan-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-note);
+}
+
+/* A result that does not answer the latest run says so above itself. */
+.previous-run-label {
+  margin: 12px 18px 0;
+  padding: 7px 12px;
+  color: var(--text-muted);
+  border: 1px dashed var(--line-control);
+  border-radius: 4px;
+  font-size: var(--text-note);
+}
+
+.previous-run-label strong {
+  color: var(--text-strong);
+}
+
+/* A failed run's reason sits under the run control, with a way to try again. */
+.analysis-failure {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: fit-content;
+  max-width: calc(100% - 36px);
+  margin: 12px 18px 0 auto;
+  padding: 7px 8px 7px 12px;
+  color: var(--danger-ink);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface-panel));
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+  border-radius: 4px;
+  font-size: var(--text-note);
+}
+
+.analysis-failure > svg {
+  flex: none;
+}
+
+.analysis-failure strong {
+  color: var(--text-strong);
+}
+
+.analysis-failure button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  color: var(--text-strong);
+  background: var(--surface-raised);
+  border: 1px solid var(--line-control);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.analysis-failure button:hover {
+  border-color: var(--accent-quiet);
+}
+
+.affinity-verdict {
+  margin: 14px 18px 0;
+  color: var(--text-strong);
+  font-size: var(--text-emphasis);
 }
 
 .step-row span {
@@ -2130,9 +2432,9 @@ button.about-trigger {
   text-align: right;
 }
 
-/* Before a first run, each chart says what it will show and how to start it. */
+/* Before a first run, each workspace says what it will show and how to start it. */
 .affinity-chart-empty,
-.path-chart-empty {
+.path-plan-empty {
   display: grid;
   place-content: center;
   gap: 7px;
@@ -2142,8 +2444,14 @@ button.about-trigger {
   text-align: center;
 }
 
+.path-plan-empty {
+  margin: 14px 18px 18px;
+  background: var(--surface-raised);
+  border-radius: 4px;
+}
+
 .affinity-chart-empty strong,
-.path-chart-empty strong {
+.path-plan-empty strong {
   color: var(--text-strong);
   font-family: var(--font-display);
   font-size: var(--text-title);

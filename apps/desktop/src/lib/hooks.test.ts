@@ -32,6 +32,22 @@ describe("an analysis run", () => {
     expect(report).not.toHaveBeenCalledWith("cancelled");
   });
 
+  it("reports a failure with its reason to the workspace instead of the global error strip", async () => {
+    // The queue keeps watching the job it asked to cancel until the native side confirms it.
+    vi.spyOn(api, "pathPreviewStatus")
+      .mockRejectedValueOnce(new Error("native worker stopped"))
+      .mockImplementation(async (jobId) => ({ progress: null, finished: { jobId, cancelled: true, paths: [], error: null } }));
+    vi.spyOn(api, "cancelPathPreview").mockResolvedValue(true);
+    const report = vi.fn();
+
+    const result = runAnalysis(PATH_RUN, "inputs", async () => ({ jobId: "a" }), vi.fn(), report);
+    await vi.advanceTimersByTimeAsync(500);
+    await result;
+
+    expect(report).toHaveBeenLastCalledWith("failed", "native worker stopped");
+    expect(useDesktopStore.getState()).toMatchObject({ error: null, isPathBusy: false });
+  });
+
   it("ends its own busy state when its job is no longer the slot's current job", async () => {
     let done = false;
     vi.spyOn(api, "pathPreviewStatus").mockImplementation(async (jobId) => (done ? finished(jobId) : running(jobId)));

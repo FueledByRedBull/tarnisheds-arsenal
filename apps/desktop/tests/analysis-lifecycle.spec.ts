@@ -11,13 +11,13 @@ for (const kind of ["path", "affinity"] as const) {
       name: kind === "path" ? "Paths" : "Affinity Watch", exact: true,
     })).toBeDisabled();
     await expect(page.getByText("Update Rankings before continuing").filter({ visible: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: kind === "path" ? "Trace paths" : "Watch affinities", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: kind === "path" ? "Plan levels" : "Watch affinities", exact: true })).toHaveCount(0);
   });
 
   test(`${kind} cancels a late native start when its selected ranking becomes stale`, async ({ page }) => {
     await prepareAnalysis(page, kind);
     await installLateStartProbe(page, kind);
-    await page.getByRole("button", { name: kind === "path" ? "Trace paths" : "Watch affinities", exact: true }).click();
+    await page.getByRole("button", { name: kind === "path" ? "Plan levels" : "Watch affinities", exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as any).lateAnalysisProbe.started)).toBe(true);
     await commitStatEdit(page);
     await page.evaluate(() => (window as any).lateAnalysisProbe.resolveStart({ jobId: "stale-job" }));
@@ -35,7 +35,7 @@ for (const kind of ["path", "affinity"] as const) {
   test(`${kind} run keeps going while its tab is hidden and lands on return`, async ({ page }) => {
     await prepareAnalysis(page, kind);
     await installHeldRunProbe(page, kind);
-    await page.getByRole("button", { name: kind === "path" ? "Trace paths" : "Watch affinities", exact: true }).click();
+    await page.getByRole("button", { name: kind === "path" ? "Plan levels" : "Watch affinities", exact: true }).click();
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
 
     await page.keyboard.press("Control+1");
@@ -74,7 +74,7 @@ for (const source of ["saved target", "ranked rival"] as const) {
     await page.keyboard.press("Control+3");
     await expect(page.locator(".path-lane").nth(1)).not.toContainText("No compare lane selected.");
     await installHeldRunProbe(page, "path");
-    await page.getByRole("button", { name: "Trace paths", exact: true }).click();
+    await page.getByRole("button", { name: "Plan levels", exact: true }).click();
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
 
     await page.keyboard.press("Control+2");
@@ -95,7 +95,7 @@ test("an abandoned numeric draft leaves results and analysis tabs current", asyn
   await input.blur();
   await expect(input).toHaveValue(committed);
   await expect(page.getByText("Inputs changed", { exact: true })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Trace paths", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Plan levels", exact: true })).toBeEnabled();
   await expect(page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true })).toBeEnabled();
 });
 
@@ -103,19 +103,57 @@ for (const kind of ["path", "affinity"] as const) {
   test(`${kind} adapter keeps native ownership after status and cancellation failures`, async ({ page }) => {
     await prepareAnalysis(page, kind);
     await installFailureProbe(page, kind);
-    await page.getByRole("button", { name: kind === "path" ? "Trace paths" : "Watch affinities", exact: true }).click();
+    await page.getByRole("button", { name: kind === "path" ? "Plan levels" : "Watch affinities", exact: true }).click();
 
-    await expect(page.locator('.error-strip[role="alert"]')).toContainText(`${kind} status IPC failed`);
+    // The reason sits beside the run control, with Retry, and stays out of the global error strip.
+    const failure = page.locator('.analysis-failure[role="alert"]:visible');
+    await expect(failure).toContainText(`${kind} status IPC failed`);
+    await expect(failure.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+    await expect(page.locator(".error-strip")).toHaveCount(0);
+    await expect(page.locator(".analysis-progress:visible")).toHaveAttribute("data-analysis-status", "failed");
     await expect.poll(() => page.evaluate(() => (window as any).analysisFailureProbe.cancellations)).toContain(`probe-${kind}-1`);
-    await expect(page.getByRole("button", { name: kind === "path" ? "Trace paths" : "Watch affinities", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: kind === "path" ? "Plan levels" : "Watch affinities", exact: true })).toBeEnabled();
 
-    await page.getByRole("button", { name: kind === "path" ? "Trace paths" : "Watch affinities", exact: true }).click();
+    await page.getByRole("button", { name: kind === "path" ? "Plan levels" : "Watch affinities", exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as any).analysisFailureProbe.starts.length)).toBe(1);
 
     await page.evaluate(() => { (window as any).analysisFailureProbe.oldTerminal = true; });
     await expect.poll(() => page.evaluate(() => (window as any).analysisFailureProbe.starts.length)).toBe(2);
     await expect.poll(() => page.locator(".analysis-progress:visible").getAttribute("data-analysis-status")).toBe("completed");
+    await expect(failure).toHaveCount(0);
     expect(await page.evaluate(() => (window as any).analysisFailureProbe.cancellations)).toEqual([`probe-${kind}-1`]);
+  });
+
+  test(`${kind} failure keeps the previous result, labelled, and Retry runs again`, async ({ page }) => {
+    await prepareAnalysis(page, kind);
+    const run = page.getByRole("button", { name: kind === "path" ? "Plan levels" : "Watch affinities", exact: true });
+    await run.click();
+    await expect(page.locator(".analysis-progress:visible")).toHaveAttribute("data-analysis-status", "completed");
+    const result = kind === "path"
+      ? page.getByRole("list", { name: "Level-up steps", exact: true })
+      : page.getByRole("table", { name: "Affinity watch rankings", exact: true });
+    await expect(result).toBeVisible();
+    await expect(page.locator(".previous-run-label:visible")).toHaveCount(0);
+
+    await page.evaluate(async (kind) => {
+      const { api } = await import("/src/lib/api.ts");
+      const start = kind === "path" ? "startPathPreview" : "startAffinityWatch";
+      const original = api[start];
+      (api as any)[start] = async () => { (api as any)[start] = original; throw new Error(`${kind} worker refused`); };
+    }, kind);
+    await run.click();
+
+    const failure = page.locator('.analysis-failure[role="alert"]:visible');
+    await expect(failure).toContainText(`${kind} worker refused`);
+    await expect(page.locator(".error-strip")).toHaveCount(0);
+    await expect(result).toBeVisible();
+    await expect(page.locator(".previous-run-label:visible")).toContainText(/Previous run · Lv \d+-\d+/);
+    await expect(page.locator(".previous-run-label:visible")).toContainText("the latest run failed");
+
+    await failure.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(page.locator(".analysis-progress:visible")).toHaveAttribute("data-analysis-status", "completed");
+    await expect(failure).toHaveCount(0);
+    await expect(page.locator(".previous-run-label:visible")).toHaveCount(0);
   });
 }
 
@@ -123,7 +161,7 @@ for (const kind of ["path", "affinity"] as const) {
   test(`${kind} adapter cancels a late native start after profile invalidation`, async ({ page }) => {
     await prepareAnalysis(page, kind);
     await installLateStartProbe(page, kind);
-    await page.getByRole("button", { name: kind === "path" ? "Trace paths" : "Watch affinities", exact: true }).click();
+    await page.getByRole("button", { name: kind === "path" ? "Plan levels" : "Watch affinities", exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as any).lateAnalysisProbe.started)).toBe(true);
 
     await page.getByRole("radio", { name: /Convergence/ }).click();
