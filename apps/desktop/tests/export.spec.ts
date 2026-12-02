@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
-import { settled } from "./editors";
+import { setTwoHanding, settled } from "./editors";
 
 // Export opens a choice of row counts; choosing one starts the file.
 async function exportRows(page: Page, rows = "25 rows") {
@@ -50,7 +50,7 @@ for (const action of ["cancel", "profile", "edit", "numeric edit", "navigate", "
     await expect(page.getByText("3 / 50", { exact: true })).toBeVisible();
     if (action === "cancel") await page.getByRole("button", { name: "Cancel export", exact: true }).click();
     else if (action === "profile") await page.getByRole("radio", { name: /Convergence/ }).click();
-    else if (action === "edit") await page.getByRole("checkbox", { name: "Two-handing", exact: true }).check();
+    else if (action === "edit") await setTwoHanding(page, true);
     else if (action === "numeric edit") await page.locator(".ribbon-stat input").first().fill("20");
     else if (action === "tab bounce") {
       // Leaves and returns before React renders, so the board's deferred visibility never changes.
@@ -64,7 +64,7 @@ for (const action of ["cancel", "profile", "edit", "numeric edit", "navigate", "
     await page.waitForFunction(() => (window as unknown as { exportCancelled: boolean }).exportCancelled);
     if (action === "navigate") await page.getByRole("navigation").getByRole("button", { name: "Rankings", exact: true }).click();
     // The slot stays with the export until its native job confirms the cancel.
-    const search = page.getByRole("button", { name: /^(Search|Update Results)$/ });
+    const search = page.getByRole("button", { name: /^(Search|Update results)$/ });
     await expect(search).toHaveAccessibleDescription(/runs when the CSV export finishes/);
     await page.evaluate(() => Object.assign(window, { finishExport: true }));
     await expect(search).toBeEnabled();

@@ -32,7 +32,7 @@ for (const outcome of ["already-finished", "failure"] as const) {
       const { useDesktopStore } = await import("/src/lib/state.ts");
       return useDesktopStore.getState().activeJobId;
     })).toBe("search-1");
-    await page.getByRole("button", { name: "Cancel Search", exact: true }).click();
+    await page.getByRole("button", { name: "Cancel search", exact: true }).click();
     await expect(page.getByRole("button", { name: "Cancelling…", exact: true })).toBeDisabled();
 
     await page.getByRole("spinbutton", { name: "VIG", exact: true }).fill("13");
@@ -49,7 +49,7 @@ for (const outcome of ["already-finished", "failure"] as const) {
       if (outcome === "already-finished") probe.resolveCancel(false);
       else probe.rejectCancel(new Error("obsolete cancellation failed"));
     }, outcome);
-    await expect(page.getByRole("button", { name: "Cancel Search", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Cancel search", exact: true })).toBeEnabled();
     await expect(page.locator('.error-strip[role="alert"]')).toHaveCount(0);
     expect(await page.evaluate(async () => {
       const { useDesktopStore } = await import("/src/lib/state.ts");
@@ -87,12 +87,12 @@ for (const replacement of ["compare", "rankings"]) {
     const nav = page.getByRole("navigation");
     await nav.getByRole("button", { name: "Compare", exact: true }).click();
     await openEditor(page, "Comparison filters");
-    await page.getByRole("combobox", { name: "Compare Weapon", exact: true }).click();
+    await page.getByRole("combobox", { name: "Compare weapon", exact: true }).click();
     await page.getByRole("option", { name: "Zweihander", exact: true }).click();
     await page.waitForFunction(() => (window as any).searchProbe.starts === 1);
     if (replacement === "compare") {
-      await page.getByRole("combobox", { name: "Compare Weapon", exact: true }).fill("Uchigatana");
-      await page.getByRole("combobox", { name: "Compare Weapon", exact: true }).press("Enter");
+      await page.getByRole("combobox", { name: "Compare weapon", exact: true }).fill("Uchigatana");
+      await page.getByRole("combobox", { name: "Compare weapon", exact: true }).press("Enter");
     } else {
       await nav.getByRole("button", { name: "Rankings", exact: true }).click();
       await page.getByRole("button", { name: "Search", exact: true }).click();
@@ -103,7 +103,7 @@ for (const replacement of ["compare", "rankings"]) {
     await page.evaluate(() => { (window as any).searchProbe.release = true; });
     if (replacement === "compare") {
       await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
-      await expect(page.getByRole("combobox", { name: "Compare Weapon", exact: true })).toHaveValue("Uchigatana");
+      await expect(page.getByRole("combobox", { name: "Compare weapon", exact: true })).toHaveValue("Uchigatana");
     } else {
       await expect(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
     }
@@ -275,9 +275,9 @@ for (const start of ["Search", "Run updated search", "the L key", "the starter e
     } else {
       await page.getByRole("button", { name: "Try an Uchigatana +3 example", exact: true }).click();
     }
-    await page.getByRole("button", { name: "Cancel Search", exact: true }).click();
+    await page.getByRole("button", { name: "Cancel search", exact: true }).click();
     // A search that never started has no native work to wait for.
-    await expect(page.getByRole("button", { name: /^(Search|Update Results)$/ })).toBeEnabled();
+    await expect(page.getByRole("button", { name: /^(Search|Update results)$/ })).toBeEnabled();
     await expect(page.getByText("Search stopped. Previous results were retained.")).toBeVisible();
 
     await page.evaluate(async () => {

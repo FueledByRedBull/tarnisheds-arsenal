@@ -357,6 +357,8 @@ function MultiSelectPicker({ spec, onBack }: { spec: MultiSelectSpec; onBack: ()
       className="picker-view"
       role="group"
       aria-labelledby={`${id}-title`}
+      // A click on a row name keeps focus here, so Escape still returns to the editor.
+      tabIndex={-1}
       onKeyDown={(event) => {
         // Escape leaves the picker for the editor instead of closing the editor.
         if (event.key !== "Escape") return;

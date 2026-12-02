@@ -574,7 +574,7 @@ export function LimitsEditor({ request, patchRequest, fixedStats, lockedStatMode
             </ul>
             <p className="editor-note">
               {exactLocksActive
-                ? "Changing class or loadout keeps these values and may leave no legal build."
+                ? "Changing class or loadout keeps these exact stats and may leave no legal build."
                 : "Pinned but not used until Use exact stats is on."}
             </p>
           </>
