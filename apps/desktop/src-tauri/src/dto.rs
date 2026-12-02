@@ -3,8 +3,9 @@ use er_optimizer_core::model::{
     AowActionResult, AowEffect, AowHitResult, AowRouteResult, StatusBuildup,
 };
 use er_optimizer_core::{
-    DamageBreakdown, FilterDimension, FilterMode, OptimizeObjective, OptimizeRequest,
-    OptimizeResult, ProgressSnapshot, ResultGrouping, SomberFilter, StableFilter, Stats,
+    DamageBreakdown, FilterDimension, FilterMode, MAX_MIN_STANCE_THOUSANDTHS, OptimizeObjective,
+    OptimizeRequest, OptimizeResult, ProgressSnapshot, ResultGrouping, SearchRequirements,
+    SomberFilter, StableFilter, StanceDamage, StanceMove, StanceRequirement, Stats,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -44,6 +45,73 @@ impl Default for StableFilterSetDto {
             entries: Vec::new(),
         }
     }
+}
+
+/// Floors a ranked search applies to every loadout. Each absent field applies none.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchRequirementsDto {
+    #[serde(default)]
+    pub min_bleed_buildup: Option<u32>,
+    #[serde(default)]
+    pub min_ar: Option<u32>,
+    #[serde(default)]
+    pub stance: Option<StanceRequirementDto>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StanceRequirementDto {
+    /// `light`, `heavy`, `charged_heavy`, `jumping_light` or `jumping_heavy`.
+    pub stance_move: String,
+    pub two_handed: bool,
+    /// Listed stance damage with every contact landing; at most three decimal places.
+    pub min: f64,
+}
+
+impl SearchRequirementsDto {
+    fn to_core(&self, objective: OptimizeObjective) -> Result<SearchRequirements, AppError> {
+        let stance = self
+            .stance
+            .as_ref()
+            .map(|stance| {
+                let stance_move = StanceMove::parse(&stance.stance_move).ok_or_else(|| {
+                    invalid_choice(
+                        "requirements.stance.stanceMove",
+                        &StanceMove::ALL.map(StanceMove::as_str),
+                    )
+                })?;
+                Ok::<_, AppError>(StanceRequirement {
+                    stance_move,
+                    two_handed: stance.two_handed,
+                    min_thousandths: stance_thousandths(stance.min)?,
+                })
+            })
+            .transpose()?;
+        let requirements = SearchRequirements {
+            min_bleed_buildup: self.min_bleed_buildup,
+            min_ar: self.min_ar,
+            stance,
+        };
+        requirements.validate(objective)?;
+        Ok(requirements)
+    }
+}
+
+fn stance_thousandths(value: f64) -> Result<u32, AppError> {
+    let scaled = value * 1000.0;
+    let rounded = scaled.round();
+    if !value.is_finite()
+        || rounded < 0.0
+        || rounded > f64::from(MAX_MIN_STANCE_THOUSANDTHS)
+        || (scaled - rounded).abs() > 1e-6
+    {
+        return Err(AppError::new(format!(
+            "requirements.stance.min must be between 0 and {} with at most three decimal places",
+            MAX_MIN_STANCE_THOUSANDTHS / 1000
+        )));
+    }
+    Ok(rounded as u32)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -92,6 +160,9 @@ pub struct OptimizeRequestDto {
     pub result_grouping: String,
     pub objective: String,
     pub top_k: usize,
+    /// Absent in requests that apply none, so their identity is unchanged.
+    #[serde(default)]
+    pub requirements: Option<SearchRequirementsDto>,
 }
 
 fn default_result_grouping() -> String {
@@ -111,6 +182,18 @@ impl OptimizeRequestDto {
         default_somber_max_upgrade: u8,
     ) -> Result<OptimizeRequest, AppError> {
         validate_optimize_request(self)?;
+        let objective = OptimizeObjective::parse(&self.objective).map_err(|_| {
+            invalid_choice(
+                "objective",
+                &OptimizeObjective::ALL.map(OptimizeObjective::as_str),
+            )
+        })?;
+        let requirements = self
+            .requirements
+            .as_ref()
+            .map(|requirements| requirements.to_core(objective))
+            .transpose()?
+            .unwrap_or_default();
         Ok(OptimizeRequest {
             class_name: self.class_name.clone(),
             character_level: self.character_level,
@@ -157,13 +240,9 @@ impl OptimizeRequestDto {
             result_grouping: ResultGrouping::parse(&self.result_grouping).map_err(|_| {
                 invalid_choice("resultGrouping", &["automatic", "weapon", "loadout"])
             })?,
-            objective: OptimizeObjective::parse(&self.objective).map_err(|_| {
-                invalid_choice(
-                    "objective",
-                    &OptimizeObjective::ALL.map(OptimizeObjective::as_str),
-                )
-            })?,
+            objective,
             top_k: self.top_k,
+            requirements,
         })
     }
 }
@@ -252,6 +331,28 @@ pub struct SolvedBuildDto {
     pub aow_full_sequence_damage: f32,
     pub aow_route: Option<AowRouteDto>,
     pub score: f32,
+    /// Saved builds from before stance was reported send none back; no command reads it.
+    #[serde(default)]
+    pub stance: StanceDto,
+}
+
+/// Listed stance damage per move with every contact landing; `None` where the snapshot
+/// lists no value.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StanceMovesDto {
+    pub light: Option<f64>,
+    pub heavy: Option<f64>,
+    pub charged_heavy: Option<f64>,
+    pub jumping_light: Option<f64>,
+    pub jumping_heavy: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StanceDto {
+    pub one_handed: StanceMovesDto,
+    pub two_handed: StanceMovesDto,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -895,6 +996,25 @@ impl From<OptimizeResult> for SolvedBuildDto {
             aow_full_sequence_damage: value.aow_full_sequence_damage,
             aow_route: value.aow_route.map(AowRouteDto::from),
             score: value.score,
+            stance: StanceDto {
+                one_handed: value.one_handed_stance.into(),
+                two_handed: value.two_handed_stance.into(),
+            },
+        }
+    }
+}
+
+impl From<StanceDamage> for StanceMovesDto {
+    fn from(value: StanceDamage) -> Self {
+        let get = |stance_move: StanceMove| {
+            value[stance_move.index()].map(|thousandths| f64::from(thousandths) / 1000.0)
+        };
+        Self {
+            light: get(StanceMove::Light),
+            heavy: get(StanceMove::Heavy),
+            charged_heavy: get(StanceMove::ChargedHeavy),
+            jumping_light: get(StanceMove::JumpingLight),
+            jumping_heavy: get(StanceMove::JumpingHeavy),
         }
     }
 }
@@ -1135,6 +1255,13 @@ fn validate_optimize_request(request: &OptimizeRequestDto) -> Result<(), AppErro
             check_len(field, value)?;
         }
     }
+    if let Some(stance) = request
+        .requirements
+        .as_ref()
+        .and_then(|requirements| requirements.stance.as_ref())
+    {
+        check_len("requirements.stance.stanceMove", &stance.stance_move)?;
+    }
     for (field, value) in [
         ("vig", request.vig),
         ("mnd", request.mnd),
@@ -1285,6 +1412,103 @@ mod tests {
         validate_optimize_request(&request).expect("maximum export row count");
         request.top_k += 1;
         assert!(validate_optimize_request(&request).is_err());
+    }
+
+    #[test]
+    fn a_request_without_requirements_keeps_its_core_request() {
+        let request = crate::test_optimize_request();
+        let mut legacy = serde_json::to_value(&request).unwrap();
+        legacy.as_object_mut().unwrap().remove("requirements");
+        let parsed: OptimizeRequestDto = serde_json::from_value(legacy).unwrap();
+        assert!(parsed.requirements.is_none());
+        let core = OptimizeRequest::try_from(&parsed).unwrap();
+        assert!(core.requirements.is_empty());
+        let mut empty = request.clone();
+        empty.requirements = Some(SearchRequirementsDto::default());
+        assert!(
+            OptimizeRequest::try_from(&empty)
+                .unwrap()
+                .requirements
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn requirements_convert_to_the_core_request() {
+        let mut request = crate::test_optimize_request();
+        request.requirements = Some(
+            serde_json::from_value(json!({
+                "minBleedBuildup": 60,
+                "minAr": 400,
+                "stance": { "stanceMove": "charged_heavy", "twoHanded": true, "min": 11.25 }
+            }))
+            .unwrap(),
+        );
+        let core = OptimizeRequest::try_from(&request).unwrap();
+        assert_eq!(
+            core.requirements,
+            SearchRequirements {
+                min_bleed_buildup: Some(60),
+                min_ar: Some(400),
+                stance: Some(StanceRequirement {
+                    stance_move: StanceMove::ChargedHeavy,
+                    two_handed: true,
+                    min_thousandths: 11_250,
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn invalid_requirements_are_rejected_with_their_field() {
+        let cases: [(Value, &str); 6] = [
+            (json!({ "minBleedBuildup": 0 }), "Minimum bleed buildup"),
+            (json!({ "minAr": 0 }), "Minimum AR"),
+            (
+                json!({ "stance": { "stanceMove": "roll", "twoHanded": false, "min": 5 } }),
+                "requirements.stance.stanceMove",
+            ),
+            (
+                json!({ "stance": { "stanceMove": "light", "twoHanded": false, "min": 1.2345 } }),
+                "requirements.stance.min",
+            ),
+            (
+                json!({ "stance": { "stanceMove": "light", "twoHanded": false, "min": -1 } }),
+                "requirements.stance.min",
+            ),
+            (
+                json!({ "stance": { "stanceMove": "light", "twoHanded": false, "min": 0 } }),
+                "Minimum stance damage",
+            ),
+        ];
+        for (requirements, message) in cases {
+            let mut request = crate::test_optimize_request();
+            request.requirements = Some(serde_json::from_value(requirements).unwrap());
+            let error = OptimizeRequest::try_from(&request).unwrap_err();
+            assert!(error.message.contains(message), "{}", error.message);
+        }
+        let mut request = crate::test_optimize_request();
+        request.objective = "max_ar_plus_bleed".into();
+        request.requirements = Some(SearchRequirementsDto {
+            min_ar: Some(300),
+            ..Default::default()
+        });
+        let error = OptimizeRequest::try_from(&request).unwrap_err();
+        assert_eq!(error.message, "Minimum AR is available with Max AR");
+    }
+
+    #[test]
+    fn solved_builds_report_stance_and_accept_saved_builds_without_it() {
+        let mut value = serde_json::to_value(solved_build()).unwrap();
+        assert_has_path(&value, &["stance", "twoHanded", "chargedHeavy"]);
+        value.as_object_mut().unwrap().remove("stance");
+        let parsed: SolvedBuildDto = serde_json::from_value(value).unwrap();
+        assert!(parsed.stance.one_handed.light.is_none());
+        let moves = StanceMovesDto::from([Some(3_000), None, Some(11_250), Some(4_500), None]);
+        assert_eq!(moves.light, Some(3.0));
+        assert_eq!(moves.heavy, None);
+        assert_eq!(moves.charged_heavy, Some(11.25));
+        assert_eq!(moves.jumping_light, Some(4.5));
     }
 
     #[test]
@@ -1652,6 +1876,7 @@ mod tests {
             aow_full_sequence_damage: 250.0,
             aow_route: None,
             score: 500.0,
+            stance: StanceDto::default(),
         }
     }
 

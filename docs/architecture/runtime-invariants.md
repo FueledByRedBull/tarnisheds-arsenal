@@ -11,7 +11,7 @@ Status: accepted. These rules describe contracts that tests and future refactors
 
 **Find a contract:** [Cache identity](#cache-identity-and-versioning) ·
 [Job lifecycle](#job-lifecycle) · [Result identity](#result-identity) ·
-[Data snapshots](#data-snapshots) · [Change checklist](#change-checklist)
+[Search requirements](#search-requirements) · [Data snapshots](#data-snapshots) · [Change checklist](#change-checklist)
 
 ## Cache identity and versioning
 
@@ -32,8 +32,9 @@ Status: accepted. These rules describe contracts that tests and future refactors
   nullability and native enum variants. API request construction uses those named
   interfaces. New Rust/serde syntax must be explicitly supported by the checker.
 - Deliberate differences are narrowly checked: the frontend sends explicit
-  upgrade-policy values and omits older upgrade inputs; older persisted builds
-  may lack three optional display fields. Other missing/optional fields fail.
+  upgrade-policy values and omits older upgrade inputs; it omits empty search
+  requirements; older persisted builds may lack four optional display fields,
+  including stance. Other missing/optional fields fail.
 - The same check verifies that every `#[tauri::command]` is registered once in
   `lib.rs`, listed in `build.rs`, allowed by the default capability, and called
   from `api.ts` with matching argument names. It is not a serializer or
@@ -209,6 +210,29 @@ Status: accepted. These rules describe contracts that tests and future refactors
   is an additional precaution; users preview before sharing.
   Captures describe current inputs and displayed results, never imply a failed
   request was captured or a saved result independently recalculated.
+
+## Search requirements
+
+- `OptimizeRequest.requirements` (minimum bleed buildup, minimum total AR, minimum
+  listed stance for one move) applies to ranked searches only. A request without
+  requirements behaves, ranks and fingerprints exactly as before they existed: the
+  frontend leaves an empty `requirements` field out of the request, so request
+  signatures and stored queries are unchanged, and native code treats an absent
+  field as none.
+- Requirements choose loadouts; they do not change a chosen one. Every command that
+  pins a loadout (solve, Compare series, AR/bleed tradeoffs, Paths, Affinity Watch)
+  clears them through `request::pin_loadout`, and the core's reusable evaluators
+  reject a request that still carries them rather than ignoring it.
+- Each requirement is exact or rejected. The bleed floor is applied per loadout
+  before ranking and top-K, so every row is that loadout's best allocation with
+  enough bleed. The minimum AR is accepted with the Max AR objective only, where
+  the ranking key is total AR; any other objective is rejected with "Minimum AR is
+  available with Max AR". A stance requirement filters weapons before search; a
+  weapon with no listed value for that move fails it.
+- Saved presets and session queries accept an optional `requirements` field and load
+  records written before it unchanged. Restore clears a requirement the loaded
+  profile or objective cannot apply and says so. Saved builds accept an optional
+  `stance` field; builds saved before it load without one.
 
 ## Data snapshots
 

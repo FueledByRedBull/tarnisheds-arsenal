@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { COMBAT_STATS, EIGHT_STATS } from "./combat-stats";
 import { objectiveLabel } from "./objectives";
+import { requirementsAreEmpty, requirementsLabel, withRequirements } from "./requirements";
 import { stableSignature } from "./session";
 import { useDesktopStore } from "./state";
 import { ObjectiveId, OptimizeRequestDto } from "./types";
@@ -44,8 +45,10 @@ export function withoutHistory<T>(run: () => T): T {
 }
 
 const snapshot = (state: QuerySnapshot): QuerySnapshot => ({ request: state.request, lockedStatMode: state.lockedStatMode });
+// Absent and all-empty requirements are the same query.
+const signature = (request: OptimizeRequestDto) => stableSignature(withRequirements(request, request.requirements));
 const same = (a: QuerySnapshot, b: QuerySnapshot) =>
-  a.lockedStatMode === b.lockedStatMode && stableSignature(a.request) === stableSignature(b.request);
+  a.lockedStatMode === b.lockedStatMode && signature(a.request) === signature(b.request);
 
 // Records edits from the desktop store until the returned function is called.
 export function trackQueryHistory(now: () => number = Date.now): () => void {
@@ -113,9 +116,12 @@ const LABELS: Partial<Record<keyof OptimizeRequestDto, string>> = {
   twoHanding: "Two-handing", dlcScaling: "DLC scaling", scadutreeLevel: "Blessing",
   weaponName: "Weapon", affinity: "Affinity", aowName: "Skill", weaponTypeKey: "Weapon type",
   somberFilter: "Somber filter", filters: "Filters", resultGrouping: "Grouping", objective: "Objective", topK: "Top results",
+  requirements: "Requirements",
 };
 
-function formatValue(key: keyof OptimizeRequestDto, value: string | number | boolean | null): string {
+function formatValue(key: keyof OptimizeRequestDto, request: OptimizeRequestDto): string {
+  if (key === "requirements") return requirementsLabel(request.requirements);
+  const value = request[key] as string | number | boolean | null;
   if (key === "objective") return objectiveLabel(value as ObjectiveId);
   if (value === null || value === undefined) return key.startsWith("lock") ? "open" : "any";
   if (typeof value === "boolean") return value ? "on" : "off";
@@ -124,8 +130,10 @@ function formatValue(key: keyof OptimizeRequestDto, value: string | number | boo
 }
 
 function changedKeys(before: QuerySnapshot, after: QuerySnapshot): Array<keyof OptimizeRequestDto> {
+  const comparable = (request: OptimizeRequestDto, key: keyof OptimizeRequestDto) =>
+    stableSignature(key === "requirements" && requirementsAreEmpty(request.requirements) ? undefined : request[key]);
   return (Object.keys(LABELS) as Array<keyof OptimizeRequestDto>)
-    .filter((key) => stableSignature(before.request[key]) !== stableSignature(after.request[key]));
+    .filter((key) => comparable(before.request, key) !== comparable(after.request, key));
 }
 
 // "STR 12 → 40" for one change, otherwise the changed names: "Class, VIG, MND and 6 more".
@@ -145,7 +153,7 @@ export function describeStep(step: QueryStep): string {
   if (!changes.length) return "query edit";
   const key = keys[0];
   if (changes.length === 1 && keys.length === 1 && key !== "filters") {
-    return `${changes[0].label} ${formatValue(key, before.request[key])} → ${formatValue(key, after.request[key])}`;
+    return `${changes[0].label} ${formatValue(key, before.request)} → ${formatValue(key, after.request)}`;
   }
   const names = changes.map((change) => change.label);
   return names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ");

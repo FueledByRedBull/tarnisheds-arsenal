@@ -1,5 +1,6 @@
 import { COMBAT_STATS } from "./combat-stats";
 import { hasAowDamage } from "./objectives";
+import { STANCE_MOVE_OPTIONS, stanceValue } from "./requirements";
 import { scalingLetter } from "./session";
 import { SolvedBuildDto } from "./types";
 
@@ -63,6 +64,11 @@ const CSV_COLUMNS: CsvColumn[] = [
   { header: "sleep", value: (row) => row.sleepBuildup },
   { header: "madness", value: (row) => row.madnessBuildup },
   { header: "death", value: (row) => row.deathBuildup },
+  // "stance_1h_light" through "stance_2h_jumping_heavy": listed stance damage, blank where none is listed.
+  ...STANCE_MOVE_OPTIONS.map(({ stanceMove, twoHanded }): CsvColumn => ({
+    header: `stance_${twoHanded ? "2h" : "1h"}_${stanceMove}`,
+    value: (row) => stanceValue(row, stanceMove, twoHanded),
+  })),
   { header: "aow_first_hit", value: (row, _index, metadata) => hasAowDamage(row, metadata.aowModelSupported) ? row.aowFirstHitDamage : null },
   { header: "aow_full_sequence", value: (row, _index, metadata) => hasAowDamage(row, metadata.aowModelSupported) ? row.aowFullSequenceDamage : null },
   { header: "aow_route_id", value: (row, _index, metadata) => hasAowDamage(row, metadata.aowModelSupported) ? row.aowRoute?.routeId ?? null : null },

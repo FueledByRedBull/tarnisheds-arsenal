@@ -2,6 +2,7 @@ import { EIGHT_STAT_KEYS } from "./combat-stats";
 import { errorMessage } from "./format";
 import { objectiveLabel } from "./objectives";
 import { assertRequest, knownRequestFields } from "./presets";
+import { MIN_AR_OBJECTIVE, requirementsAreEmpty } from "./requirements";
 import { applyProfileRules, classMeta, DEFAULT_CLASS_NAME } from "./session";
 import type { CatalogDto, ClassMetadataDto, OptimizeRequestDto } from "./types";
 
@@ -14,7 +15,7 @@ export type RestoreRejection = "invalid" | "other-profile" | "unknown-class";
 
 /** Which part of a stored request restore changed to fit the loaded profile. */
 export type RestoreRepairKind =
-  | "class" | "stats" | "weapon-type" | "weapon" | "affinity" | "skill" | "filters" | "objective" | "profile-rules";
+  | "class" | "stats" | "weapon-type" | "weapon" | "affinity" | "skill" | "filters" | "objective" | "requirements" | "profile-rules";
 
 export interface RestoreRepair {
   kind: RestoreRepairKind;
@@ -152,6 +153,7 @@ function fitToCatalog(
       detail: `${objectiveLabel(fitted.objective)} is not available in this profile, so results rank by ${objectiveLabel(objective)}` });
     fitted.objective = objective;
   }
+  repairs.push(...fitRequirements(fitted, catalog));
   const ruled = applyProfileRules(fitted, catalog.dataManifest.rules);
   repairs.push(...ruleRepairs(fitted, ruled, catalog.dataManifest.rules.separateUpgradeCaps));
   return { request: ruled, repairs };
@@ -180,6 +182,26 @@ function clearMissingNames(request: OptimizeRequestDto, catalog: CatalogDto): Re
     repairs.push({ kind: "skill", detail: `skill '${request.aowName}' no longer exists` });
     request.aowName = null;
   }
+  return repairs;
+}
+
+// Edits the request it is given, which must be a copy. Every search would reject these
+// requirements, so they are cleared rather than kept.
+function fitRequirements(request: OptimizeRequestDto, catalog: CatalogDto): RestoreRepair[] {
+  const requirements = request.requirements;
+  if (!requirements) return [];
+  const repairs: RestoreRepair[] = [];
+  let next = requirements;
+  if (next.minBleedBuildup !== null && !catalog.dataManifest.capabilities.statusBuildup) {
+    repairs.push({ kind: "requirements", detail: "the minimum bleed buildup was cleared, since this profile has no status buildup data" });
+    next = { ...next, minBleedBuildup: null };
+  }
+  if (next.minAr !== null && request.objective !== MIN_AR_OBJECTIVE) {
+    repairs.push({ kind: "requirements", detail: `the minimum AR was cleared, since it applies when ranking by ${objectiveLabel(MIN_AR_OBJECTIVE)}` });
+    next = { ...next, minAr: null };
+  }
+  if (requirementsAreEmpty(next)) delete request.requirements;
+  else request.requirements = next;
   return repairs;
 }
 

@@ -122,7 +122,7 @@ pub(super) fn prepare_weapons_with_cancel<'a>(
         if !should_continue() {
             return Err(SearchError::Cancelled);
         }
-        let prepared: Vec<Result<Option<PreparedWeapon<'a>>, String>> = chunk
+        let prepared: Vec<Result<Vec<PreparedWeapon<'a>>, String>> = chunk
             .par_iter()
             .map(|weapon| prepare_weapon(weapon, request, data, constraints, &templates))
             .collect();
@@ -133,38 +133,184 @@ pub(super) fn prepare_weapons_with_cancel<'a>(
     Ok(out)
 }
 
+/// The weapon's prepared entries: one, or with a minimum bleed buildup one per distinct ARC
+/// floor (none when no Ash choice and upgrade can reach it).
 pub(super) fn prepare_weapon<'a>(
     weapon: &'a Weapon,
     request: &OptimizeRequest,
     data: &'a GameData,
     constraints: Option<CombatConstraints>,
     templates: &AshTemplates<'a>,
-) -> Result<Option<PreparedWeapon<'a>>, String> {
+) -> Result<Vec<PreparedWeapon<'a>>, String> {
     if !weapon_matches_request(weapon, request, data) || !data.weapon_ar_supported(weapon) {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     // Reusable evaluators can change stat budgets after preparation.
     if constraints
-        .is_some_and(|constraints| !weapon_requirements_can_fit(request, constraints, weapon))
+        .is_some_and(|constraints| !weapon_requirements_can_fit(request, constraints, weapon, 0))
     {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let Some(upgrades) = available_upgrades(weapon, request, data) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let Some(aow_choices) = resolve_aow_choices_cached(weapon, request, data, templates)? else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
+    let Some(min_bleed) = request.requirements.min_bleed_buildup else {
+        return Ok(vec![prepared_entry(weapon, aow_choices, upgrades, 0, data)]);
+    };
+    let mut entries =
+        split_by_bleed_floor(weapon, request, data, aow_choices, upgrades, min_bleed)?;
+    if let Some(constraints) = constraints {
+        entries.retain(|entry| {
+            weapon_requirements_can_fit(request, constraints, weapon, entry.arc_floor)
+        });
+    }
+    Ok(entries)
+}
+
+fn prepared_entry<'a>(
+    weapon: &'a Weapon,
+    aow_choices: Vec<AowChoice<'a>>,
+    upgrades: Vec<u8>,
+    arc_floor: u8,
+    data: &GameData,
+) -> PreparedWeapon<'a> {
     let inputs_dominated_by_next = upgrades
         .windows(2)
         .map(|pair| crate::math::exact::upgrade_inputs_dominated(weapon, pair[0], pair[1], data))
         .collect();
-    Ok(Some(PreparedWeapon {
+    PreparedWeapon {
         weapon,
         aow_choices,
         upgrades,
         inputs_dominated_by_next,
-    }))
+        arc_floor,
+    }
+}
+
+/// Splits a weapon's Ash choices and upgrades into entries that share one ARC floor for
+/// `min_bleed`, dropping pairs that cannot reach it. Bleed reads an Ash only through its
+/// bleed effect fields, so choices sharing them share every floor; choices keep table
+/// order inside an entry, and entries follow first appearance.
+fn split_by_bleed_floor<'a>(
+    weapon: &'a Weapon,
+    request: &OptimizeRequest,
+    data: &GameData,
+    aow_choices: Vec<AowChoice<'a>>,
+    upgrades: Vec<u8>,
+    min_bleed: u32,
+) -> Result<Vec<PreparedWeapon<'a>>, String> {
+    let target = ExactRational::from_integer(BigInt::from(min_bleed));
+    let mut floors_by_effect: Vec<([u32; 4], Vec<Option<u8>>)> = Vec::new();
+    let mut choice_groups: Vec<(Vec<Option<u8>>, Vec<AowChoice<'a>>)> = Vec::new();
+    for choice in aow_choices {
+        let effect: [u32; 4] = primary_effect_key(&choice)[5..]
+            .try_into()
+            .expect("four bleed effect fields");
+        let floors = match floors_by_effect.iter().find(|(key, _)| *key == effect) {
+            Some((_, floors)) => floors.clone(),
+            None => {
+                let floors = upgrades
+                    .iter()
+                    .map(|&upgrade| {
+                        bleed_arc_floor(weapon, upgrade, request, data, choice.aow, &target)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                floors_by_effect.push((effect, floors.clone()));
+                floors
+            }
+        };
+        match choice_groups.iter_mut().find(|(group, _)| *group == floors) {
+            Some((_, choices)) => choices.push(choice),
+            None => choice_groups.push((floors, vec![choice])),
+        }
+    }
+    let mut entries = Vec::new();
+    for (floors, choices) in choice_groups {
+        let mut distinct: Vec<u8> = Vec::new();
+        for floor in floors.iter().flatten() {
+            if !distinct.contains(floor) {
+                distinct.push(*floor);
+            }
+        }
+        for floor in distinct {
+            let entry_upgrades = upgrades
+                .iter()
+                .zip(&floors)
+                .filter(|(_, upgrade_floor)| **upgrade_floor == Some(floor))
+                .map(|(upgrade, _)| *upgrade)
+                .collect();
+            entries.push(prepared_entry(
+                weapon,
+                choices.clone(),
+                entry_upgrades,
+                floor,
+                data,
+            ));
+        }
+    }
+    Ok(entries)
+}
+
+/// The lowest ARC whose exact bleed with this Ash and upgrade is at least `target`, or
+/// `None` when no ARC reaches it. Bleed reads stats only through ARC's status-curve value
+/// and does not decrease as that value rises while the reinforce ARC multiplier is
+/// non-negative (see `max_bleed`); with a curve that also does not decrease over ARC, the
+/// qualifying ARC values are upward closed and a binary search finds the floor. Otherwise
+/// every ARC is evaluated, and a set that is not upward closed is an error rather than a
+/// floor that would admit or drop allocations wrongly.
+pub(super) fn bleed_arc_floor(
+    weapon: &Weapon,
+    upgrade: u8,
+    request: &OptimizeRequest,
+    data: &GameData,
+    aow: Option<&Aow>,
+    target: &ExactRational,
+) -> Result<Option<u8>, String> {
+    let mut stats = request.current_stats;
+    let mut meets = |arc: u8| -> Result<bool, String> {
+        stats.arc = arc;
+        Ok(crate::math::exact::exact_bleed(weapon, upgrade, &stats, data, aow)? >= *target)
+    };
+    let curve = |arc: u8| data.calc_curve_value(weapon.status_curve_ids.blood, u16::from(arc));
+    let monotone = data
+        .reinforce_level(weapon.reinforce_type, upgrade)
+        .is_some_and(|reinforce| reinforce.scaling_mult[STAT_ARC] >= 0.0)
+        && (1..=MAX_STAT_VALUE).all(|arc| match (curve(arc - 1), curve(arc)) {
+            (Some(lower), Some(upper)) => lower <= upper,
+            _ => false,
+        });
+    if monotone {
+        if !meets(MAX_STAT_VALUE)? {
+            return Ok(None);
+        }
+        let (mut low, mut high) = (0_u8, MAX_STAT_VALUE);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if meets(middle)? {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        return Ok(Some(low));
+    }
+    let mut floor = None;
+    for arc in 0..=MAX_STAT_VALUE {
+        match (meets(arc)?, floor) {
+            (true, None) => floor = Some(arc),
+            (false, Some(_)) => {
+                return Err(format!(
+                    "minimum bleed buildup is not exact for {} {} at +{upgrade}: bleed falls as ARC rises",
+                    weapon.affinity, weapon.name
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(floor)
 }
 
 pub(super) fn weapon_matches_request(
@@ -184,6 +330,11 @@ pub(super) fn weapon_matches_request(
     }
     if let Some(type_key) = request.weapon_type_key.as_deref()
         && !weapon_type_matches(weapon, type_key)
+    {
+        return false;
+    }
+    if let Some(stance) = request.requirements.stance
+        && !stance.is_met_by(weapon)
     {
         return false;
     }
@@ -731,13 +882,7 @@ pub(super) fn relevant_stat_search(
     distribution_counts: &mut HashMap<DistributionCountKey, u64>,
 ) -> Option<RelevantStatSearch> {
     let active = active_stats_for_choice(prepared, aow_choice, data);
-    RelevantStatSearch::new(
-        request,
-        constraints,
-        prepared.weapon,
-        active,
-        distribution_counts,
-    )
+    RelevantStatSearch::new(request, constraints, prepared, active, distribution_counts)
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -760,14 +905,15 @@ impl RelevantStatSearch {
     pub(super) fn new(
         request: &OptimizeRequest,
         constraints: CombatConstraints,
-        weapon: &Weapon,
+        prepared: &PreparedWeapon<'_>,
         active: [bool; COMBAT_STAT_COUNT],
         distribution_counts: &mut HashMap<DistributionCountKey, u64>,
     ) -> Option<Self> {
         let mut mins = constraints.mins;
         let maxs = constraints.maxs;
         let mut remaining_free = constraints.remaining_free;
-        let requirement_mins = weapon_requirement_mins(request, weapon);
+        let requirement_mins =
+            weapon_requirement_mins(request, prepared.weapon, prepared.arc_floor);
         for idx in 0..COMBAT_STAT_COUNT {
             if requirement_mins[idx] > maxs[idx] {
                 return None;
@@ -935,8 +1081,9 @@ pub(super) fn weapon_requirements_can_fit(
     request: &OptimizeRequest,
     constraints: CombatConstraints,
     weapon: &Weapon,
+    arc_floor: u8,
 ) -> bool {
-    let requirement_mins = weapon_requirement_mins(request, weapon);
+    let requirement_mins = weapon_requirement_mins(request, weapon, arc_floor);
     let mut remaining_free = constraints.remaining_free;
     let mut capacity = 0_u16;
     for (idx, &requirement_min) in requirement_mins.iter().enumerate() {
@@ -954,9 +1101,11 @@ pub(super) fn weapon_requirements_can_fit(
     remaining_free <= capacity
 }
 
+/// Stat minima a weapon imposes: its requirements, and `arc_floor` for a minimum bleed.
 pub(super) fn weapon_requirement_mins(
     request: &OptimizeRequest,
     weapon: &Weapon,
+    arc_floor: u8,
 ) -> [u8; COMBAT_STAT_COUNT] {
     std::array::from_fn(|idx| {
         if idx == STAT_STR {
@@ -965,6 +1114,8 @@ pub(super) fn weapon_requirement_mins(
                 weapon_uses_two_handing(request, weapon),
                 weapon.disable_two_hand_bonus,
             )
+        } else if idx == STAT_ARC {
+            weapon.requirements[idx].max(arc_floor)
         } else {
             weapon.requirements[idx]
         }

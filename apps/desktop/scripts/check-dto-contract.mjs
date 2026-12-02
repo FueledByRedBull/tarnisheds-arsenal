@@ -118,6 +118,9 @@ const differences = {
   "OptimizeRequestDto.standardMaxUpgrade": ["null | number", "number"],
   "OptimizeRequestDto.somberMaxUpgrade": ["null | number", "number"],
   "OptimizeRequestDto.exactUpgrade": ["boolean | null", "boolean"],
+  // Left out when empty so a request without requirements keeps its identity.
+  "OptimizeRequestDto.requirements": ["SearchRequirementsDto | null", "optional SearchRequirementsDto"],
+  "SolvedBuildDto.stance": ["StanceDto", "optional StanceDto"],
   // Older saved builds can lack these display details; native responses include them.
   "SolvedBuildDto.weaponTypeName": ["string", "optional string"],
   "SolvedBuildDto.requirements": ["CombatStateDto", "optional CombatStateDto"],

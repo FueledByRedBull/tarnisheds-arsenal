@@ -66,6 +66,19 @@ describe("restoreSavedRequest", () => {
       ok: false, reason: "unknown-class", message: expect.stringContaining("Starting class 'Storm Caller'") });
   });
 
+  it("keeps requirements the profile and objective support, and clears the rest", () => {
+    const requirements = { minBleedBuildup: 60, minAr: 800, stance: { stanceMove: "light" as const, twoHanded: false, min: 10 } };
+    expect(restored({ ...saved, requirements })).toEqual({ ok: true, request: { ...saved, requirements }, repairs: [] });
+    expect(restored({ ...saved, objective: "max_ar_plus_bleed", requirements })).toEqual({ ok: true,
+      request: { ...saved, objective: "max_ar_plus_bleed", requirements: { ...requirements, minAr: null } },
+      repairs: [{ kind: "requirements", detail: "the minimum AR was cleared, since it applies when ranking by Max AR" }] });
+    const noStatus = catalog();
+    noStatus.dataManifest.capabilities.statusBuildup = false;
+    const { request, repairs } = restored({ ...saved, requirements: { ...requirements, minAr: null, stance: null } }, noStatus);
+    expect(request).not.toHaveProperty("requirements");
+    expect(repairs).toEqual([{ kind: "requirements", detail: "the minimum bleed buildup was cleared, since this profile has no status buildup data" }]);
+  });
+
   it("rejects a request for another profile or of the wrong shape", () => {
     expect(restoreSavedRequest({ ...saved, profileId: "convergence" }, catalog())).toMatchObject({ ok: false, reason: "other-profile" });
     expect(restoreSavedRequest({ ...saved, topK: 0 }, catalog())).toMatchObject({ ok: false, reason: "invalid" });

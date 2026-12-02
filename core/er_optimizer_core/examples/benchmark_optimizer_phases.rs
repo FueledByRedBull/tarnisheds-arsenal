@@ -370,6 +370,7 @@ fn low_level_request() -> OptimizeRequest {
         result_grouping: er_optimizer_core::ResultGrouping::Automatic,
         objective: OptimizeObjective::MaxAr,
         top_k: 5,
+        requirements: Default::default(),
     }
 }
 
@@ -404,6 +405,7 @@ fn high_level_request() -> OptimizeRequest {
         result_grouping: er_optimizer_core::ResultGrouping::Automatic,
         objective: OptimizeObjective::MaxAr,
         top_k: 5,
+        requirements: Default::default(),
     }
 }
 
@@ -442,5 +444,6 @@ fn all_upgrades_high_level_request() -> OptimizeRequest {
         result_grouping: er_optimizer_core::ResultGrouping::Automatic,
         objective: OptimizeObjective::MaxAr,
         top_k: 25,
+        requirements: Default::default(),
     }
 }

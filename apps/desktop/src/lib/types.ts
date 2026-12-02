@@ -77,6 +77,46 @@ export interface OptimizeRequestDto {
   resultGrouping: ResultGroupingId;
   objective: ObjectiveId;
   topK: number;
+  /** Left out when the search applies none, so the request's identity is unchanged. */
+  requirements?: SearchRequirementsDto;
+}
+
+export const STANCE_MOVE_IDS = [
+  "light",
+  "heavy",
+  "charged_heavy",
+  "jumping_light",
+  "jumping_heavy",
+] as const;
+export type StanceMoveId = (typeof STANCE_MOVE_IDS)[number];
+
+/** Floors a ranked search applies to every loadout; a null field applies none. */
+export interface SearchRequirementsDto {
+  minBleedBuildup: number | null;
+  /** Accepted with the max_ar objective only. */
+  minAr: number | null;
+  stance: StanceRequirementDto | null;
+}
+
+export interface StanceRequirementDto {
+  stanceMove: StanceMoveId;
+  twoHanded: boolean;
+  /** Listed stance damage with every contact landing; at most three decimal places. */
+  min: number;
+}
+
+/** Listed stance damage per move with every contact landing; null where none is listed. */
+export interface StanceMovesDto {
+  light: number | null;
+  heavy: number | null;
+  chargedHeavy: number | null;
+  jumpingLight: number | null;
+  jumpingHeavy: number | null;
+}
+
+export interface StanceDto {
+  oneHanded: StanceMovesDto;
+  twoHanded: StanceMovesDto;
 }
 
 export interface DamageBreakdownDto {
@@ -195,6 +235,8 @@ export interface SolvedBuildDto {
   aowFullSequenceDamage: number;
   aowRoute: AowRouteDto | null;
   score: number;
+  /** Absent from builds saved before stance was reported. */
+  stance?: StanceDto;
 }
 
 export interface CatalogDto {

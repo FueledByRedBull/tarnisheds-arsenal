@@ -275,6 +275,7 @@ fn fixed_request(
         result_grouping: ResultGrouping::Loadout,
         objective,
         top_k: 1,
+        requirements: Default::default(),
     };
     request.set_upgrade_cap(case.weapon.is_somber, case.upgrade, &data.rules);
     request
@@ -699,6 +700,7 @@ fn evaluate_with_skill(
         result_grouping: er_optimizer_core::ResultGrouping::Automatic,
         objective: OptimizeObjective::MaxAr,
         top_k: 1,
+        requirements: Default::default(),
     };
     let row = optimize(&request, data)
         .map_err(|error| error.to_string())?

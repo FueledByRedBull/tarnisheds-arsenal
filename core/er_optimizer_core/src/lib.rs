@@ -21,14 +21,15 @@ pub use math::{
 };
 pub use model::{
     Aow, AttackElementCorrect, DamageBreakdown, DamageType, DataCapabilities, DisplayPoiseDamage,
-    GameData, ReinforceLevel, STAT_ARC, STAT_DEX, STAT_FAI, STAT_INT, STAT_STR, Stats, Weapon,
-    normalize_weapon_type_display,
+    GameData, ReinforceLevel, STANCE_MOVE_COUNT, STAT_ARC, STAT_DEX, STAT_FAI, STAT_INT, STAT_STR,
+    StanceDamage, StanceMove, Stats, Weapon, normalize_weapon_type_display,
 };
 pub use optimizer::{
-    ArBleedFrontierPoint, FilterDimension, FilterMode, LevelOptimizeResult, OptimizeObjective,
-    OptimizePhaseTimings, OptimizeRequest, OptimizeResult, PreparedLoadoutEvaluator,
-    PreparedSearchPlan, PreparedUpgradeSeriesEvaluator, ProfiledOptimizeResult, ProgressSnapshot,
-    ResultGrouping, SearchEstimate, SomberFilter, StableFilter, optimize,
+    ArBleedFrontierPoint, FilterDimension, FilterMode, LevelOptimizeResult, MAX_MIN_AR,
+    MAX_MIN_BLEED_BUILDUP, MAX_MIN_STANCE_THOUSANDTHS, OptimizeObjective, OptimizePhaseTimings,
+    OptimizeRequest, OptimizeResult, PreparedLoadoutEvaluator, PreparedSearchPlan,
+    PreparedUpgradeSeriesEvaluator, ProfiledOptimizeResult, ProgressSnapshot, ResultGrouping,
+    SearchEstimate, SearchRequirements, SomberFilter, StableFilter, StanceRequirement, optimize,
     optimize_level_range_with_progress, optimize_level_ranges_with_progress,
     optimize_prepared_with_progress, optimize_profiled, optimize_with_cancel,
     prepare_loadout_evaluator_with_cancel, prepare_search, prepare_search_with_cancel,

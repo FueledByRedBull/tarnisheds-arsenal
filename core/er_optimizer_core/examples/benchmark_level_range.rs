@@ -189,6 +189,7 @@ fn request(affinity: &str) -> OptimizeRequest {
         result_grouping: er_optimizer_core::ResultGrouping::Automatic,
         objective: OptimizeObjective::BleedThenAr,
         top_k: 1,
+        requirements: Default::default(),
     }
 }
 

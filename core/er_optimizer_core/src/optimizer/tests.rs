@@ -8,6 +8,7 @@ use crate::model::{AowEffect, AowEffectRole};
 
 use super::*;
 
+mod requirements;
 mod skill_data;
 
 /// Message checks on a search failure; a cancellation where a failure was expected fails
@@ -708,6 +709,8 @@ fn test_result(
         aow_full_sequence_damage: 0.0,
         aow_route: None,
         score: bleed_buildup,
+        one_handed_stance: [None; crate::model::STANCE_MOVE_COUNT],
+        two_handed_stance: [None; crate::model::STANCE_MOVE_COUNT],
     }
 }
 
@@ -825,6 +828,7 @@ fn base_request() -> OptimizeRequest {
         result_grouping: ResultGrouping::Automatic,
         objective: OptimizeObjective::MaxAr,
         top_k: 3,
+        requirements: SearchRequirements::default(),
     }
 }
 
@@ -938,6 +942,7 @@ fn broad_request() -> OptimizeRequest {
         result_grouping: ResultGrouping::Automatic,
         objective: OptimizeObjective::MaxAr,
         top_k: 3,
+        requirements: SearchRequirements::default(),
     }
 }
 
@@ -4857,6 +4862,7 @@ fn ordered_materialization_matches_ranked_insertion_for_ties_groups_and_limits()
                 .collect(),
             upgrades: vec![0, 25],
             inputs_dominated_by_next: vec![false],
+            arc_floor: 0,
         })
         .collect::<Vec<_>>();
     let mut all_candidates = (0..weapons.len())
@@ -5894,16 +5900,15 @@ fn bleed_relevance_prunes_non_bleed_status_distributions() {
     let active = active_stats_for_choice(prepared, aow_choice, &game_data);
     assert!(!active[STAT_ARC]);
     let mut counts = HashMap::new();
-    let narrowed =
-        RelevantStatSearch::new(&request, constraints, prepared.weapon, active, &mut counts)
-            .expect("expected narrowed search");
+    let narrowed = RelevantStatSearch::new(&request, constraints, prepared, active, &mut counts)
+        .expect("expected narrowed search");
 
     let mut previous_active = active;
     previous_active[STAT_ARC] = true;
     let previous = RelevantStatSearch::new(
         &request,
         constraints,
-        prepared.weapon,
+        prepared,
         previous_active,
         &mut counts,
     )

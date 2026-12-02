@@ -123,6 +123,64 @@ pub struct DisplayPoiseDamage {
     pub jumping_heavy: String,
 }
 
+impl DisplayPoiseDamage {
+    pub fn text(&self, stance_move: StanceMove) -> &str {
+        match stance_move {
+            StanceMove::Light => &self.light,
+            StanceMove::Heavy => &self.heavy,
+            StanceMove::ChargedHeavy => &self.charged_heavy,
+            StanceMove::JumpingLight => &self.jumping_light,
+            StanceMove::JumpingHeavy => &self.jumping_heavy,
+        }
+    }
+}
+
+pub const STANCE_MOVE_COUNT: usize = 5;
+
+/// A move whose stance damage weapons.csv lists per handedness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StanceMove {
+    Light,
+    Heavy,
+    ChargedHeavy,
+    JumpingLight,
+    JumpingHeavy,
+}
+
+impl StanceMove {
+    pub const ALL: [Self; STANCE_MOVE_COUNT] = [
+        Self::Light,
+        Self::Heavy,
+        Self::ChargedHeavy,
+        Self::JumpingLight,
+        Self::JumpingHeavy,
+    ];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Heavy => "heavy",
+            Self::ChargedHeavy => "charged_heavy",
+            Self::JumpingLight => "jumping_light",
+            Self::JumpingHeavy => "jumping_heavy",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|stance_move| stance_move.as_str() == value)
+    }
+}
+
+/// Stance damage in thousandths for every listed contact of a move landing, indexed by
+/// `StanceMove::index`; `None` when the snapshot lists no value for that move.
+pub type StanceDamage = [Option<u32>; STANCE_MOVE_COUNT];
+
 #[derive(Clone, Debug)]
 pub struct Weapon {
     pub weapon_id: u32,
@@ -140,6 +198,8 @@ pub struct Weapon {
     pub move_count: u16,
     pub one_handed_poise: DisplayPoiseDamage,
     pub two_handed_poise: DisplayPoiseDamage,
+    pub one_handed_stance: StanceDamage,
+    pub two_handed_stance: StanceDamage,
     pub physical_attributes: [PhysicalAttackAttribute; 2],
     pub base: [f32; DAMAGE_TYPE_COUNT],
     pub scaling: [f32; COMBAT_STAT_COUNT],
@@ -169,6 +229,15 @@ const WEAPON_TYPE_CROSSBOW: u16 = 55;
 const WEAPON_TYPE_BALLISTA: u16 = 56;
 
 impl Weapon {
+    pub fn stance_thousandths(&self, stance_move: StanceMove, two_handed: bool) -> Option<u32> {
+        let stance = if two_handed {
+            &self.two_handed_stance
+        } else {
+            &self.one_handed_stance
+        };
+        stance[stance_move.index()]
+    }
+
     pub fn forces_two_handing(&self) -> bool {
         matches!(
             self.weapon_type_id,
