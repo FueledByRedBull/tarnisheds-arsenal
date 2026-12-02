@@ -5,9 +5,9 @@ import { cachedComparisonSearch, cachedSolveBuild, cachedUpgradeSeries, cachedWe
 import { noStatLocks, statLine } from "../../lib/combat-stats";
 import { compactNumber, errorMessage, fixed1 } from "../../lib/format";
 import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel } from "../../lib/objectives";
-import { CheckboxMultiSelect, SearchableSelect, openOption } from "../../lib/SearchableSelect";
+import { PickerViews, SearchableSelect, openOption } from "../../lib/SearchableSelect";
 import { clearTypeAndAffinityFilters, compareUpgradeHorizon, replaceFilterEntries, rowFingerprint, stableSignature, upgradeCapForRow, upgradeCapPatch, usesFixedStats } from "../../lib/session";
-import { selectedFilterIds } from "../query-strip/QueryEditors";
+import { REINFORCEMENT_VALUES, ReinforcementChoices, selectedFilterIds } from "../query-strip/QueryEditors";
 import { LatestRequest } from "../../lib/request-generation";
 import { useBuiltRequest } from "../../lib/hooks";
 import { reducedMotion } from "../../lib/motion";
@@ -334,32 +334,43 @@ export function CompareView() {
           triggerClassName="chip-action filters-trigger"
           panelClassName="editor-panel compare-filters-panel"
         >
-          <div className="editor-body editor-grid">
-            <CheckboxMultiSelect
-              label="Compare Type"
-              values={selectedTypeIds}
-              excludedValues={excludedTypeIds}
-              options={typeDimension?.options.map((option) => ({ value: option.id, label: option.label, count: option.count })) ?? []}
-              onChange={(values, excludedValues) => patchCompareControls({
-                weaponName: null,
-                aowName: null,
-                matchSelectedAow: false,
-                filters: { version: 1, entries: replaceFilterEntries(compareControls.filters.entries, "weapon_type", values, excludedValues) },
-              })}
-            />
-            <CheckboxMultiSelect
-              label="Compare Affinity"
-              values={selectedAffinityIds}
-              excludedValues={excludedAffinityIds}
-              options={affinityDimension?.options.map((option) => ({ value: option.id, label: option.label, count: option.count })) ?? []}
-              onChange={(values, excludedValues) => patchCompareControls({
-                aowName: null,
-                matchSelectedAow: false,
-                filters: { version: 1, entries: replaceFilterEntries(compareControls.filters.entries, "affinity", values, excludedValues) },
-              })}
-            />
+          <PickerViews
+            className="editor-body editor-grid"
+            pickers={[
+              {
+                key: "type",
+                label: "Compare weapon type",
+                emptyLabel: "Any weapon type",
+                values: selectedTypeIds,
+                excludedValues: excludedTypeIds,
+                options: typeDimension?.options.map((option) => ({ value: option.id, label: option.label, count: option.count })) ?? [],
+                onChange: (values, excludedValues) => patchCompareControls({
+                  weaponName: null,
+                  aowName: null,
+                  matchSelectedAow: false,
+                  filters: { version: 1, entries: replaceFilterEntries(compareControls.filters.entries, "weapon_type", values, excludedValues) },
+                }),
+              },
+              {
+                key: "affinity",
+                label: "Compare affinity",
+                emptyLabel: "Any affinity",
+                values: selectedAffinityIds,
+                excludedValues: excludedAffinityIds,
+                options: affinityDimension?.options.map((option) => ({ value: option.id, label: option.label, count: option.count })) ?? [],
+                onChange: (values, excludedValues) => patchCompareControls({
+                  aowName: null,
+                  matchSelectedAow: false,
+                  filters: { version: 1, entries: replaceFilterEntries(compareControls.filters.entries, "affinity", values, excludedValues) },
+                }),
+              },
+            ]}
+          >
+            {(field) => <>
+            {field("type")}
+            {field("affinity")}
             <SearchableSelect
-              label="Compare Weapon"
+              label="Compare weapon"
               value={compareControls.weaponName}
               options={[
                 openOption(selectedTypeLabels.length ? `Best ${selectedTypeLabels.join(" + ")}` : compareBench.length ? "Pinned targets" : "Current ranked rivals"),
@@ -372,7 +383,7 @@ export function CompareView() {
               })}
             />
             <AowSelect
-              label="Compare AoW"
+              label="Compare Ash of War"
               profileId={request.profileId}
               weaponName={compareControls.weaponName}
               affinity={aowAffinity}
@@ -387,26 +398,21 @@ export function CompareView() {
                 )
               }
             />
-            {separateUpgradeCaps ? <div className="compare-reinforcement" role="group" aria-label="Compare Reinforcement">
-              <span>Reinforcement</span>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={compareControls.includeSmithing}
-                  onChange={(event) => patchCompareControls({ includeSmithing: event.target.checked })}
-                />
-                Smithing
-              </label>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={compareControls.includeSomber}
-                  onChange={(event) => patchCompareControls({ includeSomber: event.target.checked })}
-                />
-                Somber
-              </label>
-            </div> : null}
-          </div>
+            {separateUpgradeCaps ? (
+              <ReinforcementChoices
+                name="Compare reinforcement"
+                values={REINFORCEMENT_VALUES}
+                value={compareControls.includeSmithing
+                  ? compareControls.includeSomber ? "all" : "standard_only"
+                  : compareControls.includeSomber ? "somber_only" : null}
+                onChange={(value) => patchCompareControls({
+                  includeSmithing: value !== "somber_only",
+                  includeSomber: value !== "standard_only",
+                })}
+              />
+            ) : null}
+            </>}
+          </PickerViews>
         </Popover>
         {customCompare ? <button type="button" className="chip-action" onClick={() => patchCompareControls({
           weaponName: null, aowName: null, matchSelectedAow: true, includeSmithing: true, includeSomber: true,
