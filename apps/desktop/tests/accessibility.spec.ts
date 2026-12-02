@@ -130,8 +130,10 @@ test("trade-offs, Paths, Affinity Watch, Saved Builds, the problem report and er
   expect(await violations(page), "Compare with trade-offs").toEqual([]);
 
   await navigation.getByRole("button", { name: "Paths", exact: true }).click();
-  await page.getByRole("button", { name: "Trace paths", exact: true }).click();
-  await expect(page.getByRole("table", { name: "Path steps", exact: true }).getByRole("row").nth(1)).toBeVisible();
+  await page.getByRole("button", { name: "Plan levels", exact: true }).click();
+  await expect(page.getByRole("list", { name: "Level-up steps", exact: true }).getByRole("listitem").first()).toBeVisible();
+  await page.locator(".plan-run-toggle").first().click();
+  await expect(page.locator(".plan-levels-table").first()).toBeVisible();
   expect(await violations(page), "Paths").toEqual([]);
 
   await navigation.getByRole("button", { name: "Affinity Watch", exact: true }).click();

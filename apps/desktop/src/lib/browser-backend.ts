@@ -490,12 +490,61 @@ async function mockUpgradeSeries(args: Record<string, unknown> | undefined): Pro
   }));
 }
 
+// Browser-preview paths follow the game's usual stat curve (slow to 18, steady to 60, then
+// softening at 80) so runs, soft caps and respecs look like native ones. The values are
+// illustrative; native paths come from the core.
+const PATH_STAT_KEYS = ["strStat", "dex", "intStat", "fai", "arc"] as const;
+const PATH_STAT_IDS = ["str", "dex", "int", "fai", "arc"] as const;
+const PATH_CURVE = [[1, 0, 1.2], [18, 25, -1.2], [60, 75, 1], [80, 90, 1], [99, 100, 1]] as const;
+
+function mockStatCurve(value: number): number {
+  for (let index = 1; index < PATH_CURVE.length; index += 1) {
+    const [from, fromGrowth, exponent] = PATH_CURVE[index - 1];
+    const [to, toGrowth] = PATH_CURVE[index];
+    if (value > to) continue;
+    const ratio = Math.max(0, (value - from) / (to - from));
+    const shaped = exponent > 0 ? ratio ** exponent : 1 - (1 - ratio) ** -exponent;
+    return fromGrowth + (toGrowth - fromGrowth) * shaped;
+  }
+  return 100;
+}
+
+function mockPathModel(solved: SolvedBuildDto, objective: OptimizeRequestDto["objective"]) {
+  const weights = PATH_STAT_IDS.map((id) => solved.effectiveScaling?.[id] ?? 0);
+  const raw = (stats: number[]) => 1 + stats.reduce((sum, value, index) => sum + weights[index] * mockStatCurve(value) / 100, 0);
+  const scale = objectiveValue(solved, objective) / raw(PATH_STAT_KEYS.map((key) => solved.stats[key]));
+  return { weights, score: (stats: number[]) => raw(stats) * scale };
+}
+
+function describeMockChange(previous: number[], next: number[]): string | null {
+  const changed = next.map((value, index) => value - previous[index]).flatMap((delta, index) => (delta ? [[index, delta]] : []));
+  if (!changed.length) return null;
+  return changed.length === 1 && changed[0][1] === 1 ? PATH_STAT_IDS[changed[0][0]] : "respec";
+}
+
+// The best split of `budget` points over the five stats, each within its floor and 99.
+function bestMockAllocation(weights: number[], floors: number[], budget: number): number[] {
+  const best = Array.from({ length: PATH_STAT_KEYS.length + 1 }, () => new Map<number, { value: number; stats: number[] }>());
+  best[0].set(0, { value: 0, stats: [] });
+  for (let index = 0; index < PATH_STAT_KEYS.length; index += 1) {
+    for (const [spent, entry] of best[index]) {
+      for (let value = floors[index]; value <= 99 && spent + value <= budget; value += 1) {
+        const next = entry.value + weights[index] * mockStatCurve(value);
+        const current = best[index + 1].get(spent + value);
+        if (!current || next > current.value + 1e-9) best[index + 1].set(spent + value, { value: next, stats: [...entry.stats, value] });
+      }
+    }
+  }
+  return best[PATH_STAT_KEYS.length].get(budget)?.stats ?? floors;
+}
+
 async function mockPathPreview(args: Record<string, unknown> | undefined): Promise<PathPreviewDto> {
   const request = args?.request as {
     base?: OptimizeRequestDto;
     solved?: SolvedBuildDto;
     levelsAhead?: number;
     title?: string;
+    mode?: string;
   } | undefined;
   const base = request?.base;
   const solved = request?.solved;
@@ -503,29 +552,32 @@ async function mockPathPreview(args: Record<string, unknown> | undefined): Promi
     throw new Error("Path preview requires a base request and solved build.");
   }
   const levelsAhead = Math.max(0, Math.trunc(Number(request?.levelsAhead ?? 0)));
-  const steps = [
-    fixedPathStep(base.characterLevel, solved.stats, objectiveValue(solved, base.objective), null),
-  ];
-  if (levelsAhead > 0) {
-    steps.push(fixedPathStep(
-      base.characterLevel + levelsAhead,
-      { ...solved.stats, dex: Math.min(99, solved.stats.dex + 1) },
-      objectiveValue(solved, base.objective) + 10,
-      "dex",
-    ));
+  const { weights, score } = mockPathModel(solved, base.objective);
+  const start = PATH_STAT_KEYS.map((key) => solved.stats[key]);
+  const floors = PATH_STAT_KEYS.map((key) => Math.max(base[key], solved.requirements?.[key] ?? 0));
+  const startBudget = start.reduce((sum, value) => sum + value, 0);
+  const steps: PathStepDto[] = [];
+  let previous = start;
+  for (let offset = 0; offset <= levelsAhead; offset += 1) {
+    let stats = previous;
+    if (request?.mode === "optimum_envelope") {
+      stats = bestMockAllocation(weights, floors, startBudget + offset);
+    } else if (offset > 0) {
+      // No respec: each level's point goes where it adds the most, in stat order on a tie.
+      const gains = previous.map((value, index) => (value < 99 ? weights[index] * (mockStatCurve(value + 1) - mockStatCurve(value)) : -1));
+      const pick = gains.indexOf(Math.max(...gains));
+      stats = previous.map((value, index) => (index === pick ? value + 1 : value));
+    }
+    steps.push(mockPathStep(base.characterLevel + offset, stats, fixed1(score(stats)), describeMockChange(previous, stats)));
+    previous = stats;
   }
   return { title: request?.title ?? "Path", solved, steps };
 }
 
-function fixedPathStep(
-  level: number,
-  stats: SolvedBuildDto["stats"],
-  metric: number,
-  addedStat: string | null,
-): PathStepDto {
+function mockPathStep(level: number, stats: number[], metric: number, addedStat: string | null): PathStepDto {
   return {
     level,
-    stats,
+    stats: { strStat: stats[0], dex: stats[1], intStat: stats[2], fai: stats[3], arc: stats[4] },
     metric,
     addedStat,
     requirementGap: 0,
@@ -543,39 +595,46 @@ async function mockAffinityWatch(args: Record<string, unknown> | undefined): Pro
   if (!base || !solved) {
     return { lines: [], breakpoints: [] };
   }
-  const levels = Array.from(
-    { length: Math.max(0, Math.trunc(Number(request.levelsAhead ?? 0))) + 1 },
-    (_, index) => base.characterLevel + index,
-  );
-  const lines = PREVIEW_SOLVED_BUILDS.filter((row) => row.weaponName === solved.weaponName).map((row) => {
-    const startMetric = objectiveValue(row, base.objective);
-    const points = levels.map((level, index) => ({
-      level,
-      metric: fixed1(startMetric + index * (row.affinity === solved.affinity ? 8 : 6)),
-    }));
+  // Each affinity levels its own preview build a point at a time, so every line starts at that
+  // build's ranked value; a breakpoint is where the best affinity changes.
+  const levelsAhead = Math.max(0, Math.trunc(Number(request.levelsAhead ?? 0)));
+  const lines = await Promise.all(PREVIEW_SOLVED_BUILDS.filter((row) => row.weaponName === solved.weaponName).map(async (row) => {
+    const path = await mockPathPreview({ request: { base, solved: row, levelsAhead, mode: "no_respec" } });
+    const points = path.steps.map((step) => ({ level: step.level, metric: step.metric }));
+    const last = path.steps.at(-1);
     return {
       affinity: row.affinity,
       points,
       startMetric: points[0]?.metric ?? null,
       endMetric: points.at(-1)?.metric ?? null,
-      finalBuild: row,
+      finalBuild: last ? { ...row, stats: last.stats, score: last.metric ?? row.score } : row,
     };
-  });
-  return {
-    lines,
-    breakpoints: lines.length > 1 && levels.length > 1
-      ? [{
-        level: levels.at(-1) ?? base.characterLevel,
-        outgoingAffinity: lines[0].affinity,
-        incomingAffinity: lines[1].affinity,
-        outgoingMetric: lines[0].endMetric,
-        incomingMetric: lines[1].endMetric,
-        lead: (lines[1].endMetric ?? 0) - (lines[0].endMetric ?? 0),
-        leadPercent: lines[0].endMetric ? ((lines[1].endMetric ?? 0) - lines[0].endMetric) / Math.abs(lines[0].endMetric) * 100 : null,
-        quality: "clear" as const,
-      }]
-      : [],
-  };
+  }));
+  lines.sort((left, right) => (right.endMetric ?? -Infinity) - (left.endMetric ?? -Infinity));
+  const breakpoints: AffinityWatchPayloadDto["breakpoints"] = [];
+  let leader: (typeof lines)[number] | null = null;
+  for (let index = 0; index < (lines[0]?.points.length ?? 0); index += 1) {
+    const best: (typeof lines)[number] = lines.reduce((top, line) =>
+      (line.points[index].metric ?? -Infinity) > (top.points[index].metric ?? -Infinity) ? line : top);
+    if (leader && best !== leader) {
+      const outgoing = leader.points[index].metric;
+      const incoming = best.points[index].metric;
+      const lead = outgoing !== null && incoming !== null ? fixed1(incoming - outgoing) : null;
+      const leadPercent = lead !== null && outgoing ? fixed1(lead / Math.abs(outgoing) * 100) : null;
+      breakpoints.push({
+        level: best.points[index].level,
+        outgoingAffinity: leader.affinity,
+        incomingAffinity: best.affinity,
+        outgoingMetric: outgoing,
+        incomingMetric: incoming,
+        lead,
+        leadPercent,
+        quality: lead === null ? "unknown" : lead === 0 ? "tie" : (leadPercent ?? 0) < 1 ? "narrow" : "clear",
+      });
+    }
+    leader = best;
+  }
+  return { lines, breakpoints };
 }
 
 function fixed1(value: number): number {

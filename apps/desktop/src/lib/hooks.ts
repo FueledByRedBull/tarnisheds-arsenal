@@ -119,10 +119,14 @@ export function useAnalysisRun<P extends { jobId: string }, F extends FinishedJo
   run: AnalysisRun<P, F, S>,
   signature: string,
 ) {
-  // A stopped or failed run is reported only while its inputs are still the current ones.
-  const [reported, setReported] = useState<{ signature: string; outcome: AnalysisOutcome }>({ signature, outcome: null });
-  const outcome = reported.signature === signature ? reported.outcome : null;
-  const setOutcome = (next: AnalysisOutcome) => setReported({ signature, outcome: next });
+  // A stopped or failed run is reported only while its inputs are still the current ones; a
+  // failure carries its reason, which the workspace shows beside its run control.
+  const [reported, setReported] = useState<{ signature: string; outcome: AnalysisOutcome; reason: string | null }>(
+    { signature, outcome: null, reason: null });
+  const current = reported.signature === signature;
+  const outcome = current ? reported.outcome : null;
+  const failure = current && reported.outcome === "failed" ? reported.reason : null;
+  const setOutcome = (next: AnalysisOutcome, reason: string | null = null) => setReported({ signature, outcome: next, reason });
 
   const start = (
     launch: () => Promise<{ jobId: string }>,
@@ -137,20 +141,21 @@ export function useAnalysisRun<P extends { jobId: string }, F extends FinishedJo
     run.slot.cancel();
   }
 
-  return { outcome, start, stop };
+  return { outcome, failure, start, stop };
 }
 
 /**
  * One Paths or Affinity Watch run, start to end. A run on out-of-date results is refused before
  * it takes the slot, and a run always ends its own busy state, whether it published, stopped,
  * failed or lost its job; only a later run or an invalidation that took the slot keeps it busy.
+ * A failure goes to `report` with its reason, not to the global error strip.
  */
 export async function runAnalysis<P extends { jobId: string }, F extends FinishedJob, S extends JobStatus<P, F>>(
   run: AnalysisRun<P, F, S>,
   signature: string,
   launch: () => Promise<{ jobId: string }>,
   publish: (finished: NativeJobSuccess<NonNullable<S["finished"]>>) => void,
-  report: (outcome: AnalysisOutcome) => void,
+  report: (outcome: AnalysisOutcome, reason?: string) => void,
   notice?: Notice,
 ) {
   report(null);
@@ -174,8 +179,7 @@ export async function runAnalysis<P extends { jobId: string }, F extends Finishe
       state.pushNotice({ scope: run.scope, tone: "warning", message: run.stoppedMessage });
       report("cancelled");
     } else {
-      state.setError(errorMessage(error));
-      report("failed");
+      report("failed", errorMessage(error));
     }
   } finally {
     run.slot.end(token);
