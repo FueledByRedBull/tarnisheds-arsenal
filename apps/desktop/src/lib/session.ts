@@ -1,4 +1,5 @@
 import { COMBAT_STAT_KEYS, COMBAT_STATS, combatStatsOf, EIGHT_STAT_KEYS, noStatLocks, statLocksAt } from "./combat-stats";
+import { withRequirements } from "./requirements";
 import {
   CatalogDto,
   ClassMetadataDto,
@@ -200,19 +201,20 @@ export function buildOptimizeRequest(
   useLockedStats = true,
 ): OptimizeRequestDto {
   const meta = classMeta(catalog, uiRequest.className);
+  // Empty requirements are left out, so the request keeps the identity it had without them.
   if (usesFixedStats(catalog, uiRequest.className)) {
-    return {
+    return withRequirements({
       ...uiRequest,
       characterLevel: currentStatTotal(uiRequest),
       ...statLocksAt(uiRequest),
-    };
+    }, uiRequest.requirements);
   }
-  return {
+  return withRequirements({
     ...uiRequest,
     characterLevel: derivedLevel(catalog, uiRequest),
     ...combatStatsOf(meta.baseStats),
     ...(useLockedStats ? {} : noStatLocks()),
-  };
+  }, uiRequest.requirements);
 }
 
 export function applyProfileRules(

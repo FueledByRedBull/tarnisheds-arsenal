@@ -11,12 +11,15 @@ import type {
   StartSearchResponseDto,
   ScalingDto,
   SolvedBuildDto,
+  StanceDto,
+  StanceMovesDto,
   UpgradePointDto,
   WeaponProfileDto,
 } from "./types";
 import { CUSTOM_STATS_CLASS, STARTING_CLASS_METADATA, upgradeCapForRow } from "./session";
 import { errorMessage } from "./format";
 import { objectiveMissingData, objectiveValue, supportedObjectives } from "./objectives";
+import { requirementsError, stanceValue } from "./requirements";
 
 type MockWeapon = {
   weaponId: number;
@@ -37,6 +40,13 @@ const MOCK_WEAPONS: MockWeapon[] = [
 ];
 
 const MOCK_AOW_NAMES = ["Bloodhound's Step", "Seppuku"];
+
+// Preview stance by weapon type; the greatsword lists no jumping attacks, so a jumping
+// requirement drops it.
+const MOCK_STANCE: Record<string, StanceDto> = {
+  Katana: { oneHanded: stanceMoves(7, 14, 21, 11, 21), twoHanded: stanceMoves(8, 16, 24, 12.5, 24) },
+  "Great Katana": { oneHanded: stanceMoves(12, 24, 36, null, null), twoHanded: stanceMoves(15, 30, 45, null, null) },
+};
 
 const PREVIEW_SOLVED_BUILDS: SolvedBuildDto[] = [
   previewBuild(100, "Uchigatana", "Blood", 700, 84, 854, 2205, 700, { strStat: 13, dex: 22, intStat: 9, fai: 8, arc: 60 }),
@@ -73,6 +83,10 @@ function mockWeapon(
 
 function scaling(str: number, dex: number, int = 0, fai = 0, arc = 0): ScalingDto {
   return { str, dex, int, fai, arc };
+}
+
+function stanceMoves(light: number | null, heavy: number | null, chargedHeavy: number | null, jumpingLight: number | null, jumpingHeavy: number | null): StanceMovesDto {
+  return { light, heavy, chargedHeavy, jumpingLight, jumpingHeavy };
 }
 
 function previewBuild(
@@ -115,6 +129,7 @@ function previewBuild(
     aowFullSequenceDamage,
     aowRoute: null,
     score,
+    stance: MOCK_STANCE[weapon.weaponTypeName],
   };
 }
 
@@ -192,6 +207,11 @@ async function mockStartSearch(args: Record<string, unknown> | undefined): Promi
     const manifest = mockDataManifest(request.profileId);
     const missing = objectiveMissingData(request.objective, manifest.capabilities);
     if (missing) throw new Error(`${manifest.profile.displayName} does not provide ${missing}`);
+    const requirementError = requirementsError(request);
+    if (requirementError) throw new Error(requirementError);
+    if (request.requirements?.minBleedBuildup != null && !manifest.capabilities.statusBuildup) {
+      throw new Error(`${manifest.profile.displayName} does not provide status-buildup data`);
+    }
   }
   const total = await mockSearchCombinationCount(request);
   return searchJobs.start({ checked: 0, total, eligible: 0, bestScore: 0, elapsedMs: 0 }, async () => {
@@ -420,8 +440,11 @@ async function mockSearchCombinationCount(request: OptimizeRequestDto | null): P
 async function mockRows(request: OptimizeRequestDto | null): Promise<SolvedBuildDto[]> {
   const topK = Math.min(Math.max(Number(request?.topK ?? 25), 1), 500);
   const objective = request?.objective ?? "max_ar";
+  const { minBleedBuildup = null, minAr = null } = request?.requirements ?? {};
+  // Each preview loadout has one allocation, so a floor keeps or drops the whole loadout.
   return previewRows(request)
     .filter((row) => matchesPreviewRow(row, request))
+    .filter((row) => (minBleedBuildup === null || row.bleedBuildup >= minBleedBuildup) && (minAr === null || row.ar.total >= minAr))
     .sort((left, right) => objectiveValue(right, objective) - objectiveValue(left, objective))
     .slice(0, topK);
 }
@@ -436,12 +459,14 @@ async function mockSolveBuild(args: Record<string, unknown> | undefined): Promis
   if (!request?.weaponName) {
     return null;
   }
+  // Like the native pin, solving one chosen loadout drops the search requirements.
   const rows = await mockRows({
     ...request.base,
     weaponName: request.weaponName,
     affinity: request.affinity ?? request.base?.affinity ?? null,
     aowName: request.aowName ?? request.base?.aowName ?? null,
     topK: 1,
+    requirements: undefined,
   } as OptimizeRequestDto);
   return rows[0] ?? null;
 }
@@ -454,6 +479,9 @@ function matchesPreviewRow(row: SolvedBuildDto, request: OptimizeRequestDto | nu
   if (request.weaponTypeKey && row.weaponTypeName !== request.weaponTypeKey) return false;
   if (request.somberFilter === "somber_only" && !row.isSomber) return false;
   if (request.somberFilter === "standard_only" && row.isSomber) return false;
+  // The stance requirement filters weapons before the search, like the native one.
+  const stance = request.requirements?.stance;
+  if (stance && (stanceValue(row, stance.stanceMove, stance.twoHanded) ?? 0) < stance.min) return false;
   const typeId = `weapon-type:${uniqueSorted(MOCK_WEAPONS.map((weapon) => weapon.weaponTypeName)).indexOf(row.weaponTypeName ?? "")}`;
   const affinityId = `affinity:${uniqueSorted(MOCK_WEAPONS.map((weapon) => weapon.affinity)).indexOf(row.affinity)}`;
   for (const [dimension, id] of [["weapon_type", typeId], ["affinity", affinityId]] as const) {

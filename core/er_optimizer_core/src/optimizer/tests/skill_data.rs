@@ -32,6 +32,7 @@ fn fixed_skill_request(weapon: &str, skill: &str) -> OptimizeRequest {
         result_grouping: ResultGrouping::Loadout,
         objective: OptimizeObjective::AowFullSequence,
         top_k: 1,
+        requirements: SearchRequirements::default(),
     }
 }
 

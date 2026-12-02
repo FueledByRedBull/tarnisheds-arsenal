@@ -65,7 +65,7 @@ const source = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const storedBuild = source("../src/lib/stored-build.ts");
 
 test("the stored-build validator reads every field of every DTO a saved build holds", () => {
-  assert.equal(checkStoredBuildContract(rust, storedBuild).dtos, 9);
+  assert.equal(checkStoredBuildContract(rust, storedBuild).dtos, 11);
 });
 
 for (const [description, rustSource, storedSource, expected] of /** @type {Array<[string, string, string, RegExp]>} */ ([

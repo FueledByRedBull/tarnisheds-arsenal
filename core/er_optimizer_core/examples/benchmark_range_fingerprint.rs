@@ -82,6 +82,7 @@ fn main() -> Result<(), String> {
         result_grouping: ResultGrouping::Automatic,
         objective,
         top_k: 1,
+        requirements: Default::default(),
     };
     let requests: Vec<_> = affinities
         .iter()

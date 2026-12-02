@@ -1,5 +1,8 @@
 use crate::math::scadutree_attack_multiplier;
-use crate::model::{AowRouteResult, COMBAT_STAT_COUNT, DamageBreakdown, DataRules, Stats};
+use crate::model::{
+    AowRouteResult, COMBAT_STAT_COUNT, DamageBreakdown, DataRules, StanceDamage, StanceMove, Stats,
+    Weapon,
+};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +138,74 @@ impl SomberFilter {
     }
 }
 
+/// Largest accepted minimum bleed buildup.
+pub const MAX_MIN_BLEED_BUILDUP: u32 = 1_000;
+/// Largest accepted minimum total AR.
+pub const MAX_MIN_AR: u32 = 100_000;
+/// Largest accepted minimum stance damage, in thousandths.
+pub const MAX_MIN_STANCE_THOUSANDTHS: u32 = 1_000_000;
+
+/// Floors a ranked search applies to every loadout (weapon, affinity, skill and upgrade)
+/// before choosing its rows. The default applies none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchRequirements {
+    /// Exact bleed buildup at least this value.
+    pub min_bleed_buildup: Option<u32>,
+    /// Exact total AR at least this value; available with `MaxAr` only.
+    pub min_ar: Option<u32>,
+    pub stance: Option<StanceRequirement>,
+}
+
+impl SearchRequirements {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self, objective: OptimizeObjective) -> Result<(), String> {
+        if let Some(value) = self.min_bleed_buildup
+            && !(1..=MAX_MIN_BLEED_BUILDUP).contains(&value)
+        {
+            return Err(format!(
+                "Minimum bleed buildup must be between 1 and {MAX_MIN_BLEED_BUILDUP}"
+            ));
+        }
+        if let Some(value) = self.min_ar {
+            if !(1..=MAX_MIN_AR).contains(&value) {
+                return Err(format!("Minimum AR must be between 1 and {MAX_MIN_AR}"));
+            }
+            if objective != OptimizeObjective::MaxAr {
+                return Err("Minimum AR is available with Max AR".to_string());
+            }
+        }
+        if let Some(stance) = self.stance
+            && !(1..=MAX_MIN_STANCE_THOUSANDTHS).contains(&stance.min_thousandths)
+        {
+            return Err(format!(
+                "Minimum stance damage must be above 0 and at most {}",
+                MAX_MIN_STANCE_THOUSANDTHS / 1000
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The listed stance damage of one move, with every contact landing, at least
+/// `min_thousandths / 1000`. A weapon that lists no value for the move fails it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StanceRequirement {
+    pub stance_move: StanceMove,
+    pub two_handed: bool,
+    pub min_thousandths: u32,
+}
+
+impl StanceRequirement {
+    pub fn is_met_by(&self, weapon: &Weapon) -> bool {
+        weapon
+            .stance_thousandths(self.stance_move, self.two_handed)
+            .is_some_and(|value| value >= self.min_thousandths)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct OptimizeRequest {
     pub class_name: String,
@@ -157,6 +228,7 @@ pub struct OptimizeRequest {
     pub result_grouping: ResultGrouping,
     pub objective: OptimizeObjective,
     pub top_k: usize,
+    pub requirements: SearchRequirements,
 }
 
 impl OptimizeRequest {
@@ -216,6 +288,8 @@ pub struct OptimizeResult {
     pub aow_full_sequence_damage: f32,
     pub aow_route: Option<AowRouteResult>,
     pub score: f32,
+    pub one_handed_stance: StanceDamage,
+    pub two_handed_stance: StanceDamage,
 }
 
 #[derive(Clone, Debug)]

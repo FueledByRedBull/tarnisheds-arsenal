@@ -43,6 +43,15 @@ it("undoes and redoes each edit and names it", () => {
   expect(history().past.map(describeStep)).toEqual(["STR 12 → 40", "DEX 15 → 20"]);
 });
 
+it("names a requirements edit, and treats empty requirements as none", () => {
+  edit({ requirements: { minBleedBuildup: null, minAr: null, stance: null } });
+  expect(history().past).toEqual([]);
+  edit({ requirements: { minBleedBuildup: 60, minAr: null, stance: { stanceMove: "charged_heavy", twoHanded: true, min: 40 } } });
+  expect(describeStep(history().past[0])).toBe("Requirements none → Bleed ≥ 60, 2H charged heavy stance ≥ 40");
+  undoQuery();
+  expect(request().requirements).toEqual({ minBleedBuildup: null, minAr: null, stance: null });
+});
+
 it("merges quick edits, including a lock and its mode, into one step", () => {
   edit({ lockDex: 30 });
   now += 10;
