@@ -192,7 +192,8 @@ test("Compare optional upgrade failure preserves verified lanes and independent 
   await expect(page.locator('.error-strip[role="alert"]')).toContainText("comparison upgrade failed");
   await expect.poll(() => page.evaluate(() => (window as any).compareUpgradeProbe.calls.length)).toBe(4);
   await expect(page.locator(".compare-lanes").getByRole("group")).toHaveCount(4);
-  await expect(page.getByRole("table", { name: "AR and bleed vs. baseline" }).getByRole("row")).toHaveCount(4);
+  // Header, baseline and three targets.
+  await expect(page.getByRole("table", { name: "AR and bleed vs. baseline" }).getByRole("row")).toHaveCount(5);
   await expect(page.getByText("Upgrade chart unavailable: comparison upgrade failed", { exact: true })).toBeVisible();
   await expect(page.getByText("Upgrade chart loading…", { exact: true })).toHaveCount(3);
   expect(await page.evaluate(() => (window as any).compareUpgradeProbe.calls.map((call: any) => call.aborted))).toEqual([false, false, false, false]);

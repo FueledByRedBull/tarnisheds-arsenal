@@ -1,5 +1,6 @@
 import { ChartScatter, LockKeyhole, Pin, Save, Target } from "lucide-react";
 import { memo, useDeferredValue, useEffect, useMemo, useRef } from "react";
+import { bleedTradeoffUnavailableReason } from "../../lib/bleed-tradeoffs";
 import { useWeaponProfileResource } from "../../lib/hooks";
 import { COMBAT_STATS, hasCombatStatLocks, statLockLine } from "../../lib/combat-stats";
 import { compactNumber, fixed1 } from "../../lib/format";
@@ -41,9 +42,10 @@ export function Inspector() {
   const runnerUp = rank === 0 ? rows[1] ?? null : null;
   const lead = selected && runnerUp ? leadOver(selected, runnerUp, request.objective, aowSupported) : null;
   const showStatChanges = Boolean(selected && !fixedStats && !resultsStale);
-  // The trade-off view varies stats for a loadout that inflicts bleed; it needs class budgets.
-  const canExploreTradeoffs = Boolean(selected && !resultsStale && !fixedStats && selected.bleedBuildup > 0
-    && catalog?.dataManifest.capabilities.statusBuildup);
+  // The same rule as Compare: only bleed that can grow with Arcane has a trade-off to explore.
+  const canExploreTradeoffs = Boolean(selected && catalog && !resultsStale && bleedTradeoffUnavailableReason({
+    selected, fixedStats, statusBuildup: catalog.dataManifest.capabilities.statusBuildup,
+  }) === null);
   const modelWarnings = [...new Set(selected?.aowRoute?.actions.flatMap(
     (action) => action.hits.flatMap((hit) => hit.warnings),
   ) ?? [])];
@@ -124,8 +126,9 @@ export function Inspector() {
             </p>
           ) : null}
           <StatGrid row={selected} entered={showStatChanges ? request : null} />
-          <div className="inspector-actions stacked">
-            <button type="button" onClick={() => void lockSelected()} disabled={isExporting} aria-describedby={isExporting ? "inspector-export-hint" : undefined}><LockKeyhole size={15} />Lock stats to this build</button>
+          {/* The one action that searches leads at full width; the bookkeeping pair shares a row. */}
+          <div className="inspector-actions build-actions">
+            <button type="button" className="build-action-primary" onClick={() => void lockSelected()} disabled={isExporting} aria-describedby={isExporting ? "inspector-export-hint" : undefined}><LockKeyhole size={15} aria-hidden="true" />Lock stats to this build</button>
             {isExporting ? <small id="inspector-export-hint">Available when the CSV export finishes.</small> : null}
             <button
               type="button"
@@ -136,7 +139,7 @@ export function Inspector() {
                 panel?.querySelector("input")?.focus({ preventScroll: true });
               }}
             >
-              <Save size={15} />Save build
+              <Save size={15} aria-hidden="true" />Save build
             </button>
             <button
               type="button"
@@ -144,11 +147,11 @@ export function Inspector() {
               aria-label={`${pinned ? "Unpin compare" : "Pin for compare"}: ${selected.weaponName}`}
               onClick={() => toggleCompareBench(selected)}
             >
-              <Pin size={15} />{pinned ? "Unpin compare" : "Pin for compare"}
+              <Pin size={15} aria-hidden="true" />{pinned ? "Unpin compare" : "Pin for compare"}
             </button>
             {canExploreTradeoffs ? (
-              <button type="button" onClick={exploreTradeoffs}>
-                <ChartScatter size={15} />Explore AR and bleed trade-offs
+              <button type="button" className="build-action-wide" onClick={exploreTradeoffs}>
+                <ChartScatter size={15} aria-hidden="true" />Explore AR and bleed trade-offs
               </button>
             ) : null}
           </div>

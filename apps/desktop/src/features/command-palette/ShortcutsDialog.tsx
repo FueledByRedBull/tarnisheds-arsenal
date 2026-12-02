@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { Ref, useRef } from "react";
 import { createPortal } from "react-dom";
+import { hideAppBehindOverlay, wrapTabFocus } from "../../lib/keyboard";
 
 type Shortcut = { keys: string[][]; action: string; range?: boolean };
 
@@ -41,7 +42,7 @@ const GROUPS: Array<{ title: string; items: Shortcut[] }> = [
 // popover with a backdrop rather than a modal <dialog>: showModal() makes the rest of the page
 // inert, which restyles every element as the list opens and again as it closes. Instead the
 // list sits beside the app root, which it hides from screen readers while open (aria-modal
-// alone does not), Tab stays on its one control, Escape closes it natively and focus returns
+// alone does not), Tab cycles inside it, Escape closes it natively and focus returns
 // where it was.
 export function ShortcutsDialog({ ref }: { ref: Ref<HTMLDivElement> }) {
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -57,23 +58,17 @@ export function ShortcutsDialog({ ref }: { ref: Ref<HTMLDivElement> }) {
       onClick={(event) => {
         if (event.target === event.currentTarget) event.currentTarget.hidePopover();
       }}
-      onKeyDown={(event) => {
-        if (event.key !== "Tab") return;
-        event.preventDefault();
-        closeButton.current?.focus();
-      }}
+      onKeyDown={(event) => wrapTabFocus(event, event.currentTarget)}
       onToggle={(event) => {
         const list = event.currentTarget;
-        // The app is hidden once focus is in the list. WebView2 kept exposing the page with
-        // aria-hidden on the React root element, so it goes on the app's own outer element.
-        const app = document.querySelector(".desktop-shell");
+        // The app is hidden once focus is in the list.
         if (event.newState === "open") {
           returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           closeButton.current?.focus({ preventScroll: true });
-          app?.setAttribute("aria-hidden", "true");
+          hideAppBehindOverlay(true);
           return;
         }
-        app?.removeAttribute("aria-hidden");
+        hideAppBehindOverlay(false);
         const active = document.activeElement;
         if (!active || active === document.body || list.contains(active)) returnFocus.current?.focus({ preventScroll: true });
         returnFocus.current = null;
@@ -85,26 +80,29 @@ export function ShortcutsDialog({ ref }: { ref: Ref<HTMLDivElement> }) {
           <X size={15} aria-hidden="true" />
         </button>
       </div>
-      {GROUPS.map((group) => (
-        <section key={group.title} aria-label={group.title}>
-          <h3>{group.title}</h3>
-          <dl>
-            {group.items.map(({ keys, action, range }) => (
-              <div key={action}>
-                <dt>
-                  {keys.map((combo, index) => (
-                    <span key={combo.join("+")}>
-                      {index ? <span className="shortcut-or">{range ? "to" : "or"}</span> : null}
-                      {combo.map((key) => <kbd key={key}>{key}</kbd>)}
-                    </span>
-                  ))}
-                </dt>
-                <dd>{action}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-      ))}
+      {/* Short windows scroll the list itself; it takes focus so the keyboard can scroll it too. */}
+      <div className="shortcuts-body" role="region" aria-label="Shortcut list" tabIndex={0}>
+        {GROUPS.map((group) => (
+          <section key={group.title} aria-label={group.title}>
+            <h3>{group.title}</h3>
+            <dl>
+              {group.items.map(({ keys, action, range }) => (
+                <div key={action}>
+                  <dt>
+                    {keys.map((combo, index) => (
+                      <span key={combo.join("+")}>
+                        {index ? <span className="shortcut-or">{range ? "to" : "or"}</span> : null}
+                        {combo.map((key) => <kbd key={key}>{key}</kbd>)}
+                      </span>
+                    ))}
+                  </dt>
+                  <dd>{action}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        ))}
+      </div>
     </div>,
     document.body,
   );

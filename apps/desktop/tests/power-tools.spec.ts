@@ -167,10 +167,12 @@ test("shortcuts search, switch workspaces and list themselves", async ({ page })
   const sheet = page.getByRole("dialog", { name: "Keyboard shortcuts" });
   await expect(sheet).toBeVisible();
   await expect(sheet.getByRole("region", { name: "Anywhere" })).toContainText("Undo the last query change");
-  // The list is modal: its close button takes and keeps focus, and screen readers do not reach
-  // the page behind it.
+  // The list is modal: its close button takes focus, Tab stays between it and the scrollable
+  // list, and screen readers do not reach the page behind it.
   const close = sheet.getByRole("button", { name: "Close keyboard shortcuts" });
   await expect(close).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(sheet.getByRole("region", { name: "Shortcut list" })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(close).toBeFocused();
   await expect(page.getByRole("button", { name: "Search", exact: true })).toHaveCount(0);
@@ -210,7 +212,8 @@ test("closing the palette by clicking a field keeps focus on that field", async 
   const palette = page.getByRole("dialog", { name: "Edit anything", exact: true });
   await opener.click();
   await expect(palette).toBeVisible();
-  const vig = page.getByRole("spinbutton", { name: "VIG", exact: true });
+  // The open palette hides the app from assistive tech, so the field is found by its label's place.
+  const vig = page.locator(".ribbon-stat", { hasText: /^VIG/ }).locator("input");
   await vig.click();
   await expect(palette).toBeHidden();
   await expect(vig).toBeFocused();

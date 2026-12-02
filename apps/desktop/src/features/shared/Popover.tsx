@@ -1,4 +1,5 @@
 import { ReactNode, useCallback, useEffect, useId, useRef } from "react";
+import { wrapTabFocus } from "../../lib/keyboard";
 import { flashChanged } from "../../lib/motion";
 
 const GAP = 6;
@@ -120,6 +121,8 @@ export function Popover({
         aria-label={label}
         tabIndex={-1}
         className={`popover-panel${panelClassName ? ` ${panelClassName}` : ""}`}
+        // Tab cycles through the open editor; Escape or a click outside closes it.
+        onKeyDown={(event) => wrapTabFocus(event, event.currentTarget)}
       >
         {typeof children === "function" ? children(close) : children}
       </div>

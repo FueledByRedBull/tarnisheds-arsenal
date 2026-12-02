@@ -1,7 +1,9 @@
 import { Search } from "lucide-react";
 import { KeyboardEvent, ReactNode, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Command, CommandAction, CommandContext, findCommands, highlightRanges, recallable } from "../../lib/commands";
+import { createPortal } from "react-dom";
 import { whenIdle } from "../../lib/idle";
+import { hideAppBehindOverlay, wrapTabFocus } from "../../lib/keyboard";
 
 const RECENT_KEY = "tarnisheds-arsenal.recentCommands.v1";
 
@@ -84,11 +86,17 @@ export function CommandPalette({ open, context, onRun, onClose }: {
     // beforetoggle: the toggle event arrives a task later, and a Ctrl+K in between would toggle
     // the stale state shut instead of reopening. Focus returns to where it was only when it was
     // in the palette or got lost; a click that closed it keeps its new target.
+    // The app is shown again in beforetoggle too: a close that starts another popover from
+    // there (the palette's own close does) can skip the toggle event.
     const onBeforeToggle = (event: Event) => {
-      if ((event as ToggleEvent).newState === "closed") latestOnClose.current();
+      if ((event as ToggleEvent).newState !== "closed") return;
+      hideAppBehindOverlay(false, element);
+      latestOnClose.current();
     };
     const onToggle = (event: Event) => {
-      if ((event as ToggleEvent).newState !== "closed") return;
+      const opened = (event as ToggleEvent).newState === "open";
+      hideAppBehindOverlay(opened, element);
+      if (opened) return;
       const active = document.activeElement;
       const focusLost = !active || active === document.body || element.contains(active);
       if (focusLost && returnFocus.current?.isConnected && !element.contains(returnFocus.current)) {
@@ -146,13 +154,17 @@ export function CommandPalette({ open, context, onRun, onClose }: {
     }
   }
 
-  return (
+  // The palette sits beside the app root rather than inside the query strip, so the app can be
+  // hidden from screen readers while it is open; Tab stays on its field.
+  return createPortal(
     <div
       ref={panel}
       popover="auto"
       role="dialog"
+      aria-modal="true"
       className="command-palette"
       aria-label="Edit anything"
+      onKeyDown={(event) => wrapTabFocus(event, event.currentTarget)}
     >
       <div className="palette-input">
         <Search size={16} aria-hidden="true" />
@@ -201,6 +213,7 @@ export function CommandPalette({ open, context, onRun, onClose }: {
         <span><kbd>Enter</kbd> to apply</span>
         <span><kbd>Esc</kbd> to close</span>
       </p>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -416,7 +416,9 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
           >
             <Search size={15} aria-hidden="true" />
             <span className="strip-palette-label">Edit anything</span>
-            <kbd>Ctrl K</kbd>
+            {/* The hint's text comes from CSS: the button is named by its words, and the shortcut
+                is announced through aria-keyshortcuts. */}
+            <kbd aria-hidden="true" />
           </button>
           {/* Search keeps its place on every tab; from another tab it opens Rankings, like Ctrl+Enter. */}
           <button

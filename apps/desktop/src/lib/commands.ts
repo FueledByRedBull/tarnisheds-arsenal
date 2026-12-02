@@ -31,6 +31,8 @@ export interface Command {
   label: string;
   detail?: string;
   action: CommandAction;
+  /** Extra words that find the command, such as its earlier label. */
+  keywords?: string;
 }
 
 export interface CommandContext {
@@ -78,7 +80,7 @@ export function findCommands(rawQuery: string, context: CommandContext): Command
   const parsed = parsedCommands(query, context);
   if (!query) return [...parsed, ...suggestions(context)].slice(0, 8);
   const ranked = staticCommands(context)
-    .map((command) => ({ command, score: matchScore(query, `${command.label} ${command.group}`) }))
+    .map((command) => ({ command, score: matchScore(query, `${command.label} ${command.group}${command.keywords ? ` ${command.keywords}` : ""}`) }))
     .filter((entry) => entry.score > 0)
     .sort((a, b) => b.score - a.score || a.command.label.length - b.command.label.length)
     .map((entry) => entry.command);
@@ -267,12 +269,14 @@ function stateCommands(context: CommandContext): Command[] {
       undefined, { kind: "patch", patch: { resultGrouping: grouping } }));
   }
   commands.push(command("reset-stats", "Character", "Reset stats", fixedStats ? "All eight stats to 1" : `${request.className} base values`, { kind: "resetStats" }));
+  // Labels match the editors' own controls; earlier wording still finds them.
   if (!fixedStats) {
-    commands.push(command("optimize-class", "Character", "Optimize class", "Lowest level for the entered stats", { kind: "optimizeClass" }));
-    commands.push(command("locked-mode", "Limits", lockedStatMode ? "Stop using stat locks" : "Use stat locks", undefined,
-      { kind: "lockedMode", value: !lockedStatMode }));
+    commands.push(command("optimize-class", "Character", "Find lowest-level starting class", "Lowest level for the entered stats", { kind: "optimizeClass" },
+      "optimize class"));
+    commands.push(command("locked-mode", "Limits", lockedStatMode ? "Stop using exact stats" : "Use exact stats", undefined,
+      { kind: "lockedMode", value: !lockedStatMode }, "stat locks"));
     if (lockedStatMode || hasCombatStatLocks(request)) {
-      commands.push(command("clear-locks", "Limits", "Clear stat locks", undefined, { kind: "clearLocks" }));
+      commands.push(command("clear-locks", "Limits", "Clear locks", undefined, { kind: "clearLocks" }, "clear stat locks"));
     }
   }
   commands.push(command("reset-filters", "Weapon", "Reset weapon filters", undefined, { kind: "resetFilters" }));
@@ -321,8 +325,8 @@ export function highlightRanges(label: string, query: string): Array<[number, nu
   return ranges.sort((a, b) => a[0] - b[0]);
 }
 
-function command(id: string, group: string, label: string, detail: string | undefined, action: CommandAction): Command {
-  return { id, group, label, detail, action };
+function command(id: string, group: string, label: string, detail: string | undefined, action: CommandAction, keywords?: string): Command {
+  return { id, group, label, detail, action, keywords };
 }
 
 function current(value: string): string {

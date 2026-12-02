@@ -9,7 +9,7 @@ export function AboutPopover({ label, children }: { label: string; children: Rea
       label={label}
       trigger={<><Info size={13} aria-hidden="true" />How it works</>}
       triggerLabel={`How it works: ${label}`}
-      triggerClassName="about-trigger"
+      triggerClassName="help-trigger"
       panelClassName="editor-panel about-panel"
     >
       <div className="editor-body editor-note">{children}</div>
