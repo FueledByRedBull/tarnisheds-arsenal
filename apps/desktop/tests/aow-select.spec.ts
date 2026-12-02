@@ -19,7 +19,7 @@ async function resolveProfile(page: Page, weapon: string | null, affinity: strin
   await page.evaluate(({ weapon, affinity }) => window.selectorFixture.resolve(weapon, affinity), { weapon, affinity });
 }
 
-for (const label of ["AoW", "Compare AoW"]) {
+for (const label of ["Ash of War", "Compare Ash of War"]) {
   test.describe(label, () => {
     test.beforeEach(async ({ page }) => {
       await page.goto("/tests/aow-select.html");
@@ -27,7 +27,7 @@ for (const label of ["AoW", "Compare AoW"]) {
     });
 
     test("weapon changes default to native while explicit overrides and restored Automatic survive mounting", async ({ page }) => {
-      await page.evaluate((label) => window.selectorFixture.mount({ label, allowMatchSelected: label === "Compare AoW" }), label);
+      await page.evaluate((label) => window.selectorFixture.mount({ label, allowMatchSelected: label === "Compare Ash of War" }), label);
       const selector = page.getByRole("combobox", { name: label, exact: true });
       await expect(selector).toBeEnabled();
       await page.evaluate(() => window.selectorFixture.patch({ weaponName: "Buckler", value: null }));
@@ -41,18 +41,18 @@ for (const label of ["AoW", "Compare AoW"]) {
       await expect(selector).toHaveValue("No Skill");
       await expect.poll(() => page.evaluate(() => window.selectorFixture.changes())).toEqual([]);
       await selector.click();
-      await page.getByRole("option", { name: "Automatic (best legal skill)", exact: true }).click();
+      await page.getByRole("option", { name: "Choose best legal skill", exact: true }).click();
       await page.evaluate(() => window.selectorFixture.unmount());
       await expect(selector).toHaveCount(0);
       await page.evaluate((label) => window.selectorFixture.mount({ label, weaponName: "Buckler", value: null }), label);
       await resolveProfile(page, "Buckler");
-      await expect(selector).toHaveValue("Automatic (best legal skill)");
+      await expect(selector).toHaveValue("Choose best legal skill");
       await expect.poll(() => page.evaluate(() => window.selectorFixture.changes())).toEqual([]);
     });
 
     test("fixed native skills override restored invalid or Match Selected values and disable editing", async ({ page }) => {
       await page.evaluate((label) => window.selectorFixture.mount({ label, weaponName: "Rivers of Blood",
-        value: label === "Compare AoW" ? "__match_selected__" : "No Skill", allowMatchSelected: true }), label);
+        value: label === "Compare Ash of War" ? "__match_selected__" : "No Skill", allowMatchSelected: true }), label);
       await resolveProfile(page, "Rivers of Blood");
       const selector = page.getByRole("combobox", { name: `${label} (fixed)`, exact: true });
       await expect(selector).toHaveValue("Corpse Piler");
@@ -82,7 +82,7 @@ for (const label of ["AoW", "Compare AoW"]) {
       await page.evaluate(() => window.selectorFixture.patch({ affinity: "Blood" }));
       await resolveProfile(page, "Buckler", "Blood");
       const selector = page.getByRole("combobox", { name: label, exact: true });
-      await expect(selector).toHaveValue("Automatic (best legal skill)");
+      await expect(selector).toHaveValue("Choose best legal skill");
       await selector.click();
       await expect(page.getByRole("option", { name: "Buckler Parry", exact: true })).toHaveCount(0);
       await page.evaluate(() => window.selectorFixture.patch({ weaponName: "Rivers of Blood", affinity: null }));

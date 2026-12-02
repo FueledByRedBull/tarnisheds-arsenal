@@ -32,7 +32,7 @@ for (const outcome of ["already-finished", "failure"] as const) {
       const { useDesktopStore } = await import("/src/lib/state.ts");
       return useDesktopStore.getState().activeJobId;
     })).toBe("search-1");
-    await page.getByRole("button", { name: "Cancel Search", exact: true }).click();
+    await page.getByRole("button", { name: "Cancel search", exact: true }).click();
     await expect(page.getByRole("button", { name: "Cancelling…", exact: true })).toBeDisabled();
 
     await page.getByRole("spinbutton", { name: "VIG", exact: true }).fill("13");
@@ -49,7 +49,7 @@ for (const outcome of ["already-finished", "failure"] as const) {
       if (outcome === "already-finished") probe.resolveCancel(false);
       else probe.rejectCancel(new Error("obsolete cancellation failed"));
     }, outcome);
-    await expect(page.getByRole("button", { name: "Cancel Search", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Cancel search", exact: true })).toBeEnabled();
     await expect(page.locator('.error-strip[role="alert"]')).toHaveCount(0);
     expect(await page.evaluate(async () => {
       const { useDesktopStore } = await import("/src/lib/state.ts");
@@ -87,12 +87,12 @@ for (const replacement of ["compare", "rankings"]) {
     const nav = page.getByRole("navigation");
     await nav.getByRole("button", { name: "Compare", exact: true }).click();
     await openEditor(page, "Comparison filters");
-    await page.getByRole("combobox", { name: "Compare Weapon", exact: true }).click();
+    await page.getByRole("combobox", { name: "Compare weapon", exact: true }).click();
     await page.getByRole("option", { name: "Zweihander", exact: true }).click();
     await page.waitForFunction(() => (window as any).searchProbe.starts === 1);
     if (replacement === "compare") {
-      await page.getByRole("combobox", { name: "Compare Weapon", exact: true }).fill("Uchigatana");
-      await page.getByRole("combobox", { name: "Compare Weapon", exact: true }).press("Enter");
+      await page.getByRole("combobox", { name: "Compare weapon", exact: true }).fill("Uchigatana");
+      await page.getByRole("combobox", { name: "Compare weapon", exact: true }).press("Enter");
     } else {
       await nav.getByRole("button", { name: "Rankings", exact: true }).click();
       await page.getByRole("button", { name: "Search", exact: true }).click();
@@ -103,7 +103,7 @@ for (const replacement of ["compare", "rankings"]) {
     await page.evaluate(() => { (window as any).searchProbe.release = true; });
     if (replacement === "compare") {
       await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
-      await expect(page.getByRole("combobox", { name: "Compare Weapon", exact: true })).toHaveValue("Uchigatana");
+      await expect(page.getByRole("combobox", { name: "Compare weapon", exact: true })).toHaveValue("Uchigatana");
     } else {
       await expect(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
     }
@@ -192,19 +192,20 @@ test("Compare optional upgrade failure preserves verified lanes and independent 
   await expect(page.locator('.error-strip[role="alert"]')).toContainText("comparison upgrade failed");
   await expect.poll(() => page.evaluate(() => (window as any).compareUpgradeProbe.calls.length)).toBe(4);
   await expect(page.locator(".compare-lanes").getByRole("group")).toHaveCount(4);
-  await expect(page.getByRole("table", { name: "Primary deltas versus baseline" }).getByRole("row")).toHaveCount(4);
+  // Header, baseline and three targets.
+  await expect(page.getByRole("table", { name: "AR and bleed vs. baseline" }).getByRole("row")).toHaveCount(5);
   await expect(page.getByText("Upgrade chart unavailable: comparison upgrade failed", { exact: true })).toBeVisible();
   await expect(page.getByText("Upgrade chart loading…", { exact: true })).toHaveCount(3);
   expect(await page.evaluate(() => (window as any).compareUpgradeProbe.calls.map((call: any) => call.aborted))).toEqual([false, false, false, false]);
 
   await page.evaluate(() => (window as any).compareUpgradeProbe.calls[1].finish());
   const charts = page.locator(".matrix-row:not(.matrix-header)");
-  await expect(charts.nth(1).getByRole("cell").first()).toHaveText("101.0");
+  await expect(charts.nth(1).getByRole("cell").first()).toHaveText("101");
   await expect(page.getByText("Upgrade chart loading…", { exact: true })).toHaveCount(2);
   await page.evaluate(() => (window as any).compareUpgradeProbe.calls.slice(2).forEach((call: any) => call.finish()));
   await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
-  await expect(charts.nth(2).getByRole("cell").first()).toHaveText("102.0");
-  await expect(charts.nth(3).getByRole("cell").first()).toHaveText("103.0");
+  await expect(charts.nth(2).getByRole("cell").first()).toHaveText("102");
+  await expect(charts.nth(3).getByRole("cell").first()).toHaveText("103");
   await expect(page.getByText("Upgrade chart unavailable: comparison upgrade failed", { exact: true })).toBeVisible();
   expect(await page.evaluate(async () => {
     const { useDesktopStore } = await import("/src/lib/state.ts");
@@ -275,9 +276,9 @@ for (const start of ["Search", "Run updated search", "the L key", "the starter e
     } else {
       await page.getByRole("button", { name: "Try an Uchigatana +3 example", exact: true }).click();
     }
-    await page.getByRole("button", { name: "Cancel Search", exact: true }).click();
+    await page.getByRole("button", { name: "Cancel search", exact: true }).click();
     // A search that never started has no native work to wait for.
-    await expect(page.getByRole("button", { name: /^(Search|Update Results)$/ })).toBeEnabled();
+    await expect(page.getByRole("button", { name: /^(Search|Update results)$/ })).toBeEnabled();
     await expect(page.getByText("Search stopped. Previous results were retained.")).toBeVisible();
 
     await page.evaluate(async () => {

@@ -45,7 +45,7 @@ async function setup(page: Page) {
   });
 }
 
-async function loadoutField(page: Page, name: "Weapon" | "AoW") {
+async function loadoutField(page: Page, name: "Weapon" | "Ash of War") {
   return (await openEditor(page, "Loadout")).getByRole("combobox", { name, exact: true });
 }
 
@@ -84,7 +84,7 @@ for (const interruption of ["cancel", "edit", "navigate"] as const) {
     await patch(page, { weaponName: "Zweihander" });
     await page.getByRole("button", { name: "Search", exact: true }).click();
     await expect(page.getByText("Checking loadout…", { exact: true })).toBeVisible();
-    if (interruption === "cancel") await page.getByRole("button", { name: "Cancel Search", exact: true }).click();
+    if (interruption === "cancel") await page.getByRole("button", { name: "Cancel search", exact: true }).click();
     else if (interruption === "edit") {
       await page.getByRole("spinbutton", { name: "STR", exact: true }).fill("21");
       await page.getByRole("spinbutton", { name: "STR", exact: true }).press("Enter");
@@ -128,19 +128,19 @@ for (const interruption of ["cancel", "STR edit", "lookup failure"] as const) {
     await weapon.press("Tab");
     await page.getByRole("button", { name: "Search", exact: true }).click();
     await expect(page.getByText("Checking loadout…", { exact: true })).toBeVisible();
-    if (interruption === "cancel") await page.getByRole("button", { name: "Cancel Search", exact: true }).click();
+    if (interruption === "cancel") await page.getByRole("button", { name: "Cancel search", exact: true }).click();
     else if (interruption === "STR edit") await patch(page, { strStat: 21 });
     else {
       await page.evaluate(() => (window as any).selectionProbe.reject(["vanilla", "Zweihander", null]));
       await page.getByRole("button", { name: "Retry weapon profile", exact: true }).click();
       await openEditor(page, "Loadout");
-      await page.getByRole("button", { name: "Retry AoW skills", exact: true }).click();
+      await page.getByRole("button", { name: "Retry Ash of War skills", exact: true }).click();
     }
     await expect(page.getByText("Checking loadout…", { exact: true })).toHaveCount(0);
     await resolve(page, ["vanilla", "Zweihander", null], {
       nativeSkillName: "Stamp (Upward Cut)", compatibleAows: ["Stamp (Upward Cut)"],
     });
-    await expect(await loadoutField(page, "AoW")).toHaveValue("Stamp (Upward Cut)");
+    await expect(await loadoutField(page, "Ash of War")).toHaveValue("Stamp (Upward Cut)");
     expect(await page.evaluate(() => (window as any).selectionProbe.searches)).toEqual([]);
   });
 }
@@ -156,11 +156,11 @@ test("starter Automatic is not overwritten by late native-skill metadata", async
   await resolve(page, ["vanilla", "Uchigatana", "Standard"], {
     nativeSkillName: "Unsheathe", compatibleAows: ["Unsheathe", "Seppuku"], affinities: ["Standard", "Blood", "Occult"],
   });
-  await expect(await loadoutField(page, "AoW")).toHaveValue("Automatic (best legal skill)");
+  await expect(await loadoutField(page, "Ash of War")).toHaveValue("Choose best legal skill");
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   expect(await page.evaluate(() => (window as any).selectionProbe.searches[0].aowName)).toBeNull();
   expect(await page.evaluate(() => (window as any).selectionProbe.cancels)).toEqual([]);
-  await expect(page.getByRole("button", { name: "Cancel Search", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cancel search", exact: true })).toBeVisible();
 });
 
 for (const editBeforeMetadata of [true, false]) {
@@ -178,7 +178,7 @@ for (const editBeforeMetadata of [true, false]) {
     await resolve(page, ["vanilla", "Zweihander", null], {
       nativeSkillName: "Stamp (Upward Cut)", compatibleAows: ["Stamp (Upward Cut)"],
     });
-    await expect(await loadoutField(page, "AoW")).toHaveValue("Stamp (Upward Cut)");
+    await expect(await loadoutField(page, "Ash of War")).toHaveValue("Stamp (Upward Cut)");
     if (!editBeforeMetadata) {
       await patch(page, { strStat: 21 });
       await page.getByRole("button", { name: "Search", exact: true }).click();
@@ -216,7 +216,7 @@ for (const submitted of [false, true]) for (const replacement of ["preset", "exp
     await resolve(page, ["vanilla", "Uchigatana", null], {
       nativeSkillName: "Unsheathe", compatibleAows: ["Unsheathe", "Seppuku"],
     });
-    await expect(await loadoutField(page, "AoW")).toHaveValue("Automatic (best legal skill)");
+    await expect(await loadoutField(page, "Ash of War")).toHaveValue("Choose best legal skill");
     expect(await page.evaluate(() => (window as any).selectionProbe.searches)).toEqual([]);
     await page.getByRole("button", { name: "Search", exact: true }).click();
     await expect.poll(() => page.evaluate(() => (window as any).selectionProbe.searches.length)).toBe(1);
@@ -333,10 +333,10 @@ for (const unrelatedError of [null, "Search failed independently"]) {
     await closeEditors(page);
     await page.getByRole("button", { name: "Retry weapon profile", exact: true }).click();
     await openEditor(page, "Loadout");
-    await page.getByRole("button", { name: "Retry AoW skills", exact: true }).click();
+    await page.getByRole("button", { name: "Retry Ash of War skills", exact: true }).click();
     await resolve(page, ["vanilla", "Zweihander", null]);
     await expect(page.locator(".requirements-strip")).toContainText("STR 19");
-    await expect(await loadoutField(page, "AoW")).toBeEnabled();
+    await expect(await loadoutField(page, "Ash of War")).toBeEnabled();
     await expect(page.getByText(/unavailable: Metadata unavailable/)).toHaveCount(0);
     if (unrelatedError) await expect(page.locator(".error-strip")).toHaveText(unrelatedError);
     else await expect(page.locator(".error-strip")).toHaveCount(0);

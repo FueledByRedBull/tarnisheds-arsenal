@@ -1,4 +1,5 @@
 import { api } from "./api";
+import { unmetRequirement } from "./requirements";
 import { noStatMinimums, statLocksAt } from "./combat-stats";
 import { buildOptimizeRequest, upgradeCapPatch } from "./session";
 import type { BuildPreset, CatalogDto, OptimizeRequestDto, SolvedBuildDto } from "./types";
@@ -35,6 +36,10 @@ export async function verifyPresetResults(preset: BuildPreset, catalog: CatalogD
     return solved;
   }
   const selectedBuild = await verify(preset.selectedBuild, "Selected build");
+  // Verification solves the pinned loadout without the search requirements; a selected build
+  // is a search result, so on changed game data it must still meet them.
+  const unmet = selectedBuild ? unmetRequirement(selectedBuild, preset.request.requirements) : null;
+  if (unmet) throw new Error(`Selected build no longer meets the saved requirements: ${unmet}.`);
   const compareTarget = await verify(preset.compareTarget, "Comparison target");
   const compareBench: SolvedBuildDto[] = [];
   for (const [index, row] of preset.compareBench.entries()) {

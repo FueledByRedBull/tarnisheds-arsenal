@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultRequest } from "./state";
 import {
   MAX_PRESET_IMPORT_BYTES,
+  defaultBuildName,
   deleteBuildPreset,
   importBuildPreset,
   readBuildPreset,
@@ -65,6 +66,14 @@ function routedBuild(): SolvedBuildDto {
     },
   };
 }
+
+describe("new saved build names", () => {
+  it("names a build as the game names the weapon, without Standard or Unique", () => {
+    expect(defaultBuildName({ affinity: "Blood", weaponName: "Uchigatana", upgrade: 25 })).toBe("Blood Uchigatana +25");
+    expect(defaultBuildName({ affinity: "Standard", weaponName: "Uchigatana", upgrade: 25 })).toBe("Uchigatana +25");
+    expect(defaultBuildName({ affinity: "Unique", weaponName: "Moonveil", upgrade: 10 })).toBe("Moonveil +10");
+  });
+});
 
 describe("saved build persistence", () => {
   it.each([

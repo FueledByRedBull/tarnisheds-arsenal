@@ -36,8 +36,8 @@ async function restore(page: Page, fixed: boolean, immediateSearch: boolean, exp
     if (immediateSearch) document.querySelector<HTMLButtonElement>(".search-button")!.click();
   }, { fixed, immediateSearch, explicit });
   await openEditor(page, "Loadout");
-  await expect(page.getByRole("combobox", { name: fixed ? "AoW (fixed)" : "AoW", exact: true })).toHaveValue(
-    fixed ? "White Light Charge" : explicit ? "Seppuku" : "Automatic (best legal skill)",
+  await expect(page.getByRole("combobox", { name: fixed ? "Ash of War (fixed)" : "Ash of War", exact: true })).toHaveValue(
+    fixed ? "White Light Charge" : explicit ? "Seppuku" : "Choose best legal skill",
   );
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }

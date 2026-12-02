@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { chooseClass, closeEditors, openEditor, openSection } from "./editors";
+import { chooseClass, closeEditors, openEditor, openSection, setTwoHanding } from "./editors";
 
 async function ready(page: Page) {
   await page.goto("/");
@@ -27,7 +27,7 @@ test("Vanilla marks Somber weapons; Convergence has no Somber split", async ({ p
   await page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true }).click();
   await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
   const filters = await openEditor(page, "Comparison filters");
-  await expect(filters.getByRole("group", { name: "Compare Reinforcement" })).toBeVisible();
+  await expect(filters.getByRole("group", { name: "Compare reinforcement" })).toBeVisible();
   await closeEditors(page);
 
   await openConvergence(page);
@@ -37,8 +37,9 @@ test("Vanilla marks Somber weapons; Convergence has no Somber split", async ({ p
   await page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true }).click();
   await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
   const convergenceFilters = await openEditor(page, "Comparison filters");
-  await expect(convergenceFilters.getByRole("group", { name: "Compare Reinforcement" })).toHaveCount(0);
+  await expect(convergenceFilters.getByRole("group", { name: "Compare reinforcement" })).toHaveCount(0);
   await expect(convergenceFilters.getByText("Smithing", { exact: true })).toHaveCount(0);
+  await expect(convergenceFilters.getByText("Standard (Smithing)", { exact: true })).toHaveCount(0);
   await expect(convergenceFilters.getByText("Somber", { exact: true })).toHaveCount(0);
   await closeEditors(page);
   // A stored toggle never becomes a hidden chip or a hidden filter there.
@@ -47,7 +48,7 @@ test("Vanilla marks Somber weapons; Convergence has no Somber split", async ({ p
     useDesktopStore.getState().patchCompareControls({ includeSomber: false });
   });
   await expect(page.getByRole("list", { name: "Active comparison filters" })).toHaveCount(0);
-  await expect(page.getByText("Smithing only")).toHaveCount(0);
+  await expect(page.getByText("Standard (Smithing)")).toHaveCount(0);
 });
 
 test("Convergence panels have no WCAG A/AA violations", async ({ page }) => {
@@ -84,7 +85,7 @@ test("unavailable controls say why, in text a screen reader reads with them", as
   await ready(page);
   await openSection(page, "Saved Builds");
   await expect(page.locator("#saved-builds-hint")).toContainText("No saved builds yet");
-  for (const name of ["Update selected", "Load", "Rename", "Delete", "Export", "Copy share text"]) {
+  for (const name of ["Replace saved build with current setup", "Load", "Rename", "Delete", "Export", "Copy share text"]) {
     const button = page.getByRole("button", { name, exact: true });
     await expect(button).toBeDisabled();
     await expect(button).toHaveAccessibleDescription(/No saved builds yet/);
@@ -114,16 +115,20 @@ test("unavailable controls say why, in text a screen reader reads with them", as
   await expect(page.getByText("4 ranked rows")).toBeVisible();
 });
 
-test("stat-lock controls explain the empty lock list and Custom stats mode", async ({ page }) => {
+test("exact-stat controls explain the empty lock list and Custom stats mode", async ({ page }) => {
   await openConvergence(page);
   await openEditor(page, "Limits");
   const options = page.getByRole("dialog", { name: "More options", exact: true });
-  await expect(options.getByRole("button", { name: "Clear stat locks" })).toHaveAccessibleDescription(/None: every stat is free/);
+  const exact = options.getByRole("region", { name: "Exact stats", exact: true });
+  await expect(exact.getByText("No stats are pinned.", { exact: true })).toBeVisible();
+  // Clear exact stats appears only when there are locks to clear.
+  await expect(options.getByRole("button", { name: "Clear exact stats" })).toHaveCount(0);
   await closeEditors(page);
   await chooseClass(page, "Custom stats");
   await openEditor(page, "Limits");
   await expect(options.getByRole("checkbox", { name: "Use entered combat stats exactly" })).toHaveAccessibleDescription(/exactly/);
-  await expect(options.getByRole("button", { name: "Clear stat locks" })).toHaveAccessibleDescription(/exactly/);
+  await expect(exact.locator(".editor-readout")).toContainText("Entered stats");
+  await expect(options.getByRole("button", { name: "Clear locks" })).toHaveCount(0);
 });
 
 test("a stat typed past its range is marked, limited and announced", async ({ page }) => {
@@ -160,18 +165,19 @@ test("Levels ahead states its range and limits a longer horizon", async ({ page 
 test("the Convergence upgrade editor ties its note to the input", async ({ page }) => {
   await openConvergence(page);
   const upgrades = await openEditor(page, "Upgrades");
-  await expect(upgrades.getByRole("spinbutton", { name: "Weapon Upgrade", exact: true }))
+  await expect(upgrades.getByRole("spinbutton", { name: "Weapon upgrade", exact: true }))
     .toHaveAccessibleDescription(/one \+0 to \+15 reinforcement path/);
 });
 
-test("the blessing editor disables its level until DLC scaling is on and reads in plain language", async ({ page }) => {
+test("the blessing editor shows Off until DLC scaling is on and reads in plain language", async ({ page }) => {
   await ready(page);
   await openEditor(page, "Scaling");
   const options = page.getByRole("dialog", { name: "More options", exact: true });
-  const level = options.getByRole("spinbutton", { name: "Scadutree Level" });
-  await expect(level).toBeDisabled();
-  await expect(level).toHaveAccessibleDescription(/Turn on DLC Scaling/);
-  await options.getByRole("checkbox", { name: "DLC Scaling" }).check();
+  const level = options.getByRole("spinbutton", { name: "Scadutree Blessing level" });
+  await expect(level).toHaveCount(0);
+  await expect(options.locator(".editor-readout", { hasText: "Scadutree Blessing" })).toContainText("Off");
+  await expect(options.getByText("Turn on DLC scaling to set the blessing level.")).toBeVisible();
+  await options.getByRole("checkbox", { name: "DLC scaling" }).check();
   await expect(level).toBeEnabled();
   await level.fill("10");
   await level.press("Enter");
@@ -228,7 +234,7 @@ test("a gate tells the player the next step", async ({ page }) => {
   await ready(page);
   await search(page);
   await page.locator(".result-row").first().click();
-  await page.getByRole("checkbox", { name: "Two-handing", exact: true }).check();
+  await setTwoHanding(page, true);
   await page.evaluate(async () => {
     const { useDesktopStore } = await import("/src/lib/state.ts");
     useDesktopStore.setState({ activeWorkspace: "compare" });
@@ -246,8 +252,10 @@ test("small controls carry descriptive names", async ({ page }) => {
   await openSection(page, "Upgrade matrix");
   await expect(page.getByRole("button", { name: "Scroll upgrade matrix to +0" })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Scroll upgrade matrix to \+\d+$/ })).toHaveCount(2);
-  // The sacrifice field flags and explains an entry it cannot use.
-  const sacrifice = page.getByRole("spinbutton", { name: "Max AR sacrifice (%)" });
+  // The sacrifice field flags and explains an entry it cannot use. It appears with the points.
+  const tradeoffs = page.getByRole("region", { name: "AR and bleed trade-offs" });
+  await tradeoffs.getByRole("button", { name: "Compute trade-offs", exact: true }).click();
+  const sacrifice = tradeoffs.getByRole("spinbutton", { name: "AR you're willing to lose" });
   await sacrifice.fill("101");
   await expect(sacrifice).toHaveAttribute("aria-invalid", "true");
   await expect(sacrifice).toHaveAccessibleDescription(/Enter 0 to 100/);
@@ -263,7 +271,37 @@ test("the palette announces how many commands match", async ({ page }) => {
   await expect(page.locator(".command-palette p[role=status]")).toContainText("No command matches");
 });
 
-test("Update selected cannot rename the first saved build to the ranked build's name on first open", async ({ page }) => {
+test("the palette keeps the highlighted command in view and leaves Home and End to the text field", async ({ page }) => {
+  // A short window makes the full list taller than its scroll area.
+  await page.setViewportSize({ width: 1000, height: 480 });
+  await ready(page);
+  await page.keyboard.press("Control+k");
+  const input = page.getByRole("combobox", { name: "Command" });
+  const list = page.getByRole("listbox", { name: "Matching commands" });
+  const options = list.getByRole("option");
+  await input.fill("a");
+  await expect(options).toHaveCount(8);
+  expect(await list.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+  // Up from the first entry wraps to the last, which starts below the list's visible edge.
+  await input.press("ArrowUp");
+  const last = options.last();
+  await expect(last).toHaveAttribute("aria-selected", "true");
+  await expect.poll(async () => {
+    const [listBox, lastBox] = await Promise.all([list.boundingBox(), last.boundingBox()]);
+    return lastBox!.y + lastBox!.height <= listBox!.y + listBox!.height + 1;
+  }).toBe(true);
+  await input.fill("dex 40");
+  await expect(options.first()).toHaveAttribute("aria-selected", "true");
+  await input.press("ArrowDown");
+  const moved = await input.getAttribute("aria-activedescendant");
+  await input.press("Home");
+  expect(await input.evaluate((node: HTMLInputElement) => node.selectionStart)).toBe(0);
+  await input.press("End");
+  expect(await input.evaluate((node: HTMLInputElement) => node.selectionStart)).toBe("dex 40".length);
+  await expect(input).toHaveAttribute("aria-activedescendant", moved!);
+});
+
+test("replacing the first saved build keeps its name instead of the ranked build's on first open", async ({ page }) => {
   await ready(page);
   await openSection(page, "Saved Builds");
   await page.getByLabel("Name", { exact: true }).fill("Alpha plan");
@@ -274,8 +312,8 @@ test("Update selected cannot rename the first saved build to the ranked build's 
   await page.locator(".result-row").first().click();
   await openSection(page, "Saved Builds");
   await expect(page.getByRole("combobox", { name: "Saved", exact: true }).locator("option:checked")).toContainText("Alpha plan");
-  await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Alpha plan");
-  await page.getByRole("button", { name: "Update selected", exact: true }).click();
+  await page.getByRole("button", { name: "Replace Alpha plan with current setup", exact: true }).click();
+  await expect(page.getByText("Updated Alpha plan.", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => (JSON.parse(localStorage.getItem("tarnisheds-arsenal.savedBuildIndex.v1")!) as { builds: { name: string }[] })
     .builds.map((entry) => entry.name))).toEqual(["Alpha plan"]);
 });
@@ -289,7 +327,33 @@ test("deleting a saved build does not carry its name onto the build that becomes
   }
   await page.getByRole("button", { name: "Delete", exact: true }).click();
   await page.getByRole("button", { name: "Confirm Delete", exact: true }).click();
-  await expect(page.getByLabel("Name", { exact: true })).toHaveValue("First");
+  await expect(page.getByRole("button", { name: "Replace First with current setup", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Name", { exact: true })).not.toHaveValue("Second");
+  await page.getByRole("button", { name: "Rename", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "New name for First", exact: true })).toHaveValue("First");
+});
+
+test("Rename changes only the selected saved build's name", async ({ page }) => {
+  await ready(page);
+  await openSection(page, "Saved Builds");
+  await page.getByLabel("Name", { exact: true }).fill("Draft");
+  await page.getByRole("button", { name: "Save new", exact: true }).click();
+  // The Name field names the next new build, so it does not keep the saved one's name.
+  await expect(page.getByLabel("Name", { exact: true })).not.toHaveValue("Draft");
+  const rename = page.getByRole("button", { name: "Rename", exact: true });
+  await rename.click();
+  await expect(rename).toHaveAttribute("aria-expanded", "true");
+  const field = page.getByRole("textbox", { name: "New name for Draft", exact: true });
+  await expect(field).toBeFocused();
+  await field.press("Escape");
+  await expect(field).toHaveCount(0);
+  await rename.click();
+  await field.fill("Final plan");
+  await page.getByRole("button", { name: "Save name", exact: true }).click();
+  await expect(page.getByText("Renamed to Final plan.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Saved", exact: true }).locator("option:checked")).toHaveText("Final plan (Vanilla)");
+  expect(await page.evaluate(() => (JSON.parse(localStorage.getItem("tarnisheds-arsenal.savedBuildIndex.v1")!) as { builds: { name: string }[] })
+    .builds.map((entry) => entry.name))).toEqual(["Final plan"]);
 });
 
 test("exporting a build says so, and the share button is named for what it copies", async ({ page }) => {

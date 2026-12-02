@@ -964,6 +964,7 @@ pub(crate) fn test_optimize_request() -> dto::OptimizeRequestDto {
         result_grouping: "automatic".to_string(),
         objective: "max_ar".to_string(),
         top_k: 1,
+        requirements: None,
     }
 }
 
@@ -1056,6 +1057,38 @@ pub(crate) const HOSTILE_OPTIMIZE_VALUES: &[HostileValue] = &[
         request.result_grouping = oversized_text();
     }),
     ("objective", |request| request.objective = oversized_text()),
+    ("requirements.min_bleed_buildup", |request| {
+        request.requirements = Some(dto::SearchRequirementsDto {
+            min_bleed_buildup: Some(u32::MAX),
+            ..Default::default()
+        });
+    }),
+    ("requirements.min_ar", |request| {
+        request.requirements = Some(dto::SearchRequirementsDto {
+            min_ar: Some(u32::MAX),
+            ..Default::default()
+        });
+    }),
+    ("requirements.stance.stance_move", |request| {
+        request.requirements = Some(dto::SearchRequirementsDto {
+            stance: Some(dto::StanceRequirementDto {
+                stance_move: oversized_text(),
+                two_handed: false,
+                min: 1.0,
+            }),
+            ..Default::default()
+        });
+    }),
+    ("requirements.stance.min", |request| {
+        request.requirements = Some(dto::SearchRequirementsDto {
+            stance: Some(dto::StanceRequirementDto {
+                stance_move: "light".into(),
+                two_handed: false,
+                min: f64::MAX,
+            }),
+            ..Default::default()
+        });
+    }),
 ];
 
 #[cfg(test)]

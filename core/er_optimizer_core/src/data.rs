@@ -9,8 +9,8 @@ use crate::model::{
     Aow, AowAttackRow, AowEffect, AowEffectRole, AowRouteAssignment, AttackElementCorrect,
     AttackElementCorrectExt, COMBAT_STAT_COUNT, DAMAGE_TYPE_COUNT, DataCapabilities, DataRules,
     DisplayPoiseDamage, GameData, MAX_STAT_VALUE, PhysicalAttackAttribute, ReinforceLevel,
-    StaminaCostMode, StatusBuildup, StatusCorrectionFlags, StatusCurveIds, StatusEffectSource,
-    Weapon,
+    STANCE_MOVE_COUNT, StaminaCostMode, StanceDamage, StanceMove, StatusBuildup,
+    StatusCorrectionFlags, StatusCurveIds, StatusEffectSource, Weapon,
 };
 use crate::snapshot::{
     CLASS_CATALOG_FILE, CLASS_LEVEL_OFFSET, EMBEDDED_MANIFESTS, EMBEDDED_TABLES, SnapshotManifest,
@@ -243,6 +243,136 @@ fn parse_optional_bool_u8(value: &str, field: &str) -> Result<Option<bool>, Stri
         return Ok(None);
     }
     parse_bool_u8(value, field).map(Some)
+}
+
+fn parse_stance_damage_row(poise: &DisplayPoiseDamage, hand: &str) -> Result<StanceDamage, String> {
+    let mut stance = [None; STANCE_MOVE_COUNT];
+    for stance_move in StanceMove::ALL {
+        let text = poise.text(stance_move);
+        stance[stance_move.index()] = parse_stance_damage(text).map_err(|err| {
+            format!(
+                "invalid {hand}_{}_poise {text:?}: {err}",
+                stance_move.as_str()
+            )
+        })?;
+    }
+    Ok(stance)
+}
+
+/// Parses a weapons.csv stance display string into thousandths, summing every
+/// `" + "`-separated contact so the total assumes all hits land. A number followed by a
+/// parenthesized note (`"8 (12 Far)"`) counts the number only; a contact written wholly
+/// in parentheses (`"(10 Bullet)"`) counts its leading number. Empty text means no value.
+pub(crate) fn parse_stance_damage(text: &str) -> Result<Option<u32>, String> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let mut parser = StanceTextParser {
+        bytes: text.as_bytes(),
+        position: 0,
+    };
+    let mut total = parser.contact()?;
+    while parser.position < parser.bytes.len() {
+        parser.expect(b" + ")?;
+        total = total
+            .checked_add(parser.contact()?)
+            .ok_or_else(|| "stance total overflows".to_string())?;
+    }
+    Ok(Some(total))
+}
+
+struct StanceTextParser<'a> {
+    bytes: &'a [u8],
+    position: usize,
+}
+
+impl<'a> StanceTextParser<'a> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.position).copied()
+    }
+
+    fn digits(&mut self) -> &'a [u8] {
+        let start = self.position;
+        while self.peek().is_some_and(|byte| byte.is_ascii_digit()) {
+            self.position += 1;
+        }
+        &self.bytes[start..self.position]
+    }
+
+    fn expect(&mut self, token: &[u8]) -> Result<(), String> {
+        if self.bytes[self.position..].starts_with(token) {
+            self.position += token.len();
+            Ok(())
+        } else {
+            Err(format!(
+                "expected {:?} at byte {}",
+                String::from_utf8_lossy(token),
+                self.position
+            ))
+        }
+    }
+
+    fn contact(&mut self) -> Result<u32, String> {
+        if self.peek() == Some(b'(') {
+            return self.note();
+        }
+        let value = self.number()?;
+        if self.bytes[self.position..].starts_with(b" (") {
+            self.position += 1;
+            self.note()?;
+        }
+        Ok(value)
+    }
+
+    /// `(number word [note])`, returning the number.
+    fn note(&mut self) -> Result<u32, String> {
+        self.expect(b"(")?;
+        let value = self.number()?;
+        self.expect(b" ")?;
+        let start = self.position;
+        while self.peek().is_some_and(|byte| byte.is_ascii_alphabetic()) {
+            self.position += 1;
+        }
+        if self.position == start {
+            return Err(format!("expected a label at byte {start}"));
+        }
+        if self.bytes[self.position..].starts_with(b" (") {
+            self.position += 1;
+            self.note()?;
+        }
+        self.expect(b")")?;
+        Ok(value)
+    }
+
+    /// A non-negative decimal with at most three fractional digits, in thousandths.
+    fn number(&mut self) -> Result<u32, String> {
+        let start = self.position;
+        let whole = self.digits();
+        if whole.is_empty() {
+            return Err(format!("expected a number at byte {start}"));
+        }
+        let mut value = whole.iter().try_fold(0u32, |value, digit| {
+            value.checked_mul(10)?.checked_add(u32::from(digit - b'0'))
+        });
+        let mut scale = 1000u32;
+        if self.peek() == Some(b'.') {
+            self.position += 1;
+            let fraction = self.digits();
+            if fraction.is_empty() || fraction.len() > 3 {
+                return Err(format!(
+                    "expected one to three decimal places at byte {start}"
+                ));
+            }
+            for digit in fraction {
+                scale /= 10;
+                value = value
+                    .and_then(|value| value.checked_mul(10)?.checked_add(u32::from(digit - b'0')));
+            }
+        }
+        value
+            .and_then(|value| value.checked_mul(scale))
+            .ok_or_else(|| format!("number at byte {start} is too large"))
+    }
 }
 
 pub fn load_game_data(data_dir: impl AsRef<Path>) -> Result<GameData, String> {
@@ -818,6 +948,22 @@ fn load_weapons(table: CsvTable) -> Result<Vec<Weapon>, String> {
         ];
         // Validated as part of the snapshot contract even though no runtime rule reads it.
         parse_bool_u8(&row[disable_gem_attr], "disable_gem_attr")?;
+        let one_handed_poise = DisplayPoiseDamage {
+            light: optional_string(row, one_hand_light_poise),
+            heavy: optional_string(row, one_hand_heavy_poise),
+            charged_heavy: optional_string(row, one_hand_charged_heavy_poise),
+            jumping_light: optional_string(row, one_hand_jumping_light_poise),
+            jumping_heavy: optional_string(row, one_hand_jumping_heavy_poise),
+        };
+        let two_handed_poise = DisplayPoiseDamage {
+            light: optional_string(row, two_hand_light_poise),
+            heavy: optional_string(row, two_hand_heavy_poise),
+            charged_heavy: optional_string(row, two_hand_charged_heavy_poise),
+            jumping_light: optional_string(row, two_hand_jumping_light_poise),
+            jumping_heavy: optional_string(row, two_hand_jumping_heavy_poise),
+        };
+        let one_handed_stance = parse_stance_damage_row(&one_handed_poise, "one_hand")?;
+        let two_handed_stance = parse_stance_damage_row(&two_handed_poise, "two_hand")?;
         out.push(Weapon {
             weapon_id: parse_u32(&row[weapon_id], "weapon_id")?,
             name: row[name].to_string(),
@@ -846,20 +992,10 @@ fn load_weapons(table: CsvTable) -> Result<Vec<Weapon>, String> {
                 "stamina_consumption_rate",
             )?,
             move_count: parse_u16(&row[move_count], "move_count")?,
-            one_handed_poise: DisplayPoiseDamage {
-                light: optional_string(row, one_hand_light_poise),
-                heavy: optional_string(row, one_hand_heavy_poise),
-                charged_heavy: optional_string(row, one_hand_charged_heavy_poise),
-                jumping_light: optional_string(row, one_hand_jumping_light_poise),
-                jumping_heavy: optional_string(row, one_hand_jumping_heavy_poise),
-            },
-            two_handed_poise: DisplayPoiseDamage {
-                light: optional_string(row, two_hand_light_poise),
-                heavy: optional_string(row, two_hand_heavy_poise),
-                charged_heavy: optional_string(row, two_hand_charged_heavy_poise),
-                jumping_light: optional_string(row, two_hand_jumping_light_poise),
-                jumping_heavy: optional_string(row, two_hand_jumping_heavy_poise),
-            },
+            one_handed_poise,
+            two_handed_poise,
+            one_handed_stance,
+            two_handed_stance,
             physical_attributes: [
                 parse_physical_attack_attribute(&row[physical_attribute_primary])?,
                 parse_physical_attack_attribute(&row[physical_attribute_secondary])?,
@@ -2109,6 +2245,8 @@ mod tests {
                     weapon.native_skill_name = None;
                     weapon.one_handed_poise = DisplayPoiseDamage::default();
                     weapon.two_handed_poise = DisplayPoiseDamage::default();
+                    weapon.one_handed_stance = [None; STANCE_MOVE_COUNT];
+                    weapon.two_handed_stance = [None; STANCE_MOVE_COUNT];
                 }
                 let content = without_columns(content, &optional, false);
                 let actual =
@@ -2199,7 +2337,7 @@ mod tests {
         load_weapon_passives, parse_f32, parse_status_effect_source, profile_data_dir,
         reachable_curve_end, validate_cross_table_references,
     };
-    use crate::model::AowEffectRole;
+    use crate::model::{AowEffectRole, StanceMove};
 
     #[test]
     fn route_counts_are_required_positive_integers() {
@@ -2325,9 +2463,76 @@ mod tests {
             .expect("standard Dagger");
         assert_eq!(dagger.one_handed_poise.light, "3.0");
         assert_eq!(dagger.one_handed_poise.jumping_light, "4.5");
+        assert_eq!(
+            dagger.stance_thousandths(StanceMove::Light, false),
+            Some(3_000)
+        );
+        assert_eq!(
+            dagger.stance_thousandths(StanceMove::JumpingLight, false),
+            Some(4_500)
+        );
         assert_eq!(dagger.base_poise, 3.0);
         assert!(data.aows.len() > 100);
         assert!(!data.aow_effects.is_empty());
+    }
+
+    #[test]
+    fn stance_text_sums_every_contact_in_thousandths() {
+        let cases = [
+            ("", None),
+            ("5", Some(5_000)),
+            ("5 + 5", Some(10_000)),
+            ("11.25 + 22.25", Some(33_500)),
+            ("3.125 + 0.5 + 1 + 2", Some(6_625)),
+            ("8 (12 Far)", Some(8_000)),
+            ("8.25 (0 Fire)", Some(8_250)),
+            ("6 + (4 Bullet)", Some(10_000)),
+            ("6 + (4 Bullet (2 Far))", Some(10_000)),
+            ("(4 Bullet) + (4 Bullet)", Some(8_000)),
+            ("(7 Projectile)", Some(7_000)),
+            ("9 + (3 AoE)", Some(12_000)),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(super::parse_stance_damage(text), Ok(expected), "{text:?}");
+        }
+        for text in [
+            " ", "5 +", "5+5", "x", "1.2345", "5.", "(5)", "(5 Far", "5 (Far)", "-5", "5 + ",
+            "99999999",
+        ] {
+            assert!(super::parse_stance_damage(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn every_shipped_stance_string_parses() {
+        for id in [VANILLA_PROFILE_ID, CONVERGENCE_PROFILE_ID] {
+            let data = load_embedded_game_profile(id).expect("embedded snapshot loads");
+            let with_stance = data
+                .weapons
+                .iter()
+                .filter(|weapon| {
+                    weapon.one_handed_stance.iter().any(Option::is_some)
+                        && weapon.two_handed_stance.iter().any(Option::is_some)
+                })
+                .count();
+            assert!(with_stance > 1000, "{id}: {with_stance}");
+            for weapon in &data.weapons {
+                for stance_move in StanceMove::ALL {
+                    for (two_handed, poise) in [
+                        (false, &weapon.one_handed_poise),
+                        (true, &weapon.two_handed_poise),
+                    ] {
+                        assert_eq!(
+                            weapon.stance_thousandths(stance_move, two_handed).is_some(),
+                            !poise.text(stance_move).is_empty(),
+                            "{id} {} {}",
+                            weapon.name,
+                            stance_move.as_str()
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

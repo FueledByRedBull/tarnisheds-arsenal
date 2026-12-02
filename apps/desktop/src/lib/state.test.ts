@@ -5,6 +5,7 @@ import { applyProfileRules, buildOptimizeRequest, stableSignature } from "./sess
 import { parsePresetText } from "./presets";
 import { api } from "./api";
 import { STARTING_CLASS_METADATA } from "./session";
+import { statLine, statLocksAt } from "./combat-stats";
 import { solvedBuild } from "./test-fixtures";
 import type { CatalogDto, SolvedBuildDto } from "./types";
 
@@ -707,14 +708,37 @@ describe("desktop result lifecycle", () => {
     });
   });
 
-  it.each(["vanilla", "convergence"])("locking a Somber row keeps %s's upgrade caps as its rules define them", (profileId) => {
+  it.each(["vanilla", "convergence"])("applying an exact Somber build keeps %s's upgrade caps as its rules define them", (profileId) => {
     useDesktopStore.getState().setCatalog(catalog(profileId));
-    useDesktopStore.getState().useRowAsLocks({ ...row, isSomber: true, upgrade: 7 });
-    const { standardMaxUpgrade, somberMaxUpgrade } = useDesktopStore.getState().request;
+    useDesktopStore.getState().applyExactBuild({ ...row, isSomber: true, upgrade: 7 });
+    const { request, lockedStatMode } = useDesktopStore.getState();
     // Convergence has one shared cap; Vanilla's Standard cap is left as it was.
-    expect({ standardMaxUpgrade, somberMaxUpgrade }).toEqual(profileId === "convergence"
+    expect({ standardMaxUpgrade: request.standardMaxUpgrade, somberMaxUpgrade: request.somberMaxUpgrade }).toEqual(profileId === "convergence"
       ? { standardMaxUpgrade: 7, somberMaxUpgrade: 7 }
       : { standardMaxUpgrade: defaultRequest.standardMaxUpgrade, somberMaxUpgrade: 7 });
+    expect(request).toMatchObject({ weaponName: row.weaponName, affinity: row.affinity, exactUpgrade: true, ...statLocksAt(row.stats) });
+    expect(lockedStatMode).toBe(true);
+  });
+
+  it("applying an exact build drops the search requirements and says so", () => {
+    useDesktopStore.getState().setCatalog(catalog("vanilla"));
+    useDesktopStore.getState().patchRequest({ requirements: { minBleedBuildup: 90, minAr: null, stance: null } });
+    useDesktopStore.getState().applyExactBuild(row);
+    const { request, notices } = useDesktopStore.getState();
+    expect(request.requirements).toBeUndefined();
+    expect(notices.map((notice) => notice.message).join(" ")).toContain(", without your build requirements.");
+  });
+
+  it.each(["vanilla", "convergence"])("locking a Somber row on %s sets only its exact stats", (profileId) => {
+    useDesktopStore.getState().setCatalog(catalog(profileId));
+    const before = useDesktopStore.getState().request;
+    useDesktopStore.getState().useRowAsLocks({ ...row, isSomber: true, upgrade: 7 });
+    const state = useDesktopStore.getState();
+    // Loadout and upgrade caps stay as entered, so Clear exact stats undoes the whole lock.
+    expect(state.request).toEqual({ ...before, ...statLocksAt(row.stats) });
+    expect(state.lockedStatMode).toBe(true);
+    expect(state.notices.map((notice) => notice.message)).toContain(
+      `Exact stats set to ${row.weaponName}'s ${statLine(row.stats)}. Use Clear exact stats beside the stats to search freely again.`);
   });
 
   it("starts a first visit from the new profile's default class with its stats, not the class being left", () => {
@@ -810,11 +834,53 @@ describe("desktop result lifecycle", () => {
     useDesktopStore.getState().setWorkspace("paths");
     expect(useDesktopStore.getState().activeWorkspace).toBe("rankings");
 
+    // Every entered stat is above Retainer's base, so the switch keeps them all.
     useDesktopStore.getState().applyClass("Retainer");
-    expect(useDesktopStore.getState().request).toMatchObject({ className: "Retainer", characterLevel: 9, strStat: 14 });
+    expect(useDesktopStore.getState().request).toMatchObject({ className: "Retainer", characterLevel: 141, strStat: 40, arc: 20 });
     useDesktopStore.getState().patchRequest({ strStat: 30 });
     useDesktopStore.getState().applyClass("Custom stats");
-    expect(useDesktopStore.getState().request).toMatchObject({ className: "Custom stats", strStat: 30, characterLevel: 104 });
+    expect(useDesktopStore.getState().request).toMatchObject({ className: "Custom stats", strStat: 30, characterLevel: 210 });
+  });
+
+  it("keeps entered stats on a class change, raising only those below the new class's base", () => {
+    useDesktopStore.getState().setCatalog(catalog("vanilla"));
+    const hero = STARTING_CLASS_METADATA.find((entry) => entry.name === "Hero")!;
+    useDesktopStore.getState().patchRequest({ strStat: 9, dex: 40 });
+    useDesktopStore.getState().applyClass("Hero");
+    const request = useDesktopStore.getState().request;
+    expect(request).toMatchObject({ className: "Hero", strStat: hero.baseStats.strStat, dex: 40 });
+    const total = (["vig", "mnd", "end", "strStat", "dex", "intStat", "fai", "arc"] as const)
+      .reduce((sum, key) => sum + request[key], 0);
+    expect(request.characterLevel).toBe(hero.baseLevel + total - hero.baseTotal);
+  });
+
+  it("dismisses one notice and leaves the others", () => {
+    const kept = { scope: "global" as const, tone: "warning" as const, message: "Kept" };
+    const dismissed = { scope: "rankings" as const, tone: "success" as const, message: "Dismissed" };
+    useDesktopStore.setState({ notices: [kept, dismissed] });
+    useDesktopStore.getState().dismissNotice(dismissed);
+    expect(useDesktopStore.getState().notices).toEqual([kept]);
+  });
+
+  it("clears restore and profile notices when a search starts", () => {
+    const restored = { scope: "global" as const, tone: "success" as const, message: "Loaded a build", clearsOnSearch: true };
+    const warning = { scope: "global" as const, tone: "warning" as const, message: "Saved rows were discarded" };
+    useDesktopStore.setState({ notices: [restored, warning] });
+    useDesktopStore.getState().beginSearch("next-search");
+    expect(useDesktopStore.getState().notices).toEqual([warning]);
+  });
+
+  it("keeps the shown paths and their mode through a mode switch until the next plan", () => {
+    const path = { title: "selected", solved: row, steps: [] };
+    useDesktopStore.getState().setPaths([path], "no-respec-plan");
+    expect(useDesktopStore.getState().pathsMode).toBe("no_respec");
+    useDesktopStore.getState().setPathMode("optimum_envelope");
+    expect(useDesktopStore.getState()).toMatchObject({
+      paths: [path], pathSignature: "no-respec-plan", pathMode: "optimum_envelope", pathsMode: "no_respec",
+    });
+    useDesktopStore.getState().setPaths([path], "envelope-plan");
+    expect(useDesktopStore.getState().pathsMode).toBe("optimum_envelope");
+    useDesktopStore.getState().setPathMode("no_respec");
   });
 });
 
@@ -1083,6 +1149,7 @@ function catalog(profileId: string): CatalogDto {
         scadutreeAttackMultipliers: Array.from({ length: 21 }, (_, level) => 1 + level / 20),
         zeroAttackElementUsesWeaponScaling: profileId === "convergence",
         extendedScalingGrades: profileId === "convergence",
+        statusBuildupScales: profileId !== "convergence",
       },
     },
   };

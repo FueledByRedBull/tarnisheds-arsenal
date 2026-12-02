@@ -11,12 +11,15 @@ import type {
   StartSearchResponseDto,
   ScalingDto,
   SolvedBuildDto,
+  StanceDto,
+  StanceMovesDto,
   UpgradePointDto,
   WeaponProfileDto,
 } from "./types";
 import { CUSTOM_STATS_CLASS, STARTING_CLASS_METADATA, upgradeCapForRow } from "./session";
 import { errorMessage } from "./format";
 import { objectiveMissingData, objectiveValue, supportedObjectives } from "./objectives";
+import { requirementsError, stanceValue } from "./requirements";
 
 type MockWeapon = {
   weaponId: number;
@@ -37,6 +40,13 @@ const MOCK_WEAPONS: MockWeapon[] = [
 ];
 
 const MOCK_AOW_NAMES = ["Bloodhound's Step", "Seppuku"];
+
+// Preview stance by weapon type; the greatsword lists no jumping attacks, so a jumping
+// requirement drops it.
+const MOCK_STANCE: Record<string, StanceDto> = {
+  Katana: { oneHanded: stanceMoves(7, 14, 21, 11, 21), twoHanded: stanceMoves(8, 16, 24, 12.5, 24) },
+  "Great Katana": { oneHanded: stanceMoves(12, 24, 36, null, null), twoHanded: stanceMoves(15, 30, 45, null, null) },
+};
 
 const PREVIEW_SOLVED_BUILDS: SolvedBuildDto[] = [
   previewBuild(100, "Uchigatana", "Blood", 700, 84, 854, 2205, 700, { strStat: 13, dex: 22, intStat: 9, fai: 8, arc: 60 }),
@@ -73,6 +83,10 @@ function mockWeapon(
 
 function scaling(str: number, dex: number, int = 0, fai = 0, arc = 0): ScalingDto {
   return { str, dex, int, fai, arc };
+}
+
+function stanceMoves(light: number | null, heavy: number | null, chargedHeavy: number | null, jumpingLight: number | null, jumpingHeavy: number | null): StanceMovesDto {
+  return { light, heavy, chargedHeavy, jumpingLight, jumpingHeavy };
 }
 
 function previewBuild(
@@ -115,6 +129,7 @@ function previewBuild(
     aowFullSequenceDamage,
     aowRoute: null,
     score,
+    stance: MOCK_STANCE[weapon.weaponTypeName],
   };
 }
 
@@ -192,6 +207,11 @@ async function mockStartSearch(args: Record<string, unknown> | undefined): Promi
     const manifest = mockDataManifest(request.profileId);
     const missing = objectiveMissingData(request.objective, manifest.capabilities);
     if (missing) throw new Error(`${manifest.profile.displayName} does not provide ${missing}`);
+    const requirementError = requirementsError(request);
+    if (requirementError) throw new Error(requirementError);
+    if (request.requirements?.minBleedBuildup != null && !manifest.capabilities.statusBuildup) {
+      throw new Error(`${manifest.profile.displayName} does not provide status-buildup data`);
+    }
   }
   const total = await mockSearchCombinationCount(request);
   return searchJobs.start({ checked: 0, total, eligible: 0, bestScore: 0, elapsedMs: 0 }, async () => {
@@ -307,7 +327,7 @@ async function mockCatalog(profileId = "vanilla"): Promise<CatalogDto> {
     somberFilters: ["all", "standard_only", "somber_only"],
     filterDimensions: [
       { id: "weapon_family", label: "Weapon Family", options: uniqueSorted(MOCK_WEAPONS.map((row) => row.name)).map((label, index) => ({ id: `weapon:${index}`, label, count: 1 })) },
-      { id: "weapon_type", label: "Weapon Type", options: weaponTypeOptions.map((entry, index) => ({ id: `weapon-type:${index}`, label: entry.label, count: MOCK_WEAPONS.filter((row) => row.weaponTypeName === entry.label).length })) },
+      { id: "weapon_type", label: "Weapon Type", options: weaponTypeOptions.map((entry, index) => ({ id: `weapon-type:${index}`, label: entry.label, count: new Set(MOCK_WEAPONS.filter((row) => row.weaponTypeName === entry.label).map((row) => row.name)).size })) },
       { id: "affinity", label: "Affinity", options: uniqueSorted(MOCK_WEAPONS.map((row) => row.affinity)).map((label, index) => ({ id: `affinity:${index}`, label, count: MOCK_WEAPONS.filter((row) => row.affinity === label).length })) },
       { id: "aow", label: "Ash of War", options: MOCK_AOW_NAMES.map((label, index) => ({ id: `aow:${index}`, label, count: MOCK_WEAPONS.length })) },
       { id: "reinforcement", label: "Reinforcement", options: [{ id: "reinforcement:standard", label: "Standard", count: MOCK_WEAPONS.filter((row) => !row.isSomber).length }, { id: "reinforcement:somber", label: "Somber", count: MOCK_WEAPONS.filter((row) => row.isSomber).length }] },
@@ -348,6 +368,7 @@ function mockDataManifest(profileId = "vanilla"): DataManifestDto {
         1.75, 1.85, 1.875, 1.9, 1.925, 1.95, 1.975, 2, 2.025, 2.05],
       zeroAttackElementUsesWeaponScaling: false,
       extendedScalingGrades: convergence,
+      statusBuildupScales: !convergence,
     },
   };
 }
@@ -420,8 +441,11 @@ async function mockSearchCombinationCount(request: OptimizeRequestDto | null): P
 async function mockRows(request: OptimizeRequestDto | null): Promise<SolvedBuildDto[]> {
   const topK = Math.min(Math.max(Number(request?.topK ?? 25), 1), 500);
   const objective = request?.objective ?? "max_ar";
+  const { minBleedBuildup = null, minAr = null } = request?.requirements ?? {};
+  // Each preview loadout has one allocation, so a floor keeps or drops the whole loadout.
   return previewRows(request)
     .filter((row) => matchesPreviewRow(row, request))
+    .filter((row) => (minBleedBuildup === null || row.bleedBuildup >= minBleedBuildup) && (minAr === null || row.ar.total >= minAr))
     .sort((left, right) => objectiveValue(right, objective) - objectiveValue(left, objective))
     .slice(0, topK);
 }
@@ -436,12 +460,14 @@ async function mockSolveBuild(args: Record<string, unknown> | undefined): Promis
   if (!request?.weaponName) {
     return null;
   }
+  // Like the native pin, solving one chosen loadout drops the search requirements.
   const rows = await mockRows({
     ...request.base,
     weaponName: request.weaponName,
     affinity: request.affinity ?? request.base?.affinity ?? null,
     aowName: request.aowName ?? request.base?.aowName ?? null,
     topK: 1,
+    requirements: undefined,
   } as OptimizeRequestDto);
   return rows[0] ?? null;
 }
@@ -454,6 +480,9 @@ function matchesPreviewRow(row: SolvedBuildDto, request: OptimizeRequestDto | nu
   if (request.weaponTypeKey && row.weaponTypeName !== request.weaponTypeKey) return false;
   if (request.somberFilter === "somber_only" && !row.isSomber) return false;
   if (request.somberFilter === "standard_only" && row.isSomber) return false;
+  // The stance requirement filters weapons before the search, like the native one.
+  const stance = request.requirements?.stance;
+  if (stance && (stanceValue(row, stance.stanceMove, stance.twoHanded) ?? 0) < stance.min) return false;
   const typeId = `weapon-type:${uniqueSorted(MOCK_WEAPONS.map((weapon) => weapon.weaponTypeName)).indexOf(row.weaponTypeName ?? "")}`;
   const affinityId = `affinity:${uniqueSorted(MOCK_WEAPONS.map((weapon) => weapon.affinity)).indexOf(row.affinity)}`;
   for (const [dimension, id] of [["weapon_type", typeId], ["affinity", affinityId]] as const) {
@@ -490,12 +519,61 @@ async function mockUpgradeSeries(args: Record<string, unknown> | undefined): Pro
   }));
 }
 
+// Browser-preview paths follow the game's usual stat curve (slow to 18, steady to 60, then
+// softening at 80) so runs, soft caps and respecs look like native ones. The values are
+// illustrative; native paths come from the core.
+const PATH_STAT_KEYS = ["strStat", "dex", "intStat", "fai", "arc"] as const;
+const PATH_STAT_IDS = ["str", "dex", "int", "fai", "arc"] as const;
+const PATH_CURVE = [[1, 0, 1.2], [18, 25, -1.2], [60, 75, 1], [80, 90, 1], [99, 100, 1]] as const;
+
+function mockStatCurve(value: number): number {
+  for (let index = 1; index < PATH_CURVE.length; index += 1) {
+    const [from, fromGrowth, exponent] = PATH_CURVE[index - 1];
+    const [to, toGrowth] = PATH_CURVE[index];
+    if (value > to) continue;
+    const ratio = Math.max(0, (value - from) / (to - from));
+    const shaped = exponent > 0 ? ratio ** exponent : 1 - (1 - ratio) ** -exponent;
+    return fromGrowth + (toGrowth - fromGrowth) * shaped;
+  }
+  return 100;
+}
+
+function mockPathModel(solved: SolvedBuildDto, objective: OptimizeRequestDto["objective"]) {
+  const weights = PATH_STAT_IDS.map((id) => solved.effectiveScaling?.[id] ?? 0);
+  const raw = (stats: number[]) => 1 + stats.reduce((sum, value, index) => sum + weights[index] * mockStatCurve(value) / 100, 0);
+  const scale = objectiveValue(solved, objective) / raw(PATH_STAT_KEYS.map((key) => solved.stats[key]));
+  return { weights, score: (stats: number[]) => raw(stats) * scale };
+}
+
+function describeMockChange(previous: number[], next: number[]): string | null {
+  const changed = next.map((value, index) => value - previous[index]).flatMap((delta, index) => (delta ? [[index, delta]] : []));
+  if (!changed.length) return null;
+  return changed.length === 1 && changed[0][1] === 1 ? PATH_STAT_IDS[changed[0][0]] : "respec";
+}
+
+// The best split of `budget` points over the five stats, each within its floor and 99.
+function bestMockAllocation(weights: number[], floors: number[], budget: number): number[] {
+  const best = Array.from({ length: PATH_STAT_KEYS.length + 1 }, () => new Map<number, { value: number; stats: number[] }>());
+  best[0].set(0, { value: 0, stats: [] });
+  for (let index = 0; index < PATH_STAT_KEYS.length; index += 1) {
+    for (const [spent, entry] of best[index]) {
+      for (let value = floors[index]; value <= 99 && spent + value <= budget; value += 1) {
+        const next = entry.value + weights[index] * mockStatCurve(value);
+        const current = best[index + 1].get(spent + value);
+        if (!current || next > current.value + 1e-9) best[index + 1].set(spent + value, { value: next, stats: [...entry.stats, value] });
+      }
+    }
+  }
+  return best[PATH_STAT_KEYS.length].get(budget)?.stats ?? floors;
+}
+
 async function mockPathPreview(args: Record<string, unknown> | undefined): Promise<PathPreviewDto> {
   const request = args?.request as {
     base?: OptimizeRequestDto;
     solved?: SolvedBuildDto;
     levelsAhead?: number;
     title?: string;
+    mode?: string;
   } | undefined;
   const base = request?.base;
   const solved = request?.solved;
@@ -503,29 +581,32 @@ async function mockPathPreview(args: Record<string, unknown> | undefined): Promi
     throw new Error("Path preview requires a base request and solved build.");
   }
   const levelsAhead = Math.max(0, Math.trunc(Number(request?.levelsAhead ?? 0)));
-  const steps = [
-    fixedPathStep(base.characterLevel, solved.stats, objectiveValue(solved, base.objective), null),
-  ];
-  if (levelsAhead > 0) {
-    steps.push(fixedPathStep(
-      base.characterLevel + levelsAhead,
-      { ...solved.stats, dex: Math.min(99, solved.stats.dex + 1) },
-      objectiveValue(solved, base.objective) + 10,
-      "dex",
-    ));
+  const { weights, score } = mockPathModel(solved, base.objective);
+  const start = PATH_STAT_KEYS.map((key) => solved.stats[key]);
+  const floors = PATH_STAT_KEYS.map((key) => Math.max(base[key], solved.requirements?.[key] ?? 0));
+  const startBudget = start.reduce((sum, value) => sum + value, 0);
+  const steps: PathStepDto[] = [];
+  let previous = start;
+  for (let offset = 0; offset <= levelsAhead; offset += 1) {
+    let stats = previous;
+    if (request?.mode === "optimum_envelope") {
+      stats = bestMockAllocation(weights, floors, startBudget + offset);
+    } else if (offset > 0) {
+      // No respec: each level's point goes where it adds the most, in stat order on a tie.
+      const gains = previous.map((value, index) => (value < 99 ? weights[index] * (mockStatCurve(value + 1) - mockStatCurve(value)) : -1));
+      const pick = gains.indexOf(Math.max(...gains));
+      stats = previous.map((value, index) => (index === pick ? value + 1 : value));
+    }
+    steps.push(mockPathStep(base.characterLevel + offset, stats, fixed1(score(stats)), describeMockChange(previous, stats)));
+    previous = stats;
   }
   return { title: request?.title ?? "Path", solved, steps };
 }
 
-function fixedPathStep(
-  level: number,
-  stats: SolvedBuildDto["stats"],
-  metric: number,
-  addedStat: string | null,
-): PathStepDto {
+function mockPathStep(level: number, stats: number[], metric: number, addedStat: string | null): PathStepDto {
   return {
     level,
-    stats,
+    stats: { strStat: stats[0], dex: stats[1], intStat: stats[2], fai: stats[3], arc: stats[4] },
     metric,
     addedStat,
     requirementGap: 0,
@@ -543,39 +624,46 @@ async function mockAffinityWatch(args: Record<string, unknown> | undefined): Pro
   if (!base || !solved) {
     return { lines: [], breakpoints: [] };
   }
-  const levels = Array.from(
-    { length: Math.max(0, Math.trunc(Number(request.levelsAhead ?? 0))) + 1 },
-    (_, index) => base.characterLevel + index,
-  );
-  const lines = PREVIEW_SOLVED_BUILDS.filter((row) => row.weaponName === solved.weaponName).map((row) => {
-    const startMetric = objectiveValue(row, base.objective);
-    const points = levels.map((level, index) => ({
-      level,
-      metric: fixed1(startMetric + index * (row.affinity === solved.affinity ? 8 : 6)),
-    }));
+  // Each affinity levels its own preview build a point at a time, so every line starts at that
+  // build's ranked value; a breakpoint is where the best affinity changes.
+  const levelsAhead = Math.max(0, Math.trunc(Number(request.levelsAhead ?? 0)));
+  const lines = await Promise.all(PREVIEW_SOLVED_BUILDS.filter((row) => row.weaponName === solved.weaponName).map(async (row) => {
+    const path = await mockPathPreview({ request: { base, solved: row, levelsAhead, mode: "no_respec" } });
+    const points = path.steps.map((step) => ({ level: step.level, metric: step.metric }));
+    const last = path.steps.at(-1);
     return {
       affinity: row.affinity,
       points,
       startMetric: points[0]?.metric ?? null,
       endMetric: points.at(-1)?.metric ?? null,
-      finalBuild: row,
+      finalBuild: last ? { ...row, stats: last.stats, score: last.metric ?? row.score } : row,
     };
-  });
-  return {
-    lines,
-    breakpoints: lines.length > 1 && levels.length > 1
-      ? [{
-        level: levels.at(-1) ?? base.characterLevel,
-        outgoingAffinity: lines[0].affinity,
-        incomingAffinity: lines[1].affinity,
-        outgoingMetric: lines[0].endMetric,
-        incomingMetric: lines[1].endMetric,
-        lead: (lines[1].endMetric ?? 0) - (lines[0].endMetric ?? 0),
-        leadPercent: lines[0].endMetric ? ((lines[1].endMetric ?? 0) - lines[0].endMetric) / Math.abs(lines[0].endMetric) * 100 : null,
-        quality: "clear" as const,
-      }]
-      : [],
-  };
+  }));
+  lines.sort((left, right) => (right.endMetric ?? -Infinity) - (left.endMetric ?? -Infinity));
+  const breakpoints: AffinityWatchPayloadDto["breakpoints"] = [];
+  let leader: (typeof lines)[number] | null = null;
+  for (let index = 0; index < (lines[0]?.points.length ?? 0); index += 1) {
+    const best: (typeof lines)[number] = lines.reduce((top, line) =>
+      (line.points[index].metric ?? -Infinity) > (top.points[index].metric ?? -Infinity) ? line : top);
+    if (leader && best !== leader) {
+      const outgoing = leader.points[index].metric;
+      const incoming = best.points[index].metric;
+      const lead = outgoing !== null && incoming !== null ? fixed1(incoming - outgoing) : null;
+      const leadPercent = lead !== null && outgoing ? fixed1(lead / Math.abs(outgoing) * 100) : null;
+      breakpoints.push({
+        level: best.points[index].level,
+        outgoingAffinity: leader.affinity,
+        incomingAffinity: best.affinity,
+        outgoingMetric: outgoing,
+        incomingMetric: incoming,
+        lead,
+        leadPercent,
+        quality: lead === null ? "unknown" : lead === 0 ? "tie" : (leadPercent ?? 0) < 1 ? "narrow" : "clear",
+      });
+    }
+    leader = best;
+  }
+  return { lines, breakpoints };
 }
 
 function fixed1(value: number): number {

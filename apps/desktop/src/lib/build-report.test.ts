@@ -14,16 +14,16 @@ describe("calculation-derived explanations", () => {
     const missing = { ...row, aowFirstHitDamage: 0, aowFullSequenceDamage: 0 };
     const request = { ...defaultRequest, objective: "aow_full_sequence" as const };
     expect(explainBuild(missing, request, true).join(" ")).toContain("unavailable");
-    expect(explainBuild(missing, request, true).join(" ")).not.toContain("scores 0.0");
+    expect(explainBuild(missing, request, true).join(" ")).not.toMatch(/scores 0\b/);
     const versusMissing = explainBuild(row, request, true, missing).join(" ");
     expect(versusMissing).toContain("no comparable AoW Sequence value");
-    expect(versusMissing).not.toContain("500.0");
+    expect(versusMissing).not.toMatch(/\b500\b/);
   });
 
   it("describes lexicographic bleed ranking without adding AR or inventing contribution estimates", () => {
     const text = explainBuild(row, { ...defaultRequest, objective: "max_ar_plus_bleed", lockDex: 40, minStr: 18 }, true).join(" ");
-    expect(text).toContain("bleed buildup first (45.0), then AR (400.0)");
-    expect(text).toContain("300.0 physical + 100.0 magic");
+    expect(text).toContain("bleed buildup first (45), then AR (400)");
+    expect(text).toContain("300 physical + 100 magic");
     expect(text).toContain("DEX locked at 40");
     expect(text).toContain("STR minimum 18");
     expect(text).toContain("equal displayed scores need not be exact ties");
@@ -32,8 +32,8 @@ describe("calculation-derived explanations", () => {
     const leader = { ...row, stats: { ...row.stats, strStat: 16, dex: 42 }, bleedBuildup: 46,
       ar: { ...row.ar, physical: 310, total: 410 } };
     const text = explainBuild(leader, { ...defaultRequest, objective: "max_ar_plus_bleed" }, true, row).join(" ");
-    expect(text).toContain("leads the next build, Uchigatana (Keen, +7), by 1.0 bleed buildup");
-    expect(text).toContain("largest AR difference is +10.0 physical");
+    expect(text).toContain("leads the next build, Uchigatana (Keen, +7), by 1 bleed buildup.");
+    expect(text).toContain("largest AR difference is +10 physical.");
   });
 
   it("calls an equal displayed score a tie decided by the exact ranking", () => {

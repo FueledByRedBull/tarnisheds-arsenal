@@ -6,7 +6,9 @@
 use std::collections::HashSet;
 
 use er_optimizer_core::model::COMBAT_STAT_COUNT;
-use er_optimizer_core::{FilterDimension, OptimizeRequest, SomberFilter, StableFilter};
+use er_optimizer_core::{
+    FilterDimension, OptimizeRequest, SearchRequirements, SomberFilter, StableFilter,
+};
 
 use crate::commands::data::{is_class_available, uses_class_budget, weapon_upgrade_cap};
 use crate::dto::{CombatStateDto, OptimizeRequestDto, check_len};
@@ -155,7 +157,8 @@ fn check_weapon_families(profile: &ProfileData, filters: &[StableFilter]) -> Res
     Ok(())
 }
 
-/// Fixes the request to one loadout and drops the discovery query around it.
+/// Fixes the request to one loadout and drops the discovery query around it, including
+/// search requirements, which choose ranked loadouts and do not apply to one already chosen.
 pub fn pin_loadout(
     request: &mut OptimizeRequest,
     weapon_name: &str,
@@ -168,6 +171,7 @@ pub fn pin_loadout(
     request.weapon_type_key = None;
     request.somber_filter = SomberFilter::All;
     request.filters.clear();
+    request.requirements = SearchRequirements::default();
     request.top_k = 1;
 }
 
@@ -317,6 +321,16 @@ mod tests {
 
     fn caps(request: &OptimizeRequest) -> (u8, u8) {
         (request.standard_max_upgrade, request.somber_max_upgrade)
+    }
+
+    #[test]
+    fn a_pinned_loadout_drops_search_requirements() {
+        let state = crate::test_app_state();
+        let mut request = request_for(state.profile("vanilla").unwrap(), 25, 10);
+        request.requirements.min_bleed_buildup = Some(50);
+        request.requirements.min_ar = Some(300);
+        pin_loadout(&mut request, "Uchigatana", Some("Blood"), None);
+        assert!(request.requirements.is_empty());
     }
 
     #[test]

@@ -8,6 +8,7 @@ use crate::model::{AowEffect, AowEffectRole};
 
 use super::*;
 
+mod requirements;
 mod skill_data;
 
 /// Message checks on a search failure; a cancellation where a failure was expected fails
@@ -708,6 +709,8 @@ fn test_result(
         aow_full_sequence_damage: 0.0,
         aow_route: None,
         score: bleed_buildup,
+        one_handed_stance: [None; crate::model::STANCE_MOVE_COUNT],
+        two_handed_stance: [None; crate::model::STANCE_MOVE_COUNT],
     }
 }
 
@@ -825,6 +828,7 @@ fn base_request() -> OptimizeRequest {
         result_grouping: ResultGrouping::Automatic,
         objective: OptimizeObjective::MaxAr,
         top_k: 3,
+        requirements: SearchRequirements::default(),
     }
 }
 
@@ -938,6 +942,7 @@ fn broad_request() -> OptimizeRequest {
         result_grouping: ResultGrouping::Automatic,
         objective: OptimizeObjective::MaxAr,
         top_k: 3,
+        requirements: SearchRequirements::default(),
     }
 }
 
@@ -4857,6 +4862,7 @@ fn ordered_materialization_matches_ranked_insertion_for_ties_groups_and_limits()
                 .collect(),
             upgrades: vec![0, 25],
             inputs_dominated_by_next: vec![false],
+            arc_floor: 0,
         })
         .collect::<Vec<_>>();
     let mut all_candidates = (0..weapons.len())
@@ -5894,16 +5900,15 @@ fn bleed_relevance_prunes_non_bleed_status_distributions() {
     let active = active_stats_for_choice(prepared, aow_choice, &game_data);
     assert!(!active[STAT_ARC]);
     let mut counts = HashMap::new();
-    let narrowed =
-        RelevantStatSearch::new(&request, constraints, prepared.weapon, active, &mut counts)
-            .expect("expected narrowed search");
+    let narrowed = RelevantStatSearch::new(&request, constraints, prepared, active, &mut counts)
+        .expect("expected narrowed search");
 
     let mut previous_active = active;
     previous_active[STAT_ARC] = true;
     let previous = RelevantStatSearch::new(
         &request,
         constraints,
-        prepared.weapon,
+        prepared,
         previous_active,
         &mut counts,
     )
@@ -6048,7 +6053,34 @@ fn exact_stat_locks_reject_unallocatable_remaining_points() {
     request.locked_combat_stats = [Some(12), Some(15), Some(9), Some(8), Some(8)];
 
     let err = optimize(&request, &game_data).expect_err("expected exact-lock budget error");
-    assert!(err.contains("locked combat stats cannot absorb remaining free points"));
+    assert!(err.contains("level-ups with nowhere to go"));
+    assert!(err.contains("Unlock a stat or lower the level"));
+}
+
+#[test]
+fn stat_floor_errors_name_the_stat_in_plain_words() {
+    let game_data = load_data();
+    let mut below = base_request();
+    below.min_combat_stats[STAT_DEX] = 20;
+    below.locked_combat_stats[STAT_DEX] = Some(18);
+    let err = optimize(&below, &game_data)
+        .expect_err("expected exact-below-minimum error")
+        .to_string();
+    assert!(
+        err.starts_with("Exact DEX 18 is below the lowest DEX this build allows (20"),
+        "{err}"
+    );
+
+    let mut short = base_request();
+    short.min_combat_stats[STAT_STR] = 99;
+    let err = optimize(&short, &game_data)
+        .expect_err("expected floor budget error")
+        .to_string();
+    assert!(
+        err.contains("need") && err.contains("Raise the level or lower those stats"),
+        "{err}"
+    );
+    assert!(!err.contains("combat stat"), "{err}");
 }
 
 #[test]
@@ -6058,17 +6090,17 @@ fn optimize_rejects_stat_caps_above_99() {
     let mut current = base_request();
     current.current_stats.str = 100;
     let err = optimize(&current, &game_data).expect_err("expected current stat cap error");
-    assert!(err.contains("str must be <= 99"));
+    assert!(err.contains("STR must be at most 99"));
 
     let mut minimum = base_request();
     minimum.min_combat_stats[STAT_STR] = 100;
     let err = optimize(&minimum, &game_data).expect_err("expected minimum stat cap error");
-    assert!(err.contains("minimum combat stat 0 must be <= 99"));
+    assert!(err.contains("Minimum STR must be at most 99"));
 
     let mut locked = base_request();
     locked.locked_combat_stats[STAT_STR] = Some(100);
     let err = optimize(&locked, &game_data).expect_err("expected locked stat cap error");
-    assert!(err.contains("locked combat stat 0 must be <= 99"));
+    assert!(err.contains("Exact STR must be at most 99"));
 }
 
 #[test]

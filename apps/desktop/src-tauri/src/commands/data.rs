@@ -54,6 +54,7 @@ impl CatalogIndex {
         let mut forces_two_handing_by_weapon = HashMap::<String, bool>::new();
         let mut weapon_family_facets = BTreeMap::<String, (String, usize)>::new();
         let mut weapon_type_facets = BTreeMap::<String, (String, usize)>::new();
+        let mut typed_weapons = BTreeSet::<(String, String)>::new();
         let mut affinity_facets = BTreeMap::<String, (String, usize)>::new();
         let mut reinforcement_facets = BTreeMap::<String, (String, usize)>::new();
         let mut aow_facets = BTreeMap::<String, (String, usize)>::new();
@@ -82,11 +83,15 @@ impl CatalogIndex {
                 weapon.family_filter_id(),
                 weapon.name.clone(),
             );
-            increment_facet(
-                &mut weapon_type_facets,
-                weapon.type_filter_id(),
-                normalize_weapon_type_display(&weapon.weapon_type_name).to_string(),
-            );
+            // A type counts each weapon once, not once per affinity variant.
+            let type_id = weapon.type_filter_id();
+            if typed_weapons.insert((type_id.clone(), weapon_key.clone())) {
+                increment_facet(
+                    &mut weapon_type_facets,
+                    type_id,
+                    normalize_weapon_type_display(&weapon.weapon_type_name).to_string(),
+                );
+            }
             increment_facet(
                 &mut affinity_facets,
                 weapon.affinity_filter_id(),
@@ -799,6 +804,45 @@ mod compatibility_tests {
                 serde_json::to_value(facet_dimension("aow", "Ash of War", expected)).unwrap(),
                 "{profile}",
             );
+        }
+    }
+
+    #[test]
+    fn weapon_type_facets_count_distinct_weapons_not_affinity_variants() {
+        for profile in ["vanilla", "convergence"] {
+            let data = er_optimizer_core::load_embedded_game_profile(profile).unwrap();
+            let index = CatalogIndex::build(&data);
+            let mut expected = BTreeMap::<String, BTreeSet<String>>::new();
+            let mut variants = 0;
+            for weapon in data
+                .weapons
+                .iter()
+                .filter(|weapon| data.weapon_ar_supported(weapon))
+            {
+                variants += 1;
+                expected
+                    .entry(weapon.type_filter_id())
+                    .or_default()
+                    .insert(index_key(&weapon.name));
+            }
+            let dimension = index
+                .filter_dimensions
+                .iter()
+                .find(|dimension| dimension.id == "weapon_type")
+                .unwrap();
+            let counted: usize = dimension.options.iter().map(|option| option.count).sum();
+            assert!(
+                counted < variants,
+                "{profile}: counts must not include affinity variants"
+            );
+            for option in &dimension.options {
+                assert_eq!(
+                    option.count,
+                    expected[&option.id].len(),
+                    "{profile} {}",
+                    option.id
+                );
+            }
         }
     }
 

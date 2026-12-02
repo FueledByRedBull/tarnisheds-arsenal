@@ -9,8 +9,10 @@ import { whenIdle } from "../../lib/idle";
 import { isTextEntry, keyboardOwnedByOverlay } from "../../lib/keyboard";
 import { objectiveLabel } from "../../lib/objectives";
 import { describeStep, redoQuery, trackQueryHistory, undoQuery, useQueryHistory } from "../../lib/query-history";
-import { flashChanged } from "../../lib/motion";
-import { budgetSnapshot, classLabel, classMeta, derivedLevel, optimalStartingClass, startingClassLevel, usesFixedStats } from "../../lib/session";
+import { requirementsAreEmpty, requirementsError, requirementsLabel } from "../../lib/requirements";
+import {
+  budgetSnapshot, classLabel, classMeta, derivedLevel, levelPatch, levelRange, optimalStartingClass, startingClassLevel, usesFixedStats,
+} from "../../lib/session";
 import { activeProfileRules, defaultRequest, useDesktopStore } from "../../lib/state";
 import { EightStatsDto } from "../../lib/types";
 import { effectiveWeaponStrength } from "../../lib/weapon-handling";
@@ -19,11 +21,16 @@ import { Popover } from "../shared/Popover";
 import { DraftNumberInput } from "./DraftNumberInput";
 import {
   ClassEditor,
+  ClassResult,
   groupingLabel,
+  handednessLabel,
+  HandednessEditor,
   LimitsEditor,
   loadoutSummary,
   LoadoutEditor,
   ObjectiveEditor,
+  REQUIREMENT_FIELD_IDS,
+  RequirementsEditor,
   resetWeaponFiltersPatch,
   ResultsEditor,
   ScalingEditor,
@@ -69,7 +76,8 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
   const redoLabel = redoStep ? describeStep(redoStep) : null;
 
   const meta = classMeta(catalog, request.className);
-  const budget = useMemo(() => budgetSnapshot(catalog, request), [catalog, request]);
+  const budget = useMemo(() => budgetSnapshot(catalog, request, lockedStatMode), [catalog, request, lockedStatMode]);
+  const levels = useMemo(() => levelRange(catalog, request), [catalog, request]);
   // Mounted once here so a selected weapon's legal affinity is enforced while editors are closed.
   const profileResource = useWeaponProfile(request, patchRequest);
   const weaponProfile = profileResource.profile;
@@ -112,11 +120,11 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
       : "Base game";
   const resultsSummary = `Top ${request.topK}${request.resultGrouping === "automatic" ? "" : `, ${groupingLabel(request.resultGrouping).toLowerCase()}`}`;
   const limitParts = [
-    exactLocksActive ? "Stat locks" : null,
+    exactLocksActive ? "Exact stats" : null,
     activeMinimums ? `${activeMinimums} minimum${activeMinimums === 1 ? "" : "s"}` : null,
     savedCoverageCount ? "Profile filters" : null,
   ].filter(Boolean);
-  const limitsSummary = limitParts.length ? limitParts.join(", ") : "Locks and minimums";
+  const limitsSummary = limitParts.length ? limitParts.join(", ") : "No minimum or exact stats";
   const optionParts = [
     scadutreeAvailable && request.dlcScaling ? scalingSummary : null,
     request.topK !== defaultRequest.topK || request.resultGrouping !== defaultRequest.resultGrouping ? resultsSummary : null,
@@ -126,16 +134,17 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
   const loadout = loadoutSummary(catalog, request);
   const classSummary = fixedStats ? "Custom stats" : classLabel(catalog, request.className);
 
-  useEffect(() => trackQueryHistory(), []);
+  const handedness = handednessLabel(request.twoHanding);
+  const requirementsSummary = requirementsLabel(request.requirements);
+  const requirementsProblem = requirementsError(request);
+  const statusBuildup = catalog?.dataManifest.capabilities.statusBuildup ?? true;
+  // The last "Find lowest-level starting class", shown while the query still has its class and level.
+  const [classResult, setClassResult] = useState<ClassResult | null>(null);
+  const currentLevel = derivedLevel(catalog, request);
+  const shownClassResult = classResult && !fixedStats && classResult.className === request.className && classResult.level === currentLevel
+    ? classResult : null;
 
-  // Two-handing flashes when the palette or undo flips it, not when it is clicked.
-  const twoHandToggle = useRef<HTMLLabelElement>(null);
-  const shownTwoHanding = useRef(request.twoHanding);
-  useEffect(() => {
-    if (shownTwoHanding.current === request.twoHanding) return;
-    shownTwoHanding.current = request.twoHanding;
-    if (!twoHandToggle.current?.contains(document.activeElement)) flashChanged(twoHandToggle.current);
-  }, [request.twoHanding]);
+  useEffect(() => trackQueryHistory(), []);
 
   // Mount the palette (closed) once the app is idle, so the first Ctrl+K opens instantly
   // and keystrokes typed right after it are never lost to a chunk download.
@@ -208,11 +217,20 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
       Math.max(optimal.baseStats[key], targets[key]),
     ])) as unknown as EightStatsDto;
     patchRequest({ className: optimal.name, characterLevel: targetLevel, ...stats });
+    setClassResult({ className: optimal.name, level: derivedLevel(catalog, useDesktopStore.getState().request) });
   }
 
   function resetStats() {
     if (fixedStats) patchRequest(Object.fromEntries(EIGHT_STAT_KEYS.map((key) => [key, 1])));
-    else applyClass(useDesktopStore.getState().request.className);
+    else patchRequest({ ...classMeta(catalog, useDesktopStore.getState().request.className).baseStats });
+  }
+
+  // The objective editor's "Max AR with minimum bleed": rank by AR, then open the requirement.
+  function maxArWithBleed() {
+    patchRequest({ objective: "max_ar" });
+    const panel = document.querySelector<HTMLElement>(".requirements-panel");
+    panel?.showPopover();
+    document.getElementById(REQUIREMENT_FIELD_IDS.minBleed)?.querySelector("input")?.focus();
   }
 
   function clearLocks() {
@@ -290,17 +308,6 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
         {profile}
         <fieldset className="strip-query" disabled={!catalog} aria-busy={!catalog}>
           <legend className="sr-only">Search query</legend>
-          <Popover label="Class" changeKey={classSummary} trigger={classSummary} triggerLabel={`Class: ${classSummary}`} triggerClassName="strip-token" panelClassName="editor-panel">
-            <ClassEditor
-              catalog={catalog}
-              request={request}
-              fixedStats={fixedStats}
-              applyClass={applyClass}
-              onOptimize={optimizeClass}
-              onReset={resetStats}
-            />
-          </Popover>
-          <span className="strip-joiner">maximising</span>
           <Popover label="Objective" changeKey={request.objective} trigger={objectiveLabel(request.objective)} triggerLabel={`Objective: ${objectiveLabel(request.objective)}`} triggerClassName="strip-token" panelClassName="editor-panel">
             {(close) => (
               <ObjectiveEditor
@@ -308,6 +315,10 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
                 objective={request.objective}
                 patchRequest={patchRequest}
                 close={close}
+                onMaxArWithBleed={statusBuildup ? () => {
+                  close();
+                  maxArWithBleed();
+                } : undefined}
               />
             )}
           </Popover>
@@ -333,26 +344,38 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
               weaponProfile={weaponProfile}
             />
           </Popover>
-          <label ref={twoHandToggle} className="strip-token strip-toggle" title="Apply the 1.5x effective STR rule when legal">
-            <input
-              type="checkbox"
-              aria-describedby="two-handing-hint"
-              checked={request.twoHanding}
-              onChange={(event) => patchRequest({ twoHanding: event.target.checked })}
-            />
-            Two-handing
-            <span id="two-handing-hint" hidden>Applies the 1.5x effective Strength rule when legal</span>
-          </label>
+          <Popover
+            label="Handedness"
+            changeKey={handedness}
+            trigger={handedness}
+            triggerLabel={`Handedness: ${handedness}`}
+            triggerTitle="Two-handing counts Strength as 1.5x where the weapon allows it"
+            triggerClassName="strip-token"
+            panelClassName="editor-panel"
+          >
+            {(close) => <HandednessEditor twoHanding={request.twoHanding} patchRequest={patchRequest} close={close} />}
+          </Popover>
+          <Popover
+            label="Build requirements"
+            changeKey={requirementsSummary}
+            trigger={<span className="token-text">{requirementsAreEmpty(request.requirements) ? "No requirements" : requirementsSummary}</span>}
+            triggerLabel={`Build requirements: ${requirementsAreEmpty(request.requirements) ? "No requirements" : requirementsSummary}`}
+            triggerTitle={requirementsProblem ?? "Minimum bleed buildup, AR and stance a ranked build must reach"}
+            triggerClassName={`strip-token requirements-token${requirementsProblem ? " attention" : ""}`}
+            panelClassName="editor-panel requirements-panel"
+          >
+            <RequirementsEditor request={request} patchRequest={patchRequest} statusBuildup={statusBuildup} />
+          </Popover>
           {/* Rarely changed settings share one token, which names only what differs from the defaults. */}
           <Popover
             label="More options"
             changeKey={optionsSummary}
-            trigger={optionParts.length ? optionsSummary : <><span aria-hidden="true">+ </span>More options</>}
+            trigger={optionParts.length ? optionsSummary : "More options"}
             triggerLabel={`More options: ${scalingSummary}, ${resultsSummary}, ${limitsSummary}`}
             triggerTitle={scadutreeAvailable && request.dlcScaling && blessingMultiplier !== undefined
               ? `Scadutree Blessing ${request.scadutreeLevel}: x${blessingMultiplier.toFixed(2)} damage`
-              : "Scadutree Blessing, result count and grouping, stat locks and minimums"}
-            triggerClassName={`strip-token ${limitParts.length ? "attention" : optionParts.length ? "" : "quiet"}`}
+              : "Scadutree Blessing, result count and grouping, minimum and exact stats"}
+            triggerClassName={`strip-token${limitParts.length ? " attention" : ""}`}
             panelClassName="editor-panel options-panel"
           >
             <div className="editor-sections">
@@ -372,8 +395,7 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
                 <h3 id="options-results">Results</h3>
                 <ResultsEditor request={request} patchRequest={patchRequest} />
               </section>
-              <section aria-labelledby="options-limits" className="options-limits">
-                <h3 id="options-limits">Stat locks and minimums</h3>
+              <section aria-label="Minimum and exact stats" className="options-limits">
                 <LimitsEditor
                   request={request}
                   patchRequest={patchRequest}
@@ -426,7 +448,9 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
           >
             <Search size={15} aria-hidden="true" />
             <span className="strip-palette-label">Edit anything</span>
-            <kbd>Ctrl K</kbd>
+            {/* The hint's text comes from CSS: the button is named by its words, and the shortcut
+                is announced through aria-keyshortcuts. */}
+            <kbd aria-hidden="true" />
           </button>
           {/* Search keeps its place on every tab; from another tab it opens Rankings, like Ctrl+Enter. */}
           <button
@@ -440,18 +464,53 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
           >
             {searchBusy ? <RotateCcw size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
             {searchBusy
-              ? (runner.searchCancellationRequested ? "Cancelling…" : "Cancel Search")
-              : resultsStale ? "Update Results" : "Search"}
+              ? (runner.searchCancellationRequested ? "Cancelling…" : "Cancel search")
+              : resultsStale ? "Update results" : "Search"}
           </button>
         </div>
       </div>
 
       <fieldset className="strip-ribbon" disabled={!catalog}>
         <legend className="sr-only">Character stats</legend>
-        <label className="ribbon-level">
-          {fixedStats ? "Stat total" : "Level"}
-          <input readOnly value={derivedLevel(catalog, request)} />
-        </label>
+        {/* Starting class sits with the level and stats it sets. */}
+        <span className="ribbon-class">
+          <span className="ribbon-caption" aria-hidden="true">Starting class</span>
+          <Popover
+            label="Starting class"
+            changeKey={classSummary}
+            trigger={classSummary}
+            triggerLabel={`Starting class: ${classSummary}`}
+            triggerClassName="strip-token"
+            panelClassName="editor-panel"
+          >
+            <ClassEditor
+              catalog={catalog}
+              request={request}
+              fixedStats={fixedStats}
+              applyClass={applyClass}
+              onOptimize={optimizeClass}
+              onReset={resetStats}
+              result={shownClassResult}
+            />
+          </Popover>
+        </span>
+        {fixedStats ? (
+          <label className="ribbon-level">
+            Stat total
+            <input readOnly value={currentLevel} />
+          </label>
+        ) : (
+          // Level is the stat total: a new level adds or removes STR to ARC points for Search to spend.
+          <label className="ribbon-level" title="Set a target level: Search spends the extra STR, DEX, INT, FAI and ARC points">
+            Level
+            <DraftNumberInput
+              min={levels.min}
+              max={levels.max}
+              value={currentLevel}
+              onCommit={(level) => patchRequest(levelPatch(catalog, useDesktopStore.getState().request, level))}
+            />
+          </label>
+        )}
         {/* Definitions are also read in place, so keyboard and screen-reader users get them too. */}
         {!fixedStats ? (
           <span className="ribbon-readout" title={`Levels above ${request.className}'s base level ${budget.baseLevel}`}>
@@ -464,13 +523,13 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
           className="ribbon-readout"
           title={fixedStats
             ? "Search uses the entered combat stats exactly"
-            : "STR/DEX/INT/FAI/ARC points a respec can move: what is left after class minimums, fixed VIG/MND/END, and minimum floors"}
+            : "STR/DEX/INT/FAI/ARC points a respec can move: what is left after class minimums, fixed VIG/MND/END, minimum floors and exact stats in use"}
         >
           <span>{fixedStats ? "Mode" : "Respec points"}</span>
           <strong>{fixedStats ? "Fixed stats" : budget.redistributable}</strong>
           <span className="sr-only">{fixedStats
             ? ", search uses the entered combat stats exactly"
-            : ", STR, DEX, INT, FAI and ARC points a respec can move, after class minimums, fixed VIG, MND and END, and minimum floors"}</span>
+            : ", STR, DEX, INT, FAI and ARC points a respec can move, after class minimums, fixed VIG, MND and END, minimum floors and exact stats in use"}</span>
         </span>
         <span className="ribbon-divider" aria-hidden="true" />
         <div className="ribbon-stats">
@@ -494,12 +553,11 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
         <span className="ribbon-divider" aria-hidden="true" />
         <div className="ribbon-status">
           {exactLocksActive ? (
-            <span
-              className="active-lock-warning"
-              role="status"
-              title="Changing class or loadout keeps these locks and may make the query incompatible. Clear them under More options to let Search choose every stat."
-            >
-              <strong>Stat locks active:</strong> <span>{statLockLine(request)}</span>
+            <span className="active-lock-warning">
+              <span role="status" title="Changing class, level or loadout keeps these exact stats and may leave no legal build.">
+                <strong>Exact stats:</strong> <span>{statLockLine(request)}</span>
+              </span>
+              <button type="button" className="ribbon-clear" onClick={clearLocks}>Clear exact stats</button>
             </span>
           ) : fixedStats ? null : (
             // Fixed-stat profiles already say so in the Mode readout.

@@ -1,13 +1,14 @@
-import { SlidersHorizontal, X } from "lucide-react";
+import { ArrowDown, ArrowUp, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AowSelect, MATCH_SELECTED_AOW } from "../../lib/AowSelect";
 import { cachedComparisonSearch, cachedSolveBuild, cachedUpgradeSeries, cachedWeaponProfile } from "../../lib/analysis-cache";
+import { bleedTradeoffUnavailableReason } from "../../lib/bleed-tradeoffs";
 import { noStatLocks, statLine } from "../../lib/combat-stats";
 import { compactNumber, errorMessage, fixed1 } from "../../lib/format";
-import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel } from "../../lib/objectives";
-import { CheckboxMultiSelect, SearchableSelect, openOption } from "../../lib/SearchableSelect";
+import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel, objectiveUnit } from "../../lib/objectives";
+import { PickerViews, SearchableSelect, openOption } from "../../lib/SearchableSelect";
 import { clearTypeAndAffinityFilters, compareUpgradeHorizon, replaceFilterEntries, rowFingerprint, stableSignature, upgradeCapForRow, upgradeCapPatch, usesFixedStats } from "../../lib/session";
-import { selectedFilterIds } from "../query-strip/QueryEditors";
+import { REINFORCEMENT_VALUES, ReinforcementChoices, selectedFilterIds } from "../query-strip/QueryEditors";
 import { LatestRequest } from "../../lib/request-generation";
 import { useBuiltRequest } from "../../lib/hooks";
 import { reducedMotion } from "../../lib/motion";
@@ -34,6 +35,8 @@ type CompareChip = { key: string; kind: string; label: string; patch: Partial<Co
 type CompareMetric = {
   id: string;
   label: string;
+  /** What a difference counts, as "30 less AR". */
+  unit: string;
   value: (row: SolvedBuildDto) => number | null;
   direction?: 1 | -1;
 };
@@ -61,6 +64,9 @@ export function CompareView() {
   // The inputs of the last comparison that finished. Showing the tab again re-runs the effect
   // below (Activity); with unchanged inputs its lanes and charts are still on screen.
   const finishedComparison = useRef<string | null>(null);
+  // Whether a comparison was on screen when the current one started, so its status says "Updating".
+  const shownComparison = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
   const baseRequest = useBuiltRequest(catalog, request, lockedStatMode);
   const [series, setSeries] = useState<CompareLane[]>([]);
   const [seriesStatus, setSeriesStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
@@ -98,7 +104,7 @@ export function CompareView() {
     ? null
     : includeSomber
       ? "Somber"
-      : includeSmithing ? "Smithing" : "No reinforcement";
+      : includeSmithing ? "Standard (Smithing)" : "No reinforcement";
   // Custom comparisons show their filters as chips instead.
   const compareSource = compareBench.length
     ? `${restoredTarget ? "Saved target and " : ""}${compareBench.length} pinned target${compareBench.length === 1 ? "" : "s"}`
@@ -133,7 +139,7 @@ export function CompareView() {
       ? [{ key: "aow", kind: "Skill", label: compareControls.aowName ?? "Automatic", patch: { matchSelectedAow: true, aowName: null } }]
       : []),
     ...(reinforcementLabel
-      ? [{ key: "reinforcement", kind: "Reinforcement", label: reinforcementLabel === "No reinforcement" ? "None" : `${reinforcementLabel} only`,
+      ? [{ key: "reinforcement", kind: "Reinforcement", label: reinforcementLabel === "No reinforcement" ? "None" : reinforcementLabel,
         patch: { includeSmithing: true, includeSomber: true } }]
       : []),
   ];
@@ -182,6 +188,7 @@ export function CompareView() {
       }
       const restored = !customCompare && restoredTarget && rowFingerprint(restoredTarget) !== rowFingerprint(selected)
         ? restoredTarget : null;
+      setRefreshing(shownComparison.current);
       setSeries([]);
       setSeriesStatus("loading");
       setSeriesError(null);
@@ -206,6 +213,8 @@ export function CompareView() {
               : includeSomber ? "somber_only" : "standard_only",
             filters: compareControls.filters,
             ...noStatLocks(),
+            // Rankings requirements choose what ranks there; the chosen rival is compared as it is.
+            requirements: undefined,
             resultGrouping: compareControls.weaponName ? "loadout" : "weapon",
             topK: 6,
           }, controller.signal)
@@ -249,6 +258,7 @@ export function CompareView() {
       setCompareTarget(summaryTarget);
       setSeries(lanes.map(lane => ({ ...lane, points: [], chartStatus: lane.row ? "loading" : "idle" })));
       setSeriesStatus("ready");
+      shownComparison.current = true;
       // Verified rows are usable independently of the optional, queued charts.
       let chartFailed = false;
       await Promise.all(lanes.map(async (lane, index) => {
@@ -301,6 +311,12 @@ export function CompareView() {
   const aowSupported = aowModelSupported(catalog?.dataManifest);
   const baselineMetric = metricForObjective(selected, request.objective, aowSupported);
   const laneAow = [selected, target, ...series.map((lane) => lane.row)].some((row) => row && hasAowDamage(row, aowSupported));
+  const tradeoffsUnavailable = bleedTradeoffUnavailableReason({
+    selected,
+    fixedStats: usesFixedStats(catalog, request.className),
+    statusBuildup: catalog.dataManifest.capabilities.statusBuildup,
+    statusBuildupScales: catalog.dataManifest.rules.statusBuildupScales,
+  });
   return (
     <section className="workspace-panel compare-panel">
       <div className="workspace-header analysis-workspace-header compare-workspace-header">
@@ -329,37 +345,48 @@ export function CompareView() {
         ) : <span className="compare-default">{compareSource}</span>}
         <Popover
           label="Comparison filters"
-          trigger={<><SlidersHorizontal size={14} aria-hidden="true" />Filters</>}
+          trigger={<><SlidersHorizontal size={14} aria-hidden="true" />{chips.length ? `Filters (${chips.length})` : "Filters"}</>}
           triggerLabel={`Comparison filters: ${chips.length ? `${chips.length} active` : "none"}`}
           triggerClassName="chip-action filters-trigger"
           panelClassName="editor-panel compare-filters-panel"
         >
-          <div className="editor-body editor-grid">
-            <CheckboxMultiSelect
-              label="Compare Type"
-              values={selectedTypeIds}
-              excludedValues={excludedTypeIds}
-              options={typeDimension?.options.map((option) => ({ value: option.id, label: option.label, count: option.count })) ?? []}
-              onChange={(values, excludedValues) => patchCompareControls({
-                weaponName: null,
-                aowName: null,
-                matchSelectedAow: false,
-                filters: { version: 1, entries: replaceFilterEntries(compareControls.filters.entries, "weapon_type", values, excludedValues) },
-              })}
-            />
-            <CheckboxMultiSelect
-              label="Compare Affinity"
-              values={selectedAffinityIds}
-              excludedValues={excludedAffinityIds}
-              options={affinityDimension?.options.map((option) => ({ value: option.id, label: option.label, count: option.count })) ?? []}
-              onChange={(values, excludedValues) => patchCompareControls({
-                aowName: null,
-                matchSelectedAow: false,
-                filters: { version: 1, entries: replaceFilterEntries(compareControls.filters.entries, "affinity", values, excludedValues) },
-              })}
-            />
+          <PickerViews
+            className="editor-body editor-grid"
+            pickers={[
+              {
+                key: "type",
+                label: "Compare weapon type",
+                emptyLabel: "Any weapon type",
+                values: selectedTypeIds,
+                excludedValues: excludedTypeIds,
+                options: typeDimension?.options.map((option) => ({ value: option.id, label: option.label, count: option.count })) ?? [],
+                onChange: (values, excludedValues) => patchCompareControls({
+                  weaponName: null,
+                  aowName: null,
+                  matchSelectedAow: false,
+                  filters: { version: 1, entries: replaceFilterEntries(compareControls.filters.entries, "weapon_type", values, excludedValues) },
+                }),
+              },
+              {
+                key: "affinity",
+                label: "Compare affinity",
+                emptyLabel: "Any affinity",
+                values: selectedAffinityIds,
+                excludedValues: excludedAffinityIds,
+                options: affinityDimension?.options.map((option) => ({ value: option.id, label: option.label, count: option.count })) ?? [],
+                onChange: (values, excludedValues) => patchCompareControls({
+                  aowName: null,
+                  matchSelectedAow: false,
+                  filters: { version: 1, entries: replaceFilterEntries(compareControls.filters.entries, "affinity", values, excludedValues) },
+                }),
+              },
+            ]}
+          >
+            {(field) => <>
+            {field("type")}
+            {field("affinity")}
             <SearchableSelect
-              label="Compare Weapon"
+              label="Compare weapon"
               value={compareControls.weaponName}
               options={[
                 openOption(selectedTypeLabels.length ? `Best ${selectedTypeLabels.join(" + ")}` : compareBench.length ? "Pinned targets" : "Current ranked rivals"),
@@ -372,7 +399,7 @@ export function CompareView() {
               })}
             />
             <AowSelect
-              label="Compare AoW"
+              label="Compare Ash of War"
               profileId={request.profileId}
               weaponName={compareControls.weaponName}
               affinity={aowAffinity}
@@ -387,26 +414,21 @@ export function CompareView() {
                 )
               }
             />
-            {separateUpgradeCaps ? <div className="compare-reinforcement" role="group" aria-label="Compare Reinforcement">
-              <span>Reinforcement</span>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={compareControls.includeSmithing}
-                  onChange={(event) => patchCompareControls({ includeSmithing: event.target.checked })}
-                />
-                Smithing
-              </label>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={compareControls.includeSomber}
-                  onChange={(event) => patchCompareControls({ includeSomber: event.target.checked })}
-                />
-                Somber
-              </label>
-            </div> : null}
-          </div>
+            {separateUpgradeCaps ? (
+              <ReinforcementChoices
+                name="Compare reinforcement"
+                values={REINFORCEMENT_VALUES}
+                value={compareControls.includeSmithing
+                  ? compareControls.includeSomber ? "all" : "standard_only"
+                  : compareControls.includeSomber ? "somber_only" : null}
+                onChange={(value) => patchCompareControls({
+                  includeSmithing: value !== "somber_only",
+                  includeSomber: value !== "standard_only",
+                })}
+              />
+            ) : null}
+            </>}
+          </PickerViews>
         </Popover>
         {customCompare ? <button type="button" className="chip-action" onClick={() => patchCompareControls({
           weaponName: null, aowName: null, matchSelectedAow: true, includeSmithing: true, includeSomber: true,
@@ -417,14 +439,17 @@ export function CompareView() {
         ) : null}
         {/* The comparison's state sits at the end of its scope line rather than on a row of its own. */}
         <div className="analysis-state compare-status" role="status" aria-live="polite">
-          {seriesStatus === "loading" ? "Resolving comparison builds…" : null}
+          {seriesStatus === "loading" ? refreshing ? "Updating comparison…" : "Resolving comparison builds…" : null}
           {seriesStatus === "error" ? `Compare failed: ${seriesError}` : null}
           {seriesStatus === "ready" ? chartsLoading ? "Comparison current · Upgrade charts loading…" : "Comparison current" : null}
         </div>
       </div>
       <DeltaTable baseline={series[0]?.row ?? selected} candidates={series.slice(1)} objective={request.objective} />
+      {tradeoffsUnavailable === null
+        ? <LoadoutTradeoffs base={baseRequest} current={request} selected={selected} />
+        : <p className="analysis-state tradeoffs-unavailable">{tradeoffsUnavailable}</p>}
       {/* The delta table answers the comparison; the full build cards are there on request. */}
-      <details className="compare-build-details">
+      <details className="compare-build-details disclosure">
         <summary>Build details</summary>
         <div className="compare-lanes" aria-busy={seriesStatus === "loading"}>
           <Lane title="Selected baseline" row={series[0]?.row ?? selected} objective={request.objective} extendedScalingGrades={extendedScalingGrades} showAow={laneAow} emptyLabel="Selected build unavailable" />
@@ -434,7 +459,7 @@ export function CompareView() {
         </div>
       </details>
       {/* Folded: the delta table above is the answer; the per-upgrade lines are reference. */}
-      <details className="compare-matrix">
+      <details className="compare-matrix disclosure">
         <summary>Upgrade matrix</summary>
         <div className="matrix-toolbar">
           <span>{objectiveLabel(request.objective)} at each upgrade</span>
@@ -455,67 +480,99 @@ export function CompareView() {
           </div>
         </div>
       </details>
-      {catalog && !usesFixedStats(catalog, request.className) && catalog.dataManifest.capabilities.statusBuildup
-        ? <LoadoutTradeoffs base={baseRequest} current={request} selected={selected} />
-        : <p className="analysis-state">AR / bleed trade-offs require class budgets and status modeling.</p>}
     </section>
   );
 }
 
 function DeltaTable({ baseline, candidates, objective }: { baseline: SolvedBuildDto; candidates: CompareLane[]; objective: ReturnType<typeof useDesktopStore.getState>["request"]["objective"] }) {
   const aowSupported = useDesktopStore((state) => aowModelSupported(state.catalog?.dataManifest));
-  const objectiveMetric: CompareMetric[] = objective === "max_ar"
+  // An objective that ranks by a column below (AR, Bleed, AoW full sequence) is not repeated.
+  const objectiveMetric: CompareMetric[] = objective === "max_ar" || objective === "max_ar_plus_bleed" || objective === "aow_full_sequence"
     ? []
-    : [{ id: "objective", label: "Objective", value: (row) => metricForObjective(row, objective, aowSupported) }];
+    : [{ id: "objective", label: objectiveLabel(objective),
+      unit: objective === "max_physical_ar" ? "physical AR" : objectiveUnit(objective),
+      value: (row) => metricForObjective(row, objective, aowSupported) }];
   const compared = [baseline, ...candidates.flatMap((lane) => lane.row ? [lane.row] : [])];
   const allMetrics: CompareMetric[] = [
     ...objectiveMetric,
-    { id: "ar", label: "AR", value: (row) => row.ar.total },
-    { id: "physical", label: "Physical", value: (row) => row.ar.physical },
-    { id: "magic", label: "Magic", value: (row) => row.ar.magic },
-    { id: "fire", label: "Fire", value: (row) => row.ar.fire },
-    { id: "lightning", label: "Lightning", value: (row) => row.ar.lightning },
-    { id: "holy", label: "Holy", value: (row) => row.ar.holy },
-    { id: "bleed", label: "Bleed", value: (row) => row.bleedBuildup },
-    { id: "aowFirst", label: "AoW first", value: (row) => hasAowDamage(row, aowSupported) ? row.aowFirstHitDamage : null },
-    { id: "aowFull", label: "AoW full", value: (row) => hasAowDamage(row, aowSupported) ? row.aowFullSequenceDamage : null },
-    { id: "stamina", label: "Stamina", value: (row) => hasAowDamage(row, aowSupported) ? row.aowRoute?.totalStaminaCost ?? null : null, direction: -1 },
+    { id: "ar", label: "AR", unit: "AR", value: (row) => row.ar.total },
+    { id: "physical", label: "Physical", unit: "physical", value: (row) => row.ar.physical },
+    { id: "magic", label: "Magic", unit: "magic", value: (row) => row.ar.magic },
+    { id: "fire", label: "Fire", unit: "fire", value: (row) => row.ar.fire },
+    { id: "lightning", label: "Lightning", unit: "lightning", value: (row) => row.ar.lightning },
+    { id: "holy", label: "Holy", unit: "holy", value: (row) => row.ar.holy },
+    { id: "bleed", label: "Bleed", unit: "bleed", value: (row) => row.bleedBuildup },
+    { id: "aowFirst", label: "AoW first hit", unit: "damage", value: (row) => hasAowDamage(row, aowSupported) ? row.aowFirstHitDamage : null },
+    { id: "aowFull", label: "AoW full sequence", unit: "damage", value: (row) => hasAowDamage(row, aowSupported) ? row.aowFullSequenceDamage : null },
+    { id: "stamina", label: "Stamina cost", unit: "stamina", value: (row) => hasAowDamage(row, aowSupported) ? row.aowRoute?.totalStaminaCost ?? null : null, direction: -1 },
   ];
   // A metric no compared build models is left out rather than shown as a column of "Unavailable".
   const metrics = allMetrics.filter(({ value }) => compared.some((row) => value(row) !== null));
   const primaryMetrics = metrics.filter(({ id }) => PRIMARY_METRICS.has(id));
+  // The baseline's own values lead, so every change below it reads against a real number.
   const renderTable = (tableMetrics: CompareMetric[], caption: string) => (
     <table>
       <caption>{caption}</caption>
-      <thead><tr><th scope="col">Compared build</th>{tableMetrics.map(({ id, label }) => <th scope="col" key={id}>{label}</th>)}</tr></thead>
-      <tbody>{candidates.map((lane) => lane.row ? (
-        <tr key={lane.label}>
-          <th scope="row">{lane.row.weaponName}<small>{lane.row.affinity}</small></th>
-          {tableMetrics.map(({ id, value, direction = 1 }) => {
-            const candidateValue = value(lane.row!);
+      <thead><tr><th scope="col">Build</th>{tableMetrics.map(({ id, label }) => <th scope="col" key={id}>{label}</th>)}</tr></thead>
+      <tbody>
+        <tr className="baseline-row">
+          <th scope="row">{baseline.weaponName}<small>{baseline.affinity} · baseline</small></th>
+          {tableMetrics.map(({ id, value }) => {
             const baselineValue = value(baseline);
-            if (candidateValue === null || baselineValue === null) return <td key={id}>Unavailable</td>;
-            // Rounded to the shown precision first, so "0.0" is never coloured as a change.
-            const delta = Number(fixed1(candidateValue - baselineValue));
-            const improvement = delta * direction;
-            return <td className={improvement > 0 ? "positive" : improvement < 0 ? "negative" : ""} key={id}>{delta > 0 ? "+" : ""}{fixed1(delta)}</td>;
+            return <td key={id}>{baselineValue === null ? "Unavailable" : <span className="delta-value">{fixed1(baselineValue)}</span>}</td>;
           })}
         </tr>
-      ) : null)}</tbody>
+        {candidates.map((lane) => lane.row ? (
+          <tr key={lane.label}>
+            <th scope="row">{lane.row.weaponName}<small>{lane.row.affinity}</small></th>
+            {tableMetrics.map(({ id, unit, value, direction = 1 }) => {
+              const candidateValue = value(lane.row!);
+              const baselineValue = value(baseline);
+              if (candidateValue === null || baselineValue === null) return <td key={id}>Unavailable</td>;
+              // Rounded to the shown precision first, so a change too small to show is never coloured.
+              const delta = Number(fixed1(candidateValue - baselineValue));
+              const improvement = delta * direction;
+              // Colour says better or worse for the player; the arrow and words say which way the
+              // number moved, so the cell reads without colour.
+              return (
+                <td className={improvement > 0 ? "positive" : improvement < 0 ? "negative" : ""} key={id}>
+                  <span className="delta-value">{fixed1(candidateValue)}</span>{" "}
+                  <span className="delta-change">
+                    {delta === 0 ? "No change" : <>
+                      {delta > 0 ? <ArrowUp size={13} aria-hidden="true" /> : <ArrowDown size={13} aria-hidden="true" />}
+                      {`${fixed1(Math.abs(delta))} ${delta > 0 ? "more" : "less"} ${unit}`}
+                    </>}
+                  </span>
+                </td>
+              );
+            })}
+          </tr>
+        ) : null)}
+      </tbody>
     </table>
   );
   return (
     <div className="compare-deltas">
       {!candidates.length ? <small>No comparison target is currently available.</small> : null}
-      {candidates.length ? renderTable(primaryMetrics, "Primary deltas versus baseline") : null}
+      {candidates.length ? renderTable(primaryMetrics, `${listPhrase(primaryMetrics.map(captionName))} vs. baseline`) : null}
       {candidates.length ? (
-        <details>
+        <details className="disclosure">
           <summary>Full metric breakdown</summary>
-          {renderTable(metrics, "All candidate deltas versus baseline")}
+          {renderTable(metrics, "Every metric vs. baseline")}
         </details>
       ) : null}
     </div>
   );
+}
+
+// "AR" and "AoW" keep their capitals inside a sentence; other column names drop theirs.
+function captionName({ label }: CompareMetric): string {
+  return /^(AR|AoW)\b/.test(label) ? label : label.toLowerCase();
+}
+
+function listPhrase(names: string[]): string {
+  const phrase = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "Metrics";
+  return phrase.charAt(0).toUpperCase() + phrase.slice(1);
 }
 
 function MatrixRow({

@@ -1,9 +1,10 @@
-import { Check, ChevronDown, Clipboard, Download, Pencil, Save, Trash2, Upload } from "lucide-react";
+import { Check, Clipboard, Download, PencilLine, Save, Trash2, Upload } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage } from "../../lib/format";
 import { catalogVersion } from "../../lib/preset-activation";
 import { repairSummary, restoreSavedRequest } from "../../lib/restore";
 import {
+  defaultBuildName,
   deleteBuildPreset,
   downloadPresetJson,
   importBuildPreset,
@@ -39,18 +40,14 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
   const [library, setLibrary] = useState(readLibrary);
   const { entries, error: libraryError } = library;
   const [selectedId, setSelectedId] = useState(library.entries[0]?.id ?? "");
-  // The name field shows the selected saved build's name. With no saved build selected and no
-  // typed name, a save is named after the selected result, as the game names weapons
-  // ("Blood Uchigatana +25").
-  const [typedName, setName] = useState<string | null>(library.entries[0]?.name ?? null);
-  // Whenever the selected build changes, however it came to change, the name field follows it, so
-  // Update selected never writes another build's name over it.
-  const [namedFor, setNamedFor] = useState(selectedId);
-  if (namedFor !== selectedId) {
-    setNamedFor(selectedId);
-    setName(entries.find((entry) => entry.id === selectedId)?.name ?? null);
-  }
-  const name = typedName ?? (selected ? `${selected.affinity === "Standard" ? "" : `${selected.affinity} `}${selected.weaponName} +${selected.upgrade}` : "Build Preset");
+  // The name field names a new save only. Untyped, it follows the selected result, as the game
+  // names weapons ("Blood Uchigatana +25"). Replacing a saved build keeps its name, and Rename
+  // has a field of its own, so no action writes one build's name over another.
+  const [typedName, setName] = useState<string | null>(null);
+  const name = typedName ?? (selected ? defaultBuildName(selected) : "Build Preset");
+  // The rename field, open for one saved build at a time; null when closed.
+  const [renameDraft, setRenameDraft] = useState<{ id: string; name: string } | null>(null);
+  const renameInput = useRef<HTMLInputElement>(null);
   const [copied, setCopied] = useState(false);
   const panel = useRef<HTMLDetailsElement>(null);
   // Backup and recovery scans every stored record, so it mounts once the library is first opened.
@@ -90,12 +87,13 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
     setMigrating(false);
   }
 
-  function saveCurrent(id?: string) {
-    if (!canSave) return;
+  function saveCurrent(replacing?: BuildPreset) {
+    if (!canSave || (replacing && replacing.profileId !== request.profileId)) return;
     try {
       const { characterLevel, lockStr, lockDex, lockInt, lockFai, lockArc } = buildOptimizeRequest(catalog, request, lockedStatMode);
       const preset = saveBuildPreset({
-        id, name, request: { ...request, characterLevel, lockStr, lockDex, lockInt, lockFai, lockArc },
+        id: replacing?.id, name: replacing?.name ?? name,
+        request: { ...request, characterLevel, lockStr, lockDex, lockInt, lockFai, lockArc },
         selectedBuild: resultsStale ? null : selected,
         compareTarget: resultsStale ? null : compareTarget,
         compareBench: resultsStale ? [] : compareBench,
@@ -103,8 +101,10 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
       });
       cancelMigration();
       setSelectedId(preset.id);
+      setRenameDraft(null);
+      if (!replacing) setName(null);
       refresh();
-      pushNotice({ scope: "global", tone: "success", message: `${id ? "Updated" : "Saved"} ${preset.name}.${resultsStale ? " Inputs only; rerun search for current results." : ""}` });
+      pushNotice({ scope: "global", tone: "success", message: `${replacing ? "Updated" : "Saved"} ${preset.name}.${resultsStale ? " Inputs only; rerun search for current results." : ""}` });
     } catch (error) {
       setError(errorMessage(error));
     }
@@ -145,7 +145,6 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
       }
       const migrated = saveBuildPreset({ ...verified, dataVersion });
       setSelectedId(migrated.id);
-      setName(migrated.name);
       refresh();
       pushNotice({ scope: "global", tone: migration.repairs.length ? "warning" : "success",
         message: `Migrated ${migrated.name} and verified its saved configurations on current data.${migration.repairs.length ? ` Adjusted to the current game data: ${repairSummary(migration.repairs)}.` : ""}` });
@@ -158,13 +157,21 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
     }
   }
 
+  function startRename() {
+    if (!selectedPreset) return;
+    setRenameDraft({ id: selectedPreset.id, name: selectedPreset.name });
+    // The field renders on this click; focus it once it exists.
+    requestAnimationFrame(() => renameInput.current?.select());
+  }
+
   function renameCurrent() {
-    if (!selectedId) return;
+    if (!renameDraft) return;
     try {
-      renameBuildPreset(selectedId, name);
+      const renamed = renameBuildPreset(renameDraft.id, renameDraft.name);
       cancelMigration();
+      setRenameDraft(null);
       refresh();
-      pushNotice({ scope: "global", tone: "success", message: "Saved build renamed." });
+      pushNotice({ scope: "global", tone: "success", message: `Renamed to ${renamed.name}.` });
     } catch (error) {
       setError(errorMessage(error));
     }
@@ -191,11 +198,12 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
 
   function selectPreset(id: string) {
     try {
-      const preset = id ? readBuildPreset(id) : null;
+      // Reading the record now reports storage that refuses it, before any action relies on it.
+      if (id) readBuildPreset(id);
       cancelMigration();
       setSelectedId(id);
       setDeleteArmedId(null);
-      setName(preset?.name ?? null);
+      setRenameDraft(null);
     } catch (error) {
       setError(errorMessage(error));
     }
@@ -226,7 +234,7 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
       const preset = replaceImport ? replaceImportedBuildPreset(parsed) : importBuildPreset(parsed);
       cancelMigration();
       setSelectedId(preset.id);
-      setName(preset.name);
+      setRenameDraft(null);
       setImportText("");
       setReplaceImport(false);
       setImportDataMode("stale");
@@ -267,7 +275,11 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
   // Why the actions are unavailable, said in words beside them and read with each one.
   const saveBlocked = !canSave ? "Saving needs the game data to finish loading." : null;
   const selectionHint = !selectedPreset ? (entries.length ? "Choose a saved build to load, update, rename, delete or share it." : "No saved builds yet. Save new keeps the current query.") : null;
-  const selectedPresetStale = Boolean(selectedPreset && dataVersion !== "unknown" && selectedPreset.dataVersion !== dataVersion);
+  // A build saved under another profile loads and updates only there; it is not stale data.
+  const otherProfile = selectedPreset && selectedPreset.profileId !== request.profileId ? profileName(selectedPreset.profileId) : null;
+  const selectedPresetStale = Boolean(selectedPreset && !otherProfile && dataVersion !== "unknown" && selectedPreset.dataVersion !== dataVersion);
+  const actionHint = selectionHint ? "saved-builds-hint" : otherProfile ? "saved-builds-profile-hint" : undefined;
+  const replaceHint = saveBlocked || selectionHint ? "saved-builds-hint" : otherProfile ? "saved-builds-profile-hint" : undefined;
 
   // A library problem opens the panel, so its alert is never folded away.
   const libraryProblem = libraryError ?? selectedReadError;
@@ -275,43 +287,56 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
     if (libraryProblem && panel.current) panel.current.open = true;
   }, [libraryProblem]);
   return (
-    <details id="saved-builds-panel" className="saved-builds" ref={panel} onToggle={(event) => { if (event.currentTarget.open) setOpened(true); }}>
+    <details id="saved-builds-panel" className="saved-builds disclosure" ref={panel} onToggle={(event) => { if (event.currentTarget.open) setOpened(true); }}>
       <summary className="inspector-title">
         <Save size={17} />
-        <span>Saved Builds</span>
+        <span>Saved builds</span>
         {entries.length ? <small className="saved-builds-count">{entries.length}</small> : null}
-        <ChevronDown size={15} className="summary-chevron" aria-hidden="true" />
       </summary>
       {libraryError || selectedReadError ? <p className="tone-danger" role="alert">{libraryError || selectedReadError}</p> : null}
-      <label>
-        Name
-        <input value={name} onChange={(event) => { cancelMigration(); setName(event.target.value); }} />
-      </label>
+      <div className="saved-build-new" role="group" aria-label="Save the current setup">
+        <label>
+          Name
+          <input value={name} onChange={(event) => { cancelMigration(); setName(event.target.value); }} />
+        </label>
+        <button type="button" onClick={() => saveCurrent()} disabled={!canSave} aria-describedby={saveBlocked ? "saved-builds-hint" : undefined}><Save size={15} />Save new</button>
+      </div>
       <label>
         Saved
         <select value={selectedId} onChange={(event) => selectPreset(event.target.value)}>
           <option value="">None</option>
           {entries.map((entry) => (
             <option key={entry.id} value={entry.id}>
-              {entry.name} ({entry.profileId}, {entry.dataVersion === dataVersion ? "current data" : "different data"})
+              {entry.name} ({profileName(entry.profileId)}{entry.profileId === request.profileId && entry.dataVersion !== dataVersion ? ", different game data" : ""})
             </option>
           ))}
         </select>
       </label>
-      {selectedId ? <small className="saved-build-status" title={presetProvenance(selectedPreset?.dataVersion)}>{presetVersionLabel(selectedPreset?.dataVersion, dataVersion)}</small> : null}
+      {selectedPreset ? (
+        <div className="saved-build-meta">
+          <span className="profile-tag">{profileName(selectedPreset.profileId)}</span>
+          {otherProfile
+            ? <small className="saved-build-status" id="saved-builds-profile-hint">Saved under {otherProfile}. Switch profile to {otherProfile} to load or update it.</small>
+            : <small className="saved-build-status" title={presetProvenance(selectedPreset.dataVersion)}>{presetVersionLabel(selectedPreset.dataVersion, dataVersion)}</small>}
+        </div>
+      ) : null}
       {saveBlocked || selectionHint ? <small className="saved-build-status" id="saved-builds-hint">{saveBlocked ?? selectionHint}</small> : null}
       <div className="inspector-actions stacked">
-        <button type="button" onClick={() => saveCurrent()} disabled={!canSave} aria-describedby={saveBlocked ? "saved-builds-hint" : undefined}><Save size={15} />Save new</button>
-        <button type="button" onClick={() => saveCurrent(selectedId)} disabled={!canSave || !selectedPreset} aria-describedby={saveBlocked || selectionHint ? "saved-builds-hint" : undefined}><Save size={15} />Update selected</button>
-        <button type="button" onClick={() => void loadCurrent()} disabled={!selectedPreset || isMigrating || !canLoad} aria-describedby={selectionHint ? "saved-builds-hint" : undefined}><Upload size={15} />{isMigrating ? "Verifying…" : "Load"}</button>
+        <button type="button" onClick={() => void loadCurrent()} disabled={!selectedPreset || Boolean(otherProfile) || isMigrating || !canLoad} aria-describedby={actionHint}><Upload size={15} />{isMigrating ? "Verifying…" : "Load"}</button>
         {selectedPresetStale ? (
           <button type="button" onClick={() => selectedPreset && void migratePreset(selectedPreset)} disabled={isMigrating || !canLoad}>
             <Upload size={15} />{isMigrating ? "Migrating…" : "Migrate data"}
           </button>
         ) : null}
       </div>
+      <div className="inspector-actions saved-build-replace">
+        <button type="button" onClick={() => selectedPreset && saveCurrent(selectedPreset)} disabled={!canSave || !selectedPreset || Boolean(otherProfile)} aria-describedby={replaceHint}>
+          <Save size={15} aria-hidden="true" />Replace {selectedPreset?.name ?? "saved build"} with current setup
+        </button>
+        {otherProfile ? <small className="saved-build-blocked" aria-hidden="true">Switch profile to update</small> : null}
+      </div>
       <div className="saved-build-tools" role="group" aria-label="Selected saved build">
-        <button type="button" onClick={renameCurrent} disabled={!selectedPreset} aria-describedby={selectionHint ? "saved-builds-hint" : undefined} aria-label="Rename" title="Rename to the name above"><Pencil size={15} /></button>
+        <button type="button" onClick={startRename} disabled={!selectedPreset} aria-describedby={selectionHint ? "saved-builds-hint" : undefined} aria-expanded={renameDraft !== null}><PencilLine size={15} aria-hidden="true" />Rename</button>
         <button
           type="button"
           className={deleteArmedId === selectedId ? "armed" : undefined}
@@ -320,20 +345,32 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
           disabled={!selectedPreset}
           aria-describedby={selectionHint ? "saved-builds-hint" : undefined}
           aria-label={deleteArmedId === selectedId ? "Confirm Delete" : "Delete"}
-          title="Delete the selected saved build"
         >
-          <Trash2 size={15} />{deleteArmedId === selectedId ? <span>Confirm delete</span> : null}
+          <Trash2 size={15} aria-hidden="true" />{deleteArmedId === selectedId ? "Confirm delete" : "Delete"}
         </button>
-        <button type="button" onClick={exportCurrent} disabled={!selectedPreset} aria-describedby={selectionHint ? "saved-builds-hint" : undefined} aria-label="Export" title="Export as a JSON file"><Download size={15} /></button>
+        <button type="button" onClick={exportCurrent} disabled={!selectedPreset} aria-describedby={selectionHint ? "saved-builds-hint" : undefined} title="Export as a JSON file"><Download size={15} aria-hidden="true" />Export</button>
         <button type="button" onClick={() => void copyCurrent()} disabled={!selectedPreset} aria-describedby={selectionHint ? "saved-builds-hint" : undefined} aria-label="Copy share text" title="Copy share text to the clipboard">
-          {copied ? <Check size={15} className="copy-confirm" aria-hidden="true" /> : <Clipboard size={15} aria-hidden="true" />}
+          {copied ? <Check size={15} className="copy-confirm" aria-hidden="true" /> : <Clipboard size={15} aria-hidden="true" />}{copied ? "Copied" : "Copy share text"}
         </button>
         <span className="sr-only" role="status">{copied ? "Copied share text." : ""}</span>
       </div>
-      <details className="saved-build-import">
+      {renameDraft && selectedPreset?.id === renameDraft.id ? (
+        <form className="saved-build-rename" onSubmit={(event) => { event.preventDefault(); renameCurrent(); }}
+          onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setRenameDraft(null); } }}>
+          <label>
+            New name for {selectedPreset.name}
+            <input ref={renameInput} value={renameDraft.name} onChange={(event) => setRenameDraft({ ...renameDraft, name: event.target.value })} />
+          </label>
+          <div className="inspector-actions">
+            <button type="submit">Save name</button>
+            <button type="button" onClick={() => setRenameDraft(null)}>Cancel</button>
+          </div>
+        </form>
+      ) : null}
+      <details className="saved-build-import disclosure">
         <summary>Import a build</summary>
         <label>
-          Import JSON or Share Text
+          Import JSON or share text
           {/* A Replace choice was made for the previous text; a new paste starts from the safe copy. */}
           <textarea value={importText} onChange={(event) => { setImportText(event.target.value); setReplaceImport(false); }} />
         </label>
@@ -377,6 +414,12 @@ function readLibrary(): { entries: SavedBuildIndexEntryV1[]; error: string | nul
   } catch (error) {
     return { entries: [], error: errorMessage(error) };
   }
+}
+
+const PROFILE_NAMES: Record<string, string> = { vanilla: "Vanilla", convergence: "Convergence" };
+
+function profileName(profileId: string): string {
+  return PROFILE_NAMES[profileId] ?? profileId;
 }
 
 function presetVersionLabel(savedVersion: string | undefined, currentVersion: string): string {

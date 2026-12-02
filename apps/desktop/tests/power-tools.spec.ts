@@ -19,13 +19,13 @@ test("Ctrl+Z and Ctrl+Y step through query edits with named buttons", async ({ p
   const str = page.getByRole("spinbutton", { name: "STR", exact: true });
   await str.fill("40");
   await str.press("Enter");
-  await (await openEditor(page, "Objective")).getByRole("button", { name: "Bleed, then AR", exact: true }).click();
-  await expect(undo).toHaveAccessibleName("Undo Objective Max AR → Bleed, then AR");
+  await (await openEditor(page, "Objective")).getByRole("button", { name: "Max bleed buildup", exact: true }).click();
+  await expect(undo).toHaveAccessibleName("Undo Objective Max AR → Max bleed buildup");
 
   await page.locator("body").click({ position: { x: 4, y: 300 } });
   await page.keyboard.press("Control+z");
   await expect(page.getByRole("button", { name: "Objective: Max AR" })).toBeVisible();
-  await expect(page.getByRole("group", { name: "Query history" }).getByRole("status")).toHaveText("Undid Objective Max AR → Bleed, then AR");
+  await expect(page.getByRole("group", { name: "Query history" }).getByRole("status")).toHaveText("Undid Objective Max AR → Max bleed buildup");
   await expect(undo).toHaveAccessibleName("Undo STR 12 → 40");
   await undo.click();
   await expect(str).toHaveValue("12");
@@ -34,13 +34,13 @@ test("Ctrl+Z and Ctrl+Y step through query edits with named buttons", async ({ p
   await page.keyboard.press("Control+y");
   await expect(str).toHaveValue("40");
   await page.keyboard.press("Control+Shift+z");
-  await expect(page.getByRole("button", { name: "Objective: Bleed, then AR" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Objective: Max bleed buildup" })).toBeVisible();
   await expect(redo).toBeDisabled();
 
   // The palette offers the same steps.
   await page.keyboard.press("Control+k");
   await page.getByRole("combobox", { name: "Command" }).fill("undo");
-  await expect(page.getByRole("option").first()).toContainText("Objective Max AR → Bleed, then AR");
+  await expect(page.getByRole("option").first()).toContainText("Objective Max AR → Max bleed buildup");
   await page.keyboard.press("Enter");
   expect((await request(page)).objective).toBe("max_ar");
 
@@ -54,7 +54,7 @@ test("Ctrl+Z and Ctrl+Y step through query edits with named buttons", async ({ p
 test("text fields keep their own undo", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
-  await (await openEditor(page, "Objective")).getByRole("button", { name: "Bleed, then AR", exact: true }).click();
+  await (await openEditor(page, "Objective")).getByRole("button", { name: "Max bleed buildup", exact: true }).click();
   const str = page.getByRole("spinbutton", { name: "STR", exact: true });
   await str.focus();
   await page.keyboard.press("Control+z");
@@ -137,11 +137,11 @@ test("arrow keys move between ranked rows and Build Detail shows the rank", asyn
   await expect(rows.nth(3)).toBeFocused();
   await page.keyboard.press("Home");
   await expect(rows.nth(0)).toBeFocused();
-  await expect(page.locator(".rank-context")).toHaveText("Rank 1 of 4 · 30.0 ahead of #2");
+  await expect(page.locator(".rank-context")).toHaveText("Rank 1 of 4 · 30 ahead of #2");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
-  await expect(page.locator(".rank-context")).toHaveText("Rank 2 of 4 · 30.0 behind #1");
+  await expect(page.locator(".rank-context")).toHaveText("Rank 2 of 4 · 30 behind #1");
 });
 
 test("shortcuts search, switch workspaces and list themselves", async ({ page }) => {
@@ -167,10 +167,12 @@ test("shortcuts search, switch workspaces and list themselves", async ({ page })
   const sheet = page.getByRole("dialog", { name: "Keyboard shortcuts" });
   await expect(sheet).toBeVisible();
   await expect(sheet.getByRole("region", { name: "Anywhere" })).toContainText("Undo the last query change");
-  // The list is modal: its close button takes and keeps focus, and screen readers do not reach
-  // the page behind it.
+  // The list is modal: its close button takes focus, Tab stays between it and the scrollable
+  // list, and screen readers do not reach the page behind it.
   const close = sheet.getByRole("button", { name: "Close keyboard shortcuts" });
   await expect(close).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(sheet.getByRole("region", { name: "Shortcut list" })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(close).toBeFocused();
   await expect(page.getByRole("button", { name: "Search", exact: true })).toHaveCount(0);
@@ -210,7 +212,8 @@ test("closing the palette by clicking a field keeps focus on that field", async 
   const palette = page.getByRole("dialog", { name: "Edit anything", exact: true });
   await opener.click();
   await expect(palette).toBeVisible();
-  const vig = page.getByRole("spinbutton", { name: "VIG", exact: true });
+  // The open palette hides the app from assistive tech, so the field is found by its label's place.
+  const vig = page.locator(".ribbon-stat", { hasText: /^VIG/ }).locator("input");
   await vig.click();
   await expect(palette).toBeHidden();
   await expect(vig).toBeFocused();

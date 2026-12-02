@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { violations } from "./axe";
-import { chooseClass, openEditor, openSection, type EditorName } from "./editors";
+import { chooseClass, openEditor, openSection, pickFilter, type EditorName } from "./editors";
 
 // WCAG 2.2 A/AA rules over each surface a player reaches: the strip, its editors, the
 // palette, results with Build Detail, Compare, Paths, Affinity Watch and Saved Builds.
@@ -9,14 +9,26 @@ test("the strip, every editor and the palette have no WCAG A/AA violations", asy
   await page.goto("/");
   await expect(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
   expect(await violations(page)).toEqual([]);
-  for (const editor of ["Class", "Objective", "Loadout", "Upgrades", "Limits"] satisfies EditorName[]) {
+  for (const editor of ["Class", "Objective", "Loadout", "Upgrades", "Handedness", "Build requirements", "Limits"] satisfies EditorName[]) {
     await openEditor(page, editor);
     expect(await violations(page, ".popover-panel:popover-open"), editor).toEqual([]);
   }
+  // A minimum AR left set under another objective shows its error inline.
+  await page.evaluate(async () => {
+    const { useDesktopStore } = await import("/src/lib/state.ts");
+    useDesktopStore.getState().patchRequest({ objective: "max_ar_plus_bleed", requirements: { minBleedBuildup: null, minAr: 800, stance: null } });
+  });
+  const requirements = await openEditor(page, "Build requirements");
+  await expect(requirements.getByRole("alert")).toBeVisible();
+  expect(await violations(page, ".popover-panel:popover-open"), "requirements error").toEqual([]);
+  await requirements.getByRole("button", { name: "Clear all requirements", exact: true }).click();
+  await page.evaluate(async () => (await import("/src/lib/state.ts")).useDesktopStore.getState().patchRequest({ objective: "max_ar" }));
+  await pickFilter(page, "Weapon type", "Katana", "Exclude");
+  expect(await violations(page, ".popover-panel:popover-open"), "weapon type picker").toEqual([]);
   const classPanel = await openEditor(page, "Class");
-  await classPanel.getByRole("combobox", { name: "Class" }).press("ArrowDown");
-  await expect(classPanel.getByRole("listbox", { name: "Class" })).toBeVisible();
-  expect(await violations(page, ".popover-panel:popover-open"), "open Class list").toEqual([]);
+  await classPanel.getByRole("combobox", { name: "Starting class" }).press("ArrowDown");
+  await expect(classPanel.getByRole("listbox", { name: "Starting class" })).toBeVisible();
+  expect(await violations(page, ".popover-panel:popover-open"), "open Starting class list").toEqual([]);
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await page.keyboard.press("Control+k");
@@ -35,9 +47,13 @@ test("results, Build Detail and Compare filters have no WCAG A/AA violations", a
   await page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true }).click();
   await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
   const filters = await openEditor(page, "Comparison filters");
-  await filters.getByRole("button", { name: /^Compare Type\b/ }).click();
-  await filters.getByRole("group", { name: "Compare Type", exact: true }).getByRole("checkbox", { name: /^Katana\b/ }).click();
+  await pickFilter(page, "Compare weapon type", "Katana");
+  expect(await violations(page, ".popover-panel:popover-open"), "Compare weapon type picker").toEqual([]);
+  // Escape leaves the picker for the filters, then closes them.
   await page.keyboard.press("Escape");
+  await expect(filters).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(filters).toBeHidden();
   expect(await violations(page)).toEqual([]);
 });
 
@@ -66,6 +82,9 @@ test("movement markers, sorted headers and the shortcut sheet have no WCAG A/AA 
   });
   expect(await violations(page, ".rankings-panel")).toEqual([]);
   expect(await violations(page, ".inspector")).toEqual([]);
+  await page.getByRole("combobox", { name: "Stance column" }).selectOption({ label: "2H charged heavy" });
+  await page.getByRole("columnheader", { name: /^Stance/ }).getByRole("button").click();
+  expect(await violations(page, ".rankings-panel"), "stance column").toEqual([]);
   await page.keyboard.press("?");
   await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
   expect(await violations(page, ".shortcuts-dialog")).toEqual([]);
@@ -124,14 +143,16 @@ test("trade-offs, Paths, Affinity Watch, Saved Builds, the problem report and er
   const navigation = page.getByRole("navigation");
 
   await navigation.getByRole("button", { name: "Compare", exact: true }).click();
-  const tradeoffs = page.getByRole("region", { name: "AR / Bleed trade-offs" });
+  const tradeoffs = page.getByRole("region", { name: "AR and bleed trade-offs" });
   await tradeoffs.getByRole("button", { name: "Compute trade-offs", exact: true }).click();
   await expect(tradeoffs.getByRole("table", { name: "Trade-off options", exact: true })).toBeVisible();
   expect(await violations(page), "Compare with trade-offs").toEqual([]);
 
   await navigation.getByRole("button", { name: "Paths", exact: true }).click();
-  await page.getByRole("button", { name: "Trace paths", exact: true }).click();
-  await expect(page.getByRole("table", { name: "Path steps", exact: true }).getByRole("row").nth(1)).toBeVisible();
+  await page.getByRole("button", { name: "Plan levels", exact: true }).click();
+  await expect(page.getByRole("list", { name: "Level-up steps", exact: true }).getByRole("listitem").first()).toBeVisible();
+  await page.locator(".plan-run-toggle").first().click();
+  await expect(page.locator(".plan-levels-table").first()).toBeVisible();
   expect(await violations(page), "Paths").toEqual([]);
 
   await navigation.getByRole("button", { name: "Affinity Watch", exact: true }).click();
@@ -158,7 +179,7 @@ test("Vanilla shown while its data loads carries no Convergence class or readout
   await page.addInitScript(() => localStorage.setItem("tarnisheds-arsenal.gameProfile.v1", "convergence"));
   await page.goto("/");
   const profiles = page.getByRole("radiogroup", { name: "Game profile" });
-  await expect(page.getByRole("button", { name: "Class: Retainer" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Starting class: Retainer" })).toBeVisible();
   await chooseClass(page, "Custom stats");
   // Vanilla's catalog is held, as a slow or failed load leaves it. A first visit starts from
   // Vanilla's default class, so Convergence's Custom stats is not carried into it.
@@ -168,7 +189,7 @@ test("Vanilla shown while its data loads carries no Convergence class or readout
   });
   await profiles.getByRole("radio", { name: /Vanilla/ }).click();
   await expect(profiles.getByRole("radio", { name: /Vanilla/ })).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByRole("button", { name: "Class: Samurai" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Starting class: Samurai" })).toBeVisible();
   const readouts = page.locator(".ribbon-readout");
   await expect(readouts.filter({ hasText: "Fixed stats" })).toHaveCount(0);
   await expect(readouts.filter({ hasText: "Convergence" })).toHaveCount(0);

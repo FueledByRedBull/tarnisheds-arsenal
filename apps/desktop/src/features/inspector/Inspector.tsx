@@ -1,15 +1,18 @@
-import { LockKeyhole, Pin, Save, Target } from "lucide-react";
+import { ChartScatter, LockKeyhole, Pin, Save, Target } from "lucide-react";
 import { memo, useDeferredValue, useEffect, useMemo, useRef } from "react";
+import { bleedTradeoffUnavailableReason } from "../../lib/bleed-tradeoffs";
 import { useWeaponProfileResource } from "../../lib/hooks";
-import { hasCombatStatLocks, statLine, statLockLine } from "../../lib/combat-stats";
+import { COMBAT_STATS, hasCombatStatLocks, statLockLine } from "../../lib/combat-stats";
 import { compactNumber, fixed1 } from "../../lib/format";
 import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel } from "../../lib/objectives";
-import { budgetSnapshot, buildOptimizeRequest, respecChanges, rowFingerprint, usesFixedStats } from "../../lib/session";
+import { DEFAULT_STANCE_MOVE, formatStance, stanceMoveLabel, stanceValue } from "../../lib/requirements";
+import { budgetSnapshot, buildOptimizeRequest, rowFingerprint, usesFixedStats } from "../../lib/session";
 import { EASE_OUT, reducedMotion } from "../../lib/motion";
 import { activeProfileRules, useDesktopStore } from "../../lib/state";
-import { AowRouteDto, CatalogDto, OptimizeRequestDto, SolvedBuildDto, StatusBuildupDto, WeaponProfileDto } from "../../lib/types";
+import { AowRouteDto, CatalogDto, DamageBreakdownDto, OptimizeRequestDto, SolvedBuildDto, StatusBuildupDto, WeaponProfileDto } from "../../lib/types";
 import { lockRowAndSearch } from "../../lib/workflows";
 import { ScalingTokens, StatusTokens } from "../shared/BuildMetricTokens";
+import { exploreTradeoffs } from "../compare/LoadoutTradeoffs";
 import packageInfo from "../../../package.json";
 import { explainBuild, leadOver } from "../../lib/build-explanation";
 import { ReproductionReport } from "../shared/ReproductionReport";
@@ -39,7 +42,12 @@ export function Inspector() {
   // The trust line: how far #1 leads #2, and the stat changes it asks of the entered build.
   const runnerUp = rank === 0 ? rows[1] ?? null : null;
   const lead = selected && runnerUp ? leadOver(selected, runnerUp, request.objective, aowSupported) : null;
-  const statChanges = selected && !fixedStats && !resultsStale ? respecChanges(selected, request) : null;
+  const showStatChanges = Boolean(selected && !fixedStats && !resultsStale);
+  // The same rule as Compare: only bleed that can grow with Arcane has a trade-off to explore.
+  const canExploreTradeoffs = Boolean(selected && catalog && !resultsStale && bleedTradeoffUnavailableReason({
+    selected, fixedStats, statusBuildup: catalog.dataManifest.capabilities.statusBuildup,
+    statusBuildupScales: catalog.dataManifest.rules.statusBuildupScales,
+  }) === null);
   const modelWarnings = [...new Set(selected?.aowRoute?.actions.flatMap(
     (action) => action.hits.flatMap((hit) => hit.warnings),
   ) ?? [])];
@@ -119,15 +127,10 @@ export function Inspector() {
               Compared exactly against {rowsSetups.toLocaleString()} scored {rowsSetups === 1 ? "setup" : "setups"}.
             </p>
           ) : null}
-          {statChanges ? (
-            <div className="detail-block stat-changes">
-              <span>Stat changes</span>
-              {/* Each change wraps as a unit, never between its arrow and value. */}
-              <strong>{statChanges.length ? statChanges.map((change) => change.replaceAll(" ", "\u00a0")).join(", ") : "None: uses your stats as entered"}</strong>
-            </div>
-          ) : null}
-          <div className="inspector-actions stacked">
-            <button type="button" onClick={() => void lockSelected()} disabled={isExporting} aria-describedby={isExporting ? "inspector-export-hint" : undefined}><LockKeyhole size={15} />Lock stats to this build</button>
+          <StatGrid row={selected} entered={showStatChanges ? request : null} />
+          {/* The one action that searches leads at full width; the bookkeeping pair shares a row. */}
+          <div className="inspector-actions build-actions">
+            <button type="button" className="build-action-primary" onClick={() => void lockSelected()} disabled={isExporting} aria-describedby={isExporting ? "inspector-export-hint" : undefined}><LockKeyhole size={15} aria-hidden="true" />Lock stats to this build</button>
             {isExporting ? <small id="inspector-export-hint">Available when the CSV export finishes.</small> : null}
             <button
               type="button"
@@ -138,7 +141,7 @@ export function Inspector() {
                 panel?.querySelector("input")?.focus({ preventScroll: true });
               }}
             >
-              <Save size={15} />Save build
+              <Save size={15} aria-hidden="true" />Save build
             </button>
             <button
               type="button"
@@ -146,8 +149,13 @@ export function Inspector() {
               aria-label={`${pinned ? "Unpin compare" : "Pin for compare"}: ${selected.weaponName}`}
               onClick={() => toggleCompareBench(selected)}
             >
-              <Pin size={15} />{pinned ? "Unpin compare" : "Pin for compare"}
+              <Pin size={15} aria-hidden="true" />{pinned ? "Unpin compare" : "Pin for compare"}
             </button>
+            {canExploreTradeoffs ? (
+              <button type="button" className="build-action-wide" onClick={exploreTradeoffs}>
+                <ChartScatter size={15} aria-hidden="true" />Explore AR and bleed trade-offs
+              </button>
+            ) : null}
           </div>
           {/* The reference blocks below render after the answer above (see DetailSnapshot). */}
           {detail.selected ? <SelectionSections {...detail} /> : null}
@@ -183,31 +191,21 @@ const SelectionSections = memo(function SelectionSections({ catalog, selected, r
   if (!selected || !catalog) return null;
   return (
     <>
-      <div className="detail-block">
-        <span>Combat Stats</span>
-        <strong>{statLine(selected.stats)}</strong>
-      </div>
       <div className="detail-block build-token-detail">
-        <span>Attribute Scaling</span>
+        <span>Attribute scaling</span>
         <ScalingTokens
           scaling={selected.effectiveScaling}
           extended={catalog.dataManifest.rules.extendedScalingGrades}
         />
       </div>
       <div className="detail-block build-token-detail">
-        <span>Status Buildup</span>
+        <span>Status buildup</span>
         <StatusTokens row={selected} />
       </div>
-      <div className="detail-block split">
-        <span>AR Split</span>
-        <small>
-          PHY {compactNumber(selected.ar.physical)} / MAG {compactNumber(selected.ar.magic)} /
-          FIRE {compactNumber(selected.ar.fire)} / LIT {compactNumber(selected.ar.lightning)} /
-          HOLY {compactNumber(selected.ar.holy)}
-        </small>
-      </div>
+      <StanceDetail row={selected} />
+      <ArSplit ar={selected.ar} />
       <AowRouteDetails route={aowAvailable ? selected.aowRoute : null} />
-      {!resultsStale ? <details className="model-coverage build-explanation">
+      {!resultsStale ? <details className="model-coverage build-explanation disclosure">
         <summary>Why this build?</summary>
         {explainBuild(selected, buildOptimizeRequest(catalog, request, lockedStatMode), aowSupported, runnerUp).map(line => <p key={line}>{line}</p>)}
       </details> : null}
@@ -223,11 +221,11 @@ const ReferenceSections = memo(function ReferenceSections({ catalog, selected, r
   const aowAvailable = selected && hasAowDamage(selected, aowModelSupported(catalog?.dataManifest));
   return (
     <>
-      <details className="model-coverage more-details">
+      <details className="model-coverage more-details disclosure">
         <summary>More details</summary>
         {selected ? <WeaponPoiseDetails profile={weaponProfile} route={aowAvailable ? selected.aowRoute : null} twoHanding={request.twoHanding} /> : null}
         <div className="detail-block">
-          <span>Stat Budget</span>
+          <span>Stat budget</span>
           <strong>{fixedStats
             ? `Fixed stat total ${snapshot.level}` : `Level ${snapshot.level} / +${snapshot.levelUps} level ups`}</strong>
           <small>{fixedStats
@@ -250,13 +248,26 @@ const ReferenceSections = memo(function ReferenceSections({ catalog, selected, r
         <ModelCoverage />
       </details>
       <SavedBuildPanel selected={selected} />
-      <details className="model-coverage report-problem">
+      <details className="model-coverage report-problem disclosure">
         <summary>Report a problem</summary>
         <ReproductionReport />
       </details>
     </>
   );
 });
+
+// Stance damage for the move Rankings' stance column shows, or its default move while hidden.
+function StanceDetail({ row }: { row: SolvedBuildDto }) {
+  const move = useDesktopStore((state) => state.stanceColumn) ?? DEFAULT_STANCE_MOVE;
+  const value = stanceValue(row, move.stanceMove, move.twoHanded);
+  return (
+    <div className="detail-block stance-detail">
+      <span>Stance damage · {stanceMoveLabel(move.stanceMove, move.twoHanded)}</span>
+      <strong>{value === null ? "None listed" : formatStance(value)}</strong>
+      <small>Listed stance damage with every hit landing. Stance column in Rankings picks the move.</small>
+    </div>
+  );
+}
 
 function ModelCoverage() {
   const catalog = useDesktopStore((state) => state.catalog);
@@ -404,6 +415,55 @@ function formatStatus(status: StatusBuildupDto): string {
     ["death", status.death],
   ].filter((entry) => Number(entry[1]) > 0);
   return values.length ? values.map(([label, value]) => `${label} ${compactNumber(Number(value))}`).join(" / ") : "none";
+}
+
+// The build's combat stats in one aligned row, each with how far it moves from the stats as
+// entered. Without entered stats to compare (fixed stats, previous query) only values show.
+function StatGrid({ row, entered }: { row: SolvedBuildDto; entered: OptimizeRequestDto | null }) {
+  const changed = entered !== null && COMBAT_STATS.some((stat) => row.stats[stat.key] !== entered[stat.key]);
+  return (
+    <div className="detail-block build-token-detail stat-grid-detail">
+      <span>Stats</span>
+      <span className="metric-token-grid stat-token-grid" role="list" aria-label="Combat stats">
+        {COMBAT_STATS.map((stat) => {
+          const value = row.stats[stat.key];
+          const delta = entered === null ? 0 : value - entered[stat.key];
+          const change = delta > 0 ? `up ${delta} from ${entered?.[stat.key]}` : delta < 0 ? `down ${-delta} from ${entered?.[stat.key]}` : null;
+          return (
+            <span className="metric-token" role="listitem" key={stat.key} aria-label={`${stat.name} ${value}${change ? `, ${change}` : ""}`}>
+              <small aria-hidden="true">{stat.label}</small>
+              <b aria-hidden="true">{value}</b>
+              {entered !== null ? (
+                <small aria-hidden="true" className={`stat-change${delta > 0 ? " up" : delta < 0 ? " down" : ""}`}>
+                  {delta > 0 ? `+${delta}` : delta < 0 ? `−${-delta}` : "–"}
+                </small>
+              ) : null}
+            </span>
+          );
+        })}
+      </span>
+      {entered !== null ? <small className="stat-grid-note">{changed ? "Change from the stats you entered" : "Uses your stats as entered"}</small> : null}
+    </div>
+  );
+}
+
+const AR_PARTS = [
+  ["physical", "Physical"],
+  ["magic", "Magic"],
+  ["fire", "Fire"],
+  ["lightning", "Lightning"],
+  ["holy", "Holy"],
+] as const;
+
+// Only the damage types the weapon deals: a row of zeros hides the one or two that matter.
+function ArSplit({ ar }: { ar: DamageBreakdownDto }) {
+  const parts = AR_PARTS.filter(([key]) => ar[key] > 0);
+  return (
+    <div className="detail-block ar-split">
+      <span>AR split</span>
+      <strong>{parts.length ? parts.map(([key, name]) => `${name} ${fixed1(ar[key])}`).join(" · ") : "No damage"}</strong>
+    </div>
+  );
 }
 
 // A null value is unmodeled: it reads as "Unavailable", in a quieter style than a figure.

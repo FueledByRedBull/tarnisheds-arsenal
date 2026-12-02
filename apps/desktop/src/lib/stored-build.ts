@@ -1,6 +1,6 @@
 import { errorMessage } from "./format";
 import type {
-  AowActionDto, AowEffectDto, AowHitDto, AowRouteDto, CombatStateDto, DamageBreakdownDto, ScalingDto, SolvedBuildDto, StatusBuildupDto,
+  AowActionDto, AowEffectDto, AowHitDto, AowRouteDto, CombatStateDto, DamageBreakdownDto, ScalingDto, SolvedBuildDto, StanceDto, StanceMovesDto, StatusBuildupDto,
 } from "./types";
 
 // The one validator for every stored or imported build: saved builds, shared text, backups
@@ -102,6 +102,12 @@ const AOW_ROUTE = {
 } satisfies Fields<AowRouteDto>;
 const readAowRoute = record(AOW_ROUTE, "an object or null");
 
+const nullableFinite: Reader<number | null> = (value, label) => value === null ? null : finite(value, label);
+const STANCE_MOVES = record({
+  light: nullableFinite, heavy: nullableFinite, chargedHeavy: nullableFinite, jumpingLight: nullableFinite, jumpingHeavy: nullableFinite,
+} satisfies Fields<StanceMovesDto>);
+const STANCE = record({ oneHanded: STANCE_MOVES, twoHanded: STANCE_MOVES } satisfies Fields<StanceDto>);
+
 // Table order is the key order saved builds have always been written in.
 const SOLVED_BUILD = {
   weaponId: integer(0, 0xffff_ffff), weaponName: text(200), weaponTypeName: optional(text(200, true)),
@@ -113,6 +119,7 @@ const SOLVED_BUILD = {
   requirements: optional(combatStats(0xff)), effectiveScaling: optional(record(SCALING)),
   stats: combatStats(99), ar: DAMAGE,
   aowRoute: (value, label) => value === null ? null : readAowRoute(value, label),
+  stance: optional(STANCE),
 } satisfies Fields<SolvedBuildDto>;
 
 export function assertText(value: unknown, label: string, maxLength: number, allowEmpty = false): asserts value is string {

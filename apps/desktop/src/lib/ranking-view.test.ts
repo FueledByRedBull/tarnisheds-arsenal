@@ -30,6 +30,24 @@ describe("sortRanked", () => {
     expect(names(sortRanked(rows, "skill", true, "max_ar", true))).toEqual(["4:D", "1:A", "3:C", "2:B"]);
     expect(names(sortRanked(rows, "skill", false, "max_ar", false))).toEqual(["1:A", "2:B", "3:C", "4:D"]);
   });
+
+  it("sorts by the chosen move's stance, with weapons listing none last", () => {
+    const moves = (twoHandedCharged: number | null, oneHandedLight: number) => ({
+      oneHanded: { light: oneHandedLight, heavy: null, chargedHeavy: null, jumpingLight: null, jumpingHeavy: null },
+      twoHanded: { light: null, heavy: null, chargedHeavy: twoHandedCharged, jumpingLight: null, jumpingHeavy: null },
+    });
+    const withStance = [
+      { ...rows[0], stance: moves(20, 9) },
+      { ...rows[1], stance: moves(null, 12) },
+      { ...rows[2], stance: moves(31, 7) },
+      rows[3],
+    ] as SolvedBuildDto[];
+    // 2H charged heavy is the default move.
+    expect(names(sortRanked(withStance, "stance", false, "max_ar", true))).toEqual(["3:C", "1:A", "2:B", "4:D"]);
+    expect(names(sortRanked(withStance, "stance", true, "max_ar", true))).toEqual(["1:A", "3:C", "2:B", "4:D"]);
+    expect(names(sortRanked(withStance, "stance", false, "max_ar", true, { stanceMove: "light", twoHanded: false })))
+      .toEqual(["2:B", "1:A", "3:C", "4:D"]);
+  });
 });
 
 describe("rankMovements", () => {

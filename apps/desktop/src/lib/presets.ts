@@ -5,6 +5,7 @@ import { errorMessage } from "./format";
 import {
   assertArray, assertBoolean, assertInteger, assertNullableInteger, assertNullableText, assertText, invalidPreset, isRecord, validateStoredBuild,
 } from "./stored-build";
+import { readRequirements, withRequirements } from "./requirements";
 import { STARTING_CLASS_METADATA } from "./session";
 import {
   BuildPreset, BuildPresetV1, FILTER_DIMENSION_IDS, OBJECTIVE_IDS, OptimizeRequestDto, SavedBuildIndexEntryV1, SavedBuildIndexV1, SolvedBuildDto,
@@ -298,6 +299,15 @@ export function parsePresetText(raw: string): BuildPreset {
   return preset;
 }
 
+// Weapons with no affinity carry these labels, which the game leaves out of weapon names.
+const UNNAMED_AFFINITIES = new Set(["Standard", "Unique"]);
+
+/** A new save's name, as the game names weapons: "Blood Uchigatana +25", "Moonveil +10". */
+export function defaultBuildName(build: Pick<SolvedBuildDto, "affinity" | "weaponName" | "upgrade">): string {
+  const affinity = UNNAMED_AFFINITIES.has(build.affinity) ? "" : `${build.affinity} `;
+  return `${affinity}${build.weaponName} +${build.upgrade}`;
+}
+
 export function shareTextForPreset(preset: BuildPreset): string {
   return `${SHARE_PREFIX}${encodeURIComponent(JSON.stringify(preset))}`;
 }
@@ -443,17 +453,17 @@ const REQUEST_FIELDS: Record<keyof OptimizeRequestDto, true> = {
   standardMaxUpgrade: true, somberMaxUpgrade: true, exactUpgrade: true,
   twoHanding: true, dlcScaling: true, scadutreeLevel: true,
   weaponName: true, affinity: true, aowName: true, weaponTypeKey: true,
-  somberFilter: true, filters: true, resultGrouping: true, objective: true, topK: true,
+  somberFilter: true, filters: true, resultGrouping: true, objective: true, topK: true, requirements: true,
 };
 const REQUEST_KEYS = Object.keys(REQUEST_FIELDS) as Array<keyof OptimizeRequestDto>;
 
 // Stored and imported requests may carry unknown keys; only known fields enter the live query.
 export function knownRequestFields(r: OptimizeRequestDto): OptimizeRequestDto {
   const known = Object.fromEntries(REQUEST_KEYS.map((key) => [key, r[key]])) as unknown as OptimizeRequestDto;
-  return {
+  return withRequirements({
     ...known,
     filters: { version: 1, entries: r.filters.entries.map(({ dimension, id, mode }) => ({ dimension, id, mode })) },
-  };
+  }, readRequirements(r.requirements));
 }
 
 export function assertRequest(value: unknown): asserts value is OptimizeRequestDto {
@@ -500,6 +510,8 @@ export function assertRequest(value: unknown): asserts value is OptimizeRequestD
     throw invalidPreset("request.objective is invalid");
   }
   assertInteger(value.topK, "request.topK", 1, 500);
+  // Requests saved before requirements have none.
+  readRequirements(value.requirements);
 }
 
 function storedBuild(value: unknown, label: string): SolvedBuildDto {

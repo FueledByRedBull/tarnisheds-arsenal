@@ -12,6 +12,6 @@ test("the palette's level command opens Paths and traces the selected build", as
   await page.keyboard.press("Enter");
 
   await expect(page.getByRole("navigation").getByRole("button", { name: "Paths", exact: true })).toHaveAttribute("aria-current", "page");
-  // The trace starts without pressing Trace paths.
-  await expect(page.getByRole("table", { name: "Path steps", exact: true }).locator('[role="row"]').nth(1)).toBeVisible();
+  // The plan starts without pressing Plan levels.
+  await expect(page.getByRole("list", { name: "Level-up steps", exact: true }).getByRole("listitem").first()).toBeVisible();
 });

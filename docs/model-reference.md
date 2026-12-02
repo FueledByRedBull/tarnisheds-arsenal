@@ -55,13 +55,36 @@ the separate all-five-stat oracle checks active-stat relevance. These regression
 live in the [optimizer tests](../core/er_optimizer_core/src/optimizer/tests.rs).
 They establish implementation agreement for their fixtures, not gameplay fidelity.
 
+### Search requirements
+
+A ranked search can require a minimum for each loadout. Each requirement is exact
+under the scoring contract above, or the search is rejected; none changes the
+ranking key, tie order or model identity, and a search without requirements returns
+exactly the rows it returned before they existed.
+
+| Requirement | How it applies |
+| --- | --- |
+| Minimum bleed buildup | Compared with the exact modeled buildup, before display rounding. Bleed reads stats only through ARC, so each weapon, upgrade and skill gets the lowest ARC that reaches the minimum; that ARC becomes a stat minimum for the loadout before ranking and top-K. Each row is therefore its loadout's best allocation with enough bleed, and a loadout that cannot reach it within the budget is left out. Where bleed could fall as ARC rises, the search is rejected rather than approximated. Needs a profile with status-buildup data. |
+| Minimum total AR | Accepted with **Max AR** only, where rows are ranked by total AR, so rows below the minimum are exactly the tail of the ranking. Any other objective is rejected with "Minimum AR is available with Max AR". |
+| Minimum stance | One move (light, heavy, charged heavy, jumping light or jumping heavy) held one- or two-handed. Filters weapons before the search by their listed stance damage; a weapon that lists no value for that move fails. |
+
+Listed stance damage comes from the stance display text in the snapshot's
+`weapons.csv` and is the total with every contact landing: `"5 + 5"` is 10, a parenthesized note after a
+number (`"8 (12 Far)"`) is ignored, and a contact written wholly in parentheses
+(`"(10 Bullet)"`) counts its number. It is stored in thousandths, does not depend on
+stats or upgrade, and is reported per move and handedness on every ranked row. A
+requirement allows at most three decimal places.
+
+Requirements choose which loadouts rank. Compare, Paths, Affinity Watch and other
+views that analyze one chosen loadout do not apply them.
+
 ## Vanilla
 
 The bundled snapshot targets **Elden Ring 1.17.2** (regulation 1.17.3). That patch's
 Piquebone arrow changes touch only projectile attack links, which no extracted table
 holds, so every extracted table is byte-identical to 1.17; motion data still comes from the
 App Ver. 1.17 workbook. Objectives are **Max AR**,
-**Max Physical AR**, **Bleed, then AR**, **AoW First Hit**, and
+**Max Physical AR**, **Max bleed buildup** (most bleed buildup; AR breaks ties), **AoW First Hit**, and
 **AoW Sequence**. The two skill objectives model PvE damage.
 
 - Starting class, current stats, level, minimums, exact locks, and weapon

@@ -50,7 +50,7 @@ test("Use exact allocation keeps the objective and says why it waits for a CSV e
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByText("4 ranked rows")).toBeVisible();
   await openCompare(page);
-  const section = page.getByRole("region", { name: "AR / Bleed trade-offs" });
+  const section = page.getByRole("region", { name: "AR and bleed trade-offs" });
   await section.getByRole("button", { name: "Compute trade-offs", exact: true }).click();
   await expect(section.getByRole("status")).toContainText("exact trade-off points");
 

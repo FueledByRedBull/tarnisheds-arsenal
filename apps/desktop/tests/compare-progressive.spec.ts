@@ -28,7 +28,7 @@ test("publishes multiple verified pins and scaling before any optional chart fin
   const names = await prepare(page, true);
   await openCompare(page);
   await expect(page.getByRole("group", { name: "Pinned #1", exact: true })).toContainText(names[1]);
-  await expect(page.getByRole("table", { name: "Primary deltas versus baseline" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "AR and bleed vs. baseline" })).toBeVisible();
   await expect(page.getByRole("group", { name: "Selected baseline", exact: true }).getByRole("listitem", { name: "Strength scaling: C", exact: true })).toBeVisible();
   // The verified comparison above is on screen while every chart is still held.
   await expect(page.getByText("Upgrade chart loading…", { exact: true })).toHaveCount(3);
@@ -45,7 +45,8 @@ test("a failed optional chart preserves verified deltas and other charts", async
   await page.evaluate(() => (window as any).comparisonProbe.calls.forEach((call: any, i: number) => i === 1 ? call.reject() : call.resolve()));
   await expect(page.getByText("Upgrade chart unavailable: controlled chart failure", { exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Top #2", exact: true })).toContainText(names[1]);
-  await expect(page.getByRole("table", { name: "Primary deltas versus baseline" }).getByRole("row")).toHaveCount(4);
+  // Header, baseline and three targets.
+  await expect(page.getByRole("table", { name: "AR and bleed vs. baseline" }).getByRole("row")).toHaveCount(5);
   expect(await page.evaluate(async () => (await import("/src/lib/state.ts")).useDesktopStore.getState().compareTarget?.weaponName)).toBe(names[1]);
   await expect(page.locator(".matrix-row").filter({ hasText: "Selected" }).getByRole("cell").first()).not.toHaveText("—");
 });
@@ -79,9 +80,14 @@ test("stamina desirability reverses cost direction without changing arithmetic s
   });
   await openCompare(page);
   await page.getByText("Full metric breakdown", { exact: true }).click();
-  const rows = page.getByRole("table", { name: "All candidate deltas versus baseline" }).getByRole("row");
-  for (const [index, text, staminaClass, damageClass] of [[1, "+5.0", "negative", "positive"], [2, "-5.0", "positive", "negative"], [3, "0.0", "", ""]] as const) {
-    await expect(rows.nth(index).getByRole("cell").last()).toHaveText(text);
+  const rows = page.getByRole("table", { name: "Every metric vs. baseline" }).getByRole("row");
+  // The baseline row shows its own values; each target shows its value and the change from it.
+  await expect(rows.nth(1).getByRole("rowheader")).toContainText("baseline");
+  await expect(rows.nth(1).getByRole("cell").last()).toHaveText("10");
+  await expect(rows.nth(1).getByRole("cell").first()).toHaveText("100");
+  for (const [index, value, text, staminaClass, damageClass] of [[2, "15", "5 more stamina", "negative", "positive"], [3, "5", "5 less stamina", "positive", "negative"], [4, "10", "No change", "", ""]] as const) {
+    await expect(rows.nth(index).getByRole("cell").last().locator(".delta-value")).toHaveText(value);
+    await expect(rows.nth(index).getByRole("cell").last().locator(".delta-change")).toHaveText(text);
     await expect(rows.nth(index).getByRole("cell").last()).toHaveAttribute("class", staminaClass);
     await expect(rows.nth(index).getByRole("cell").first()).toHaveAttribute("class", damageClass);
   }
@@ -94,9 +100,9 @@ test("stamina desirability reverses cost direction without changing arithmetic s
   const breakdown = page.locator(".compare-deltas > details");
   await expect(async () => {
     if (!await breakdown.evaluate((node) => (node as HTMLDetailsElement).open)) await breakdown.locator("summary").click();
-    await expect(rows.nth(1).getByRole("cell").last()).toHaveText("Unavailable", { timeout: 1000 });
+    await expect(rows.nth(2).getByRole("cell").last()).toHaveText("Unavailable", { timeout: 1000 });
   }).toPass();
-  await expect(rows.nth(1).getByRole("cell").last()).not.toHaveAttribute("class", /positive|negative/);
+  await expect(rows.nth(2).getByRole("cell").last()).not.toHaveAttribute("class", /positive|negative/);
 });
 
 test("only a verified non-upgradeable pin selects explicit +0 under an exact budget", async ({ page }) => {
@@ -132,15 +138,22 @@ test("manual comparison filters preserve pins and unpinning invalidates the Path
   await openCompare(page);
   await expect(page.getByRole("group", { name: "Pinned #1", exact: true })).toBeVisible();
   await openEditor(page, "Comparison filters");
-  await page.getByRole("checkbox", { name: "Smithing", exact: true }).uncheck();
+  await page.getByRole("group", { name: "Compare reinforcement", exact: true }).getByRole("button", { name: "Somber", exact: true }).click();
   await expect(page.getByRole("button", { name: "Use pinned targets", exact: true })).toBeVisible();
   expect(await page.evaluate(async () => (await import("/src/lib/state.ts")).useDesktopStore.getState().compareBench.length)).toBe(2);
   await page.getByRole("button", { name: "Use pinned targets", exact: true }).click();
   await expect(page.getByRole("group", { name: "Pinned #1", exact: true })).toBeVisible();
   await page.getByRole("navigation").getByRole("button", { name: "Rankings", exact: true }).click();
   await page.locator(".result-row").nth(1).getByRole("button", { name: /^Unpin / }).click();
+  const remainingPin = await page.evaluate(async () => {
+    const { compareBench } = (await import("/src/lib/state.ts")).useDesktopStore.getState();
+    return compareBench.length === 1 ? `${compareBench[0].weaponName} / ${compareBench[0].affinity}` : null;
+  });
+  expect(remainingPin).not.toBeNull();
   await page.getByRole("navigation").getByRole("button", { name: "Paths", exact: true }).click();
-  await expect(page.locator(".path-lane").nth(1)).toContainText("No compare lane selected.");
+  // Without a Compare target, the lane falls back to the pin still on the bench.
+  await expect(page.locator(".path-lane").nth(1)).toContainText(`${remainingPin!}`);
+  await expect(page.locator(".path-lane").nth(1)).toContainText("Pinned build");
   expect(await page.evaluate(async () => (await import("/src/lib/state.ts")).useDesktopStore.getState().compareTarget)).toBeNull();
 });
 
@@ -161,7 +174,7 @@ test("an infeasible first pin does not hide the next verified Paths target", asy
   await expect(page.locator(".path-lane").nth(1)).toContainText(expected.affinity);
 });
 
-for (const conflict of ["somber", "excluded-type", "weapon-and-skill", "locks"] as const) {
+for (const conflict of ["somber", "excluded-type", "weapon-and-skill", "locks", "requirements"] as const) {
   test(`starter removes conflicting ${conflict} discovery inputs while preserving the character`, async ({ page }) => {
     await page.goto("/");
     await page.getByText("Snapshot loaded", { exact: true }).waitFor();
@@ -174,7 +187,8 @@ for (const conflict of ["somber", "excluded-type", "weapon-and-skill", "locks"] 
       const patch = conflict === "somber" ? { somberFilter: "somber_only" }
         : conflict === "excluded-type" ? { filters: { version: 1, entries: [{ dimension: "weapon_type", id: state.catalog!.filterDimensions.find(d => d.id === "weapon_type")!.options.find(o => o.label === "Katana")!.id, mode: "exclude" }] } }
           : conflict === "weapon-and-skill" ? { weaponName: "Claymore", aowName: "Lion's Claw", weaponTypeKey: "Greatsword" }
-            : { lockStr: 10, lockDex: 10 };
+            : conflict === "requirements" ? { requirements: { minBleedBuildup: 90, minAr: null, stance: null } }
+              : { lockStr: 10, lockDex: 10 };
       state.patchRequest(patch as any);
       if (conflict === "locks") state.setLockedStatMode(true);
       const start = api.startSearch;
@@ -189,8 +203,11 @@ for (const conflict of ["somber", "excluded-type", "weapon-and-skill", "locks"] 
     const request = await page.evaluate(() => (window as any).starterRequest);
     expect(request).toMatchObject({ weaponTypeKey: null, weaponName: "Uchigatana", affinity: "Standard", aowName: null,
       somberFilter: "all", filters: { version: 1, entries: [] }, standardMaxUpgrade: 3, exactUpgrade: true, objective: "max_ar" });
+    expect(request).not.toHaveProperty("requirements");
     for (const field of ["className", "vig", "mnd", "end", "minStr", "minDex", "minInt", "minFai", "minArc", "lockStr", "lockDex", "lockInt", "lockFai", "lockArc"] as const) expect(request[field]).toBe(before[field]);
-    await expect(page.getByRole("button", { name: "Try an Uchigatana +3 example", exact: true })).toHaveAttribute("title", /Keeps your stats, minimums, locks and world settings/);
+    // What the example keeps is visible text beside the button, not only a tooltip.
+    await expect(page.getByRole("button", { name: "Try an Uchigatana +3 example", exact: true })).toHaveAccessibleDescription(/keeps your stats, minimums, locks and world settings/);
+    await expect(page.getByText(/keeps your stats, minimums, locks and world settings/)).toBeVisible();
     if (conflict === "locks") await expect(page.getByText(/No legal Uchigatana \+3 build fits your retained character constraints/)).toBeVisible();
   });
 }
@@ -206,7 +223,7 @@ test("a delta that rounds to 0.0 reads as no change", async ({ page }) => {
   });
   await page.locator(".result-row").first().click();
   await page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true }).click();
-  const arDelta = page.getByRole("table", { name: "Primary deltas versus baseline" }).getByRole("row").nth(1).getByRole("cell").first();
-  await expect(arDelta).toHaveText("0.0");
+  const arDelta = page.getByRole("table", { name: "AR and bleed vs. baseline" }).getByRole("row").nth(2).getByRole("cell").first();
+  await expect(arDelta.locator(".delta-change")).toHaveText("No change");
   await expect(arDelta).not.toHaveClass(/positive|negative/);
 });

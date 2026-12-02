@@ -1,12 +1,18 @@
 import { RotateCcw, Sparkles } from "lucide-react";
-import { useId } from "react";
+import { useId, useState } from "react";
 import { AowSelect } from "../../lib/AowSelect";
-import { COMBAT_STATS, hasCombatStatLocks, statLine, statLockLine } from "../../lib/combat-stats";
+import { COMBAT_STATS, hasCombatStatLocks, statLine, statLocksAt } from "../../lib/combat-stats";
 import { objectiveHint, objectiveLabel } from "../../lib/objectives";
-import { CheckboxMultiSelect, SearchableSelect, openOption } from "../../lib/SearchableSelect";
+import {
+  DEFAULT_STANCE_MOVE, MAX_MIN_AR, MAX_MIN_BLEED_BUILDUP, MAX_MIN_STANCE, MIN_AR_OBJECTIVE, NO_REQUIREMENTS, requirementsAreEmpty,
+  requirementsError, requirementsPatch, STANCE_MOVE_OPTIONS, StanceMoveChoice, stanceMoveFromKey, stanceMoveKey,
+} from "../../lib/requirements";
+import { PickerViews, SearchableSelect, openOption } from "../../lib/SearchableSelect";
 import { classLabel, classOptions, clearTypeAndAffinityFilters, replaceFilterEntries, upgradeCapPatch } from "../../lib/session";
 import { useDesktopStore } from "../../lib/state";
-import { CatalogDto, FilterDimensionDto, ObjectiveId, OptimizeRequestDto, WeaponProfileDto } from "../../lib/types";
+import {
+  CatalogDto, FilterDimensionDto, ObjectiveId, OptimizeRequestDto, SearchRequirementsDto, WeaponProfileDto,
+} from "../../lib/types";
 import { DraftNumberInput } from "./DraftNumberInput";
 import { SearchRunner } from "./useSearchRunner";
 
@@ -26,37 +32,86 @@ export function selectedFilterIds(
   return legacy ? [legacy.id] : [];
 }
 
-function somberFilterLabel(value: string): string {
+/** The reinforcement choices, named the same in the Loadout and Compare editors. */
+export function reinforcementLabel(value: string): string {
+  if (value === "all") return "All";
+  if (value === "standard_only") return "Standard (Smithing)";
+  if (value === "somber_only") return "Somber";
   return value
     .split("_")
-    .map((word) => `${word.slice(0, 1).toUpperCase()}${word.slice(1)}`)
+    .map((word, index) => index === 0 ? `${word.slice(0, 1).toUpperCase()}${word.slice(1)}` : word)
     .join(" ");
 }
 
-export function ClassEditor({ catalog, request, fixedStats, applyClass, onOptimize, onReset }: {
+export const REINFORCEMENT_VALUES = ["all", "standard_only", "somber_only"] as const;
+
+export function ReinforcementChoices({ name, values, value, onChange }: {
+  /** The group's accessible name; the visible caption is always "Reinforcement". */
+  name: string;
+  values: readonly string[];
+  /** The active choice, or null when a stored state matches none of them. */
+  value: string | null;
+  onChange: (value: string) => void;
+}) {
+  const captionId = useId();
+  return (
+    <div className="editor-field editor-span">
+      <span className="field-label" id={captionId}>Reinforcement</span>
+      <div className="segmented" role="group" aria-label={name}>
+        {values.map((choice) => (
+          <button
+            type="button"
+            key={choice}
+            className={value === choice ? "active" : ""}
+            aria-pressed={value === choice}
+            onClick={() => onChange(choice)}
+          >
+            {reinforcementLabel(choice)}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** A finished "Find lowest-level starting class": the class it chose and the level it reached. */
+export interface ClassResult {
+  className: string;
+  level: number;
+}
+
+export function ClassEditor({ catalog, request, fixedStats, applyClass, onOptimize, onReset, result }: {
   catalog: CatalogDto | null;
   request: OptimizeRequestDto;
   fixedStats: boolean;
   applyClass: (className: string) => void;
   onOptimize: () => void;
   onReset: () => void;
+  /** Shown while the query still has the class and level the action chose. */
+  result: ClassResult | null;
 }) {
-  // A profile with class budgets lets Custom stats switch to a class, or Optimize class pick one.
+  // A profile with class budgets lets Custom stats switch to a class, or the action pick one.
   const noClasses = catalog?.dataManifest.capabilities.classBudget === false;
   const noteId = useId();
   return (
     <div className="editor-body">
       <SearchableSelect
-        label="Class"
+        label="Starting class"
         disabled={noClasses}
         value={request.className}
         options={classOptions(catalog).map((entry) => ({ value: entry.name, label: classLabel(catalog, entry.name) }))}
         onChange={(value) => value && applyClass(value)}
       />
-      <div className="editor-actions">
-        <button type="button" onClick={onOptimize} disabled={noClasses} aria-describedby={noClasses ? noteId : undefined} title="Choose the lowest required level for all eight entered stats">
+      <div className="editor-actions stacked">
+        <button
+          type="button"
+          onClick={onOptimize}
+          disabled={noClasses}
+          aria-describedby={noClasses ? noteId : undefined}
+          title="Pick the starting class that reaches all eight entered stats at the lowest level"
+        >
           <Sparkles size={14} aria-hidden="true" />
-          Optimize class
+          Find lowest-level starting class
         </button>
         <button
           type="button"
@@ -72,18 +127,66 @@ export function ClassEditor({ catalog, request, fixedStats, applyClass, onOptimi
           ? "This profile uses the entered stats exactly, so there is no starting class."
           : fixedStats
             ? "Custom stats uses the entered stats exactly. Choose a class to plan by Rune Level."
-            : "Changing class resets all eight stats to its base values."}
+            : "Changing class keeps your entered stats, raising any below its base values. Reset stats sets all eight to the base values."}
+      </p>
+      {/* Mounted while empty, so the result is announced when it appears. */}
+      <div className="class-result" role="status">
+        {result ? (
+          <div className="editor-readout">
+            <span>Lowest level for these stats</span>
+            <strong>{classLabel(catalog, result.className)}, level {result.level}</strong>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function HandednessEditor({ twoHanding, patchRequest, close }: {
+  twoHanding: boolean;
+  patchRequest: Patch;
+  close: () => void;
+}) {
+  const noteId = useId();
+  return (
+    <div className="editor-body">
+      <div className="segmented" role="group" aria-label="Handedness" aria-describedby={noteId}>
+        {([false, true] as const).map((option) => (
+          <button
+            key={String(option)}
+            type="button"
+            className={twoHanding === option ? "active" : ""}
+            aria-pressed={twoHanding === option}
+            onClick={() => {
+              patchRequest({ twoHanding: option });
+              close();
+            }}
+          >
+            {handednessLabel(option)}
+          </button>
+        ))}
+      </div>
+      <p className="editor-note" id={noteId}>
+        Two-handing counts Strength as 1.5x for weapon requirements and scaling, where the weapon allows it.
       </p>
     </div>
   );
 }
 
-export function ObjectiveEditor({ objectives, objective, patchRequest, close }: {
+export function handednessLabel(twoHanding: boolean): string {
+  return twoHanding ? "Two-handed" : "One-handed";
+}
+
+export function ObjectiveEditor({ objectives, objective, patchRequest, close, onMaxArWithBleed }: {
   objectives: ObjectiveId[];
   objective: ObjectiveId;
   patchRequest: Patch;
   close: () => void;
+  /** Ranks by Max AR and opens the minimum bleed field; absent where the profile has no bleed data. */
+  onMaxArWithBleed?: () => void;
 }) {
+  const shortcutHintId = useId();
+  const offerShortcut = onMaxArWithBleed && objectives.includes(MIN_AR_OBJECTIVE) && objectives.includes("max_ar_plus_bleed");
   return (
     <div className="editor-body">
       <div className="segmented editor-choices" role="group" aria-label="Ranking objective">
@@ -104,6 +207,109 @@ export function ObjectiveEditor({ objectives, objective, patchRequest, close }: 
           </button>
         ))}
       </div>
+      {offerShortcut ? (
+        <div className="editor-shortcut">
+          <button type="button" className="secondary-button" aria-describedby={shortcutHintId} onClick={onMaxArWithBleed}>
+            Max AR with minimum bleed
+          </button>
+          <small className="editor-note" id={shortcutHintId}>Ranks by AR among builds that reach a bleed buildup you set.</small>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** The fields of the Build requirements editor that other controls can focus. */
+export const REQUIREMENT_FIELD_IDS = { minBleed: "requirement-min-bleed" } as const;
+
+export function RequirementsEditor({ request, patchRequest, statusBuildup }: {
+  request: OptimizeRequestDto;
+  patchRequest: Patch;
+  /** Whether the profile models bleed buildup. */
+  statusBuildup: boolean;
+}) {
+  const requirements = request.requirements ?? NO_REQUIREMENTS;
+  const arAvailable = request.objective === MIN_AR_OBJECTIVE;
+  const error = requirementsError(request);
+  // The move a stance minimum would use, kept while no minimum is set.
+  const [move, setMove] = useState<StanceMoveChoice>(DEFAULT_STANCE_MOVE);
+  const stanceMove = requirements.stance ?? move;
+  const bleedNoteId = useId();
+  const arNoteId = useId();
+  const stanceNoteId = useId();
+  const errorId = useId();
+  const patch = (next: Partial<SearchRequirementsDto>) => patchRequest(requirementsPatch(request, next));
+  return (
+    <div className="editor-body requirements-editor">
+      <p className="editor-note">Search ranks only builds that meet every requirement. 0 means none.</p>
+      <label id={REQUIREMENT_FIELD_IDS.minBleed}>
+        Minimum bleed buildup
+        <DraftNumberInput
+          min={0}
+          max={MAX_MIN_BLEED_BUILDUP}
+          value={requirements.minBleedBuildup ?? 0}
+          disabled={!statusBuildup && requirements.minBleedBuildup === null}
+          describedBy={bleedNoteId}
+          onCommit={(value) => patch({ minBleedBuildup: value || null })}
+        />
+      </label>
+      <small className="editor-note" id={bleedNoteId}>
+        {statusBuildup ? "Bleed buildup per hit, as Build detail lists it." : "Unavailable: this profile has no status buildup data."}
+      </small>
+      <label>
+        Minimum AR
+        <DraftNumberInput
+          min={0}
+          max={MAX_MIN_AR}
+          value={requirements.minAr ?? 0}
+          // A minimum set before the objective changed stays editable, so it can be removed.
+          disabled={!arAvailable && requirements.minAr === null}
+          describedBy={[arNoteId, error ? errorId : null].filter(Boolean).join(" ")}
+          onCommit={(value) => patch({ minAr: value || null })}
+        />
+      </label>
+      <small className="editor-note" id={arNoteId}>
+        {arAvailable ? "Total attack rating." : `Available with ${objectiveLabel(MIN_AR_OBJECTIVE)}, where AR is the ranking score.`}
+      </small>
+      {error ? <p className="editor-error" id={errorId} role="alert">{error}. Set it to 0 or rank by {objectiveLabel(MIN_AR_OBJECTIVE)}.</p> : null}
+      <div className="editor-pair">
+        <label>
+          Stance move
+          <select
+            value={stanceMoveKey(stanceMove)}
+            onChange={(event) => {
+              const next = stanceMoveFromKey(event.target.value);
+              if (!next) return;
+              setMove(next);
+              if (requirements.stance) patch({ stance: { ...next, min: requirements.stance.min } });
+            }}
+          >
+            {STANCE_MOVE_OPTIONS.map((option) => <option key={stanceMoveKey(option)} value={stanceMoveKey(option)}>{option.label}</option>)}
+          </select>
+        </label>
+        <label>
+          Minimum stance
+          <DraftNumberInput
+            min={0}
+            max={MAX_MIN_STANCE}
+            value={requirements.stance?.min ?? 0}
+            // Some moves list fractional stance damage, such as 10.175.
+            decimals={3}
+            describedBy={stanceNoteId}
+            onCommit={(value) => patch({ stance: value ? { stanceMove: stanceMove.stanceMove, twoHanded: stanceMove.twoHanded, min: value } : null })}
+          />
+        </label>
+      </div>
+      <small className="editor-note" id={stanceNoteId}>Listed stance damage of the move with every hit landing. Weapons that list none are left out.</small>
+      <button
+        type="button"
+        className="editor-reset"
+        disabled={requirementsAreEmpty(request.requirements)}
+        onClick={() => patchRequest(requirementsPatch(request, null))}
+      >
+        <RotateCcw size={14} aria-hidden="true" />
+        Clear all requirements
+      </button>
     </div>
   );
 }
@@ -129,78 +335,126 @@ export function LoadoutEditor({ catalog, request, patchRequest, runner, loadoutS
     .map((option) => option.label) ?? [];
   const aowAffinity = selectedAffinityNames.length === 1 ? selectedAffinityNames[0] : request.affinity;
   const filtersActive = weaponFiltersActive(request);
+  const typeOptions = typeDimension?.options.map((option) => ({ value: option.id, label: option.label, count: option.count })) ?? [];
+  const typeLabels = (ids: string[]) => typeOptions.filter((option) => ids.includes(option.value)).map((option) => option.label);
+  // Ranked rows are the only place the browser learns a weapon's type.
+  const knownWeaponType = useDesktopStore((state) => request.weaponName
+    ? state.rows.find((row) => row.weaponName === request.weaponName)?.weaponTypeName
+      ?? (state.selected?.weaponName === request.weaponName ? state.selected.weaponTypeName : undefined)
+    : undefined);
+  const typeConflict = request.weaponName
+    ? weaponTypeConflict(knownWeaponType, typeOptions.map((option) => option.label), typeLabels(selectedTypeIds), typeLabels(excludedTypeIds))
+    : null;
+  const conflictId = useId();
   return (
-    <div className="editor-body editor-grid">
-      <SearchableSelect
-        label="Weapon"
-        value={request.weaponName}
-        placeholder="Any weapon"
-        options={[openOption(), ...(catalog?.weaponNames ?? []).map((name) => ({ value: name, label: name }))]}
-        onChange={(weaponName) => {
-          patchRequest(weaponPatch(request, weaponName));
-          runner.markManualWeapon();
-        }}
-      />
-      <CheckboxMultiSelect
-        label="Weapon Type"
-        values={selectedTypeIds}
-        excludedValues={excludedTypeIds}
-        options={typeDimension?.options.map((option) => ({ value: option.id, label: option.label, count: option.count })) ?? []}
-        onChange={(values, excludedValues) => patchRequest({
-          weaponTypeKey: null,
-          weaponName: null,
-          aowName: null,
-          filters: { version: 1, entries: replaceFilterEntries(request.filters.entries, "weapon_type", values, excludedValues) },
-        })}
-      />
-      <CheckboxMultiSelect
-        label="Affinity"
-        values={selectedAffinityIds}
-        excludedValues={excludedAffinityIds}
-        options={affinityDimension?.options.map((option) => ({ value: option.id, label: option.label, count: option.count })) ?? []}
-        onChange={(values, excludedValues) => patchRequest({
-          affinity: null,
-          aowName: null,
-          filters: { version: 1, entries: replaceFilterEntries(request.filters.entries, "affinity", values, excludedValues) },
-        })}
-      />
-      <AowSelect
-        label="AoW"
-        profileId={request.profileId}
-        weaponName={request.weaponName}
-        affinity={aowAffinity}
-        catalogNames={catalog?.aowNames}
-        value={request.aowName}
-        onChange={(aowName) => patchRequest({ aowName })}
-        defaultNativeSkill={loadoutSelectionRevision === runner.manualWeaponPickRevision}
-        onWeaponResolved={runner.clearManualWeapon}
-      />
-      {separateUpgradeCaps ? (
-        <div className="segmented editor-span" role="group" aria-label="Reinforcement">
-          {(catalog?.somberFilters ?? []).map((value) => (
+    <PickerViews
+      className="editor-body editor-grid"
+      pickers={[
+        {
+          key: "type",
+          label: "Weapon type",
+          emptyLabel: "Any weapon type",
+          values: selectedTypeIds,
+          excludedValues: excludedTypeIds,
+          options: typeOptions,
+          // The chosen weapon and skill stay; a type filter that leaves the weapon out says so below.
+          onChange: (values, excludedValues) => patchRequest({
+            weaponTypeKey: null,
+            filters: { version: 1, entries: replaceFilterEntries(request.filters.entries, "weapon_type", values, excludedValues) },
+          }),
+        },
+        {
+          key: "affinity",
+          label: "Affinity",
+          emptyLabel: "Any affinity",
+          values: selectedAffinityIds,
+          excludedValues: excludedAffinityIds,
+          options: affinityDimension?.options.map((option) => ({ value: option.id, label: option.label, count: option.count })) ?? [],
+          onChange: (values, excludedValues) => patchRequest({
+            affinity: null,
+            aowName: null,
+            filters: { version: 1, entries: replaceFilterEntries(request.filters.entries, "affinity", values, excludedValues) },
+          }),
+        },
+      ]}
+    >
+      {(field) => <>
+        <SearchableSelect
+          label="Weapon"
+          value={request.weaponName}
+          placeholder="Any weapon"
+          options={[openOption(), ...(catalog?.weaponNames ?? []).map((name) => ({ value: name, label: name }))]}
+          onChange={(weaponName) => {
+            patchRequest(weaponPatch(request, weaponName));
+            runner.markManualWeapon();
+          }}
+        />
+        {field("type")}
+        {field("affinity")}
+        <AowSelect
+          label="Ash of War"
+          profileId={request.profileId}
+          weaponName={request.weaponName}
+          affinity={aowAffinity}
+          catalogNames={catalog?.aowNames}
+          value={request.aowName}
+          onChange={(aowName) => patchRequest({ aowName })}
+          defaultNativeSkill={loadoutSelectionRevision === runner.manualWeaponPickRevision}
+          onWeaponResolved={runner.clearManualWeapon}
+        />
+        {typeConflict ? (
+          <div className="editor-span loadout-conflict" role="status">
+            <p className="editor-note" id={conflictId}>
+              {typeConflict === "conflict"
+                ? `${request.weaponName} is a ${knownWeaponType}, which the weapon type filter leaves out, so Search will find nothing.`
+                : `${request.weaponName} stays chosen. If the weapon type filter leaves its type out, Search will find nothing.`}
+            </p>
             <button
               type="button"
-              key={value}
-              className={request.somberFilter === value ? "active" : ""}
-              aria-pressed={request.somberFilter === value}
-              onClick={() => patchRequest({ somberFilter: value })}
+              className="secondary-button"
+              aria-describedby={conflictId}
+              onClick={() => patchRequest({ weaponName: null, aowName: null })}
             >
-              {somberFilterLabel(value)}
+              Clear weapon and skill
             </button>
-          ))}
-        </div>
-      ) : null}
-      <button
-        type="button"
-        className="editor-reset"
-        disabled={!filtersActive}
-        onClick={() => patchRequest(resetWeaponFiltersPatch(request))}
-      >
-        <RotateCcw size={14} aria-hidden="true" />
-        Reset weapon filters
-      </button>
-    </div>
+          </div>
+        ) : null}
+        {separateUpgradeCaps ? (
+          <ReinforcementChoices
+            name="Reinforcement"
+            values={catalog?.somberFilters ?? REINFORCEMENT_VALUES}
+            value={request.somberFilter}
+            onChange={(somberFilter) => patchRequest({ somberFilter })}
+          />
+        ) : null}
+        <button
+          type="button"
+          className="editor-reset"
+          disabled={!filtersActive}
+          onClick={() => patchRequest(resetWeaponFiltersPatch(request))}
+        >
+          <RotateCcw size={14} aria-hidden="true" />
+          Reset weapon filters
+        </button>
+      </>}
+    </PickerViews>
   );
+}
+
+/**
+ * Whether a chosen weapon survives the weapon type filter: "conflict" when its known type is
+ * left out, "unknown" when a filter is set but the type is not known (or not a catalog label).
+ */
+export function weaponTypeConflict(
+  weaponType: string | undefined,
+  catalogTypes: readonly string[],
+  included: readonly string[],
+  excluded: readonly string[],
+): "conflict" | "unknown" | null {
+  if (!included.length && !excluded.length) return null;
+  if (!weaponType || !catalogTypes.includes(weaponType)) return "unknown";
+  const leftOut = excluded.includes(weaponType) || (included.length > 0 && !included.includes(weaponType));
+  return leftOut ? "conflict" : null;
 }
 
 export function UpgradeEditor({ request, patchRequest, separateUpgradeCaps, standardUpgradeLimit, somberUpgradeLimit, weaponProfile }: {
@@ -217,7 +471,7 @@ export function UpgradeEditor({ request, patchRequest, separateUpgradeCaps, stan
       {separateUpgradeCaps ? (
         <div className="editor-pair">
           <label>
-            Standard Upgrade
+            Standard upgrade
             <DraftNumberInput
               min={0}
               max={standardUpgradeLimit}
@@ -226,7 +480,7 @@ export function UpgradeEditor({ request, patchRequest, separateUpgradeCaps, stan
             />
           </label>
           <label>
-            Somber Upgrade
+            Somber upgrade
             <DraftNumberInput
               min={0}
               max={somberUpgradeLimit}
@@ -238,7 +492,7 @@ export function UpgradeEditor({ request, patchRequest, separateUpgradeCaps, stan
       ) : (
         <>
           <label>
-            Weapon Upgrade
+            Weapon upgrade
             <DraftNumberInput
               min={0}
               max={standardUpgradeLimit}
@@ -271,10 +525,16 @@ export function UpgradeEditor({ request, patchRequest, separateUpgradeCaps, stan
       <div className="editor-readout">
         <span>
           {separateUpgradeCaps
-            ? weaponProfile ? weaponProfile.isSomber ? "Selected Somber cap" : "Selected Standard cap" : "Profile upgrade limit"
+            ? weaponProfile ? weaponProfile.isSomber ? "Selected Somber cap" : "Selected Standard cap" : "Profile upgrade limits"
             : "Selected Convergence cap"}
         </span>
-        <strong>{request.weaponName && !weaponProfile ? "Unavailable" : `+${weaponProfile?.maxUpgrade ?? standardUpgradeLimit}`}</strong>
+        {/* With no weapon chosen, both paths apply: neither limit alone describes the search. */}
+        <strong>
+          {request.weaponName && !weaponProfile ? "Unavailable"
+            : weaponProfile ? `+${weaponProfile.maxUpgrade}`
+            : separateUpgradeCaps ? `+${standardUpgradeLimit} standard / +${somberUpgradeLimit} somber`
+            : `+${standardUpgradeLimit}`}
+        </strong>
       </div>
       <p className="editor-note">
         {request.exactUpgrade
@@ -292,7 +552,6 @@ export function ScalingEditor({ request, patchRequest, attackMultipliers }: {
   attackMultipliers: readonly number[];
 }) {
   const attack = attackMultipliers[request.scadutreeLevel];
-  const levelNoteId = useId();
   return (
     <div className="editor-body">
       <label className="toggle-line" title="Apply Shadow of the Erdtree Scadutree Blessing attack scaling">
@@ -301,20 +560,26 @@ export function ScalingEditor({ request, patchRequest, attackMultipliers }: {
           checked={request.dlcScaling}
           onChange={(event) => patchRequest({ dlcScaling: event.target.checked })}
         />
-        DLC Scaling
+        DLC scaling
       </label>
-      <label>
-        Scadutree Level
-        <DraftNumberInput
-          min={0}
-          max={attackMultipliers.length - 1}
-          value={request.scadutreeLevel}
-          disabled={!request.dlcScaling}
-          describedBy={request.dlcScaling ? undefined : levelNoteId}
-          onCommit={(scadutreeLevel) => patchRequest({ scadutreeLevel })}
-        />
-      </label>
-      {request.dlcScaling ? null : <small className="editor-note" id={levelNoteId}>Turn on DLC Scaling to set the blessing level.</small>}
+      {/* The level only exists while DLC scaling is on, so nothing looks editable that is not. */}
+      {request.dlcScaling ? (
+        <label>
+          Scadutree Blessing level
+          <DraftNumberInput
+            min={0}
+            max={attackMultipliers.length - 1}
+            value={request.scadutreeLevel}
+            onCommit={(scadutreeLevel) => patchRequest({ scadutreeLevel })}
+          />
+        </label>
+      ) : (
+        <div className="editor-readout">
+          <span>Scadutree Blessing</span>
+          <strong>Off</strong>
+          <small>Turn on DLC scaling to set the blessing level.</small>
+        </div>
+      )}
       {request.dlcScaling && attack !== undefined ? (
         <div className="editor-readout" title="Outgoing damage multiplier and equivalent incoming damage reduction from the selected blessing level">
           <span>Shadow Realm</span>
@@ -330,10 +595,11 @@ export function ResultsEditor({ request, patchRequest }: {
   request: OptimizeRequestDto;
   patchRequest: Patch;
 }) {
+  const noteId = useId();
   return (
     <div className="editor-body">
       <label>
-        Top Results
+        Top results
         <DraftNumberInput
           min={1}
           max={50}
@@ -341,7 +607,7 @@ export function ResultsEditor({ request, patchRequest }: {
           onCommit={(topK) => patchRequest({ topK })}
         />
       </label>
-      <div className="segmented" role="group" aria-label="Result grouping">
+      <div className="segmented" role="group" aria-label="Result grouping" aria-describedby={noteId}>
         {(["automatic", "weapon", "loadout"] as const).map((grouping) => (
           <button
             type="button"
@@ -354,7 +620,10 @@ export function ResultsEditor({ request, patchRequest }: {
           </button>
         ))}
       </div>
-      <p className="editor-note">Per weapon keeps the best setup of each weapon; per loadout ranks every setup.</p>
+      <p className="editor-note" id={noteId}>
+        Auto keeps one row per weapon, or ranks every setup once a weapon is chosen. Per weapon keeps the best
+        setup of each weapon; per loadout ranks every setup.
+      </p>
     </div>
   );
 }
@@ -369,56 +638,93 @@ export function LimitsEditor({ request, patchRequest, fixedStats, lockedStatMode
 }) {
   const setLockedStatMode = useDesktopStore((state) => state.setLockedStatMode);
   const savedCoverageFilters = request.filters.entries.filter((entry) => entry.dimension === "coverage");
-  const modeNoteId = useId();
-  const locksReadoutId = useId();
+  const minimumsId = useId();
+  const exactId = useId();
+  const exactNoteId = useId();
+  const pinned = COMBAT_STATS.filter((stat) => request[stat.lock] !== null);
+  const locksExist = !fixedStats && hasCombatStatLocks(request);
+  // With nothing pinned the toggle would search exactly as without it, so it waits for a pin.
+  const toggleDisabled = fixedStats || (!locksExist && !lockedStatMode);
   return (
     <div className="editor-body">
-      <p className="editor-note" id={modeNoteId}>
-        {fixedStats
-          ? "Search uses the entered combat stats exactly. Minimum floors do not redistribute stats."
-          : "Optional. Leave open to let the search choose every stat."}
-      </p>
-      <div className="editor-floors">
-        {COMBAT_STATS.map(({ label, minimum: key }) => (
-          <label key={key}>
-            Min {label}
-            <DraftNumberInput
-              min={0}
-              max={99}
-              value={request[key]}
-              onCommit={(value) => patchRequest({ [key]: value })}
-            />
-          </label>
-        ))}
-      </div>
-      <label className="toggle-line" title="Search with the stats set by Lock stats to this build">
-        <input
-          type="checkbox"
-          checked={fixedStats || lockedStatMode}
-          disabled={fixedStats}
-          aria-describedby={fixedStats ? modeNoteId : undefined}
-          onChange={(event) => setLockedStatMode(event.target.checked)}
-        />
-        {fixedStats ? "Use entered combat stats exactly" : "Use stat locks"}
-      </label>
-      <div className="editor-readout">
-        <span>Stat locks</span>
-        <strong id={locksReadoutId}>
+      <section className="limits-group" aria-labelledby={minimumsId}>
+        <h3 id={minimumsId}>Minimum stats</h3>
+        <p className="editor-note">
           {fixedStats
-            ? statLine(request, " ")
-            : exactLocksActive ? statLockLine(request) : "None: every stat is free"}
-        </strong>
-        {exactLocksActive ? <small>Changing class or loadout keeps these locks and may make the query incompatible.</small> : null}
-      </div>
-      <button
-        className="clear-locks"
-        type="button"
-        disabled={fixedStats || !hasCombatStatLocks(request)}
-        aria-describedby={fixedStats ? modeNoteId : hasCombatStatLocks(request) ? undefined : locksReadoutId}
-        onClick={onClearLocks}
-      >
-        Clear stat locks
-      </button>
+            ? "Search uses the entered combat stats exactly, so minimums do not move any stat."
+            : "Search never puts a stat below its minimum. 0 means no minimum."}
+        </p>
+        <div className="editor-floors">
+          {COMBAT_STATS.map(({ label, minimum: key }) => (
+            <label key={key}>
+              <span><span className="sr-only">Minimum </span>{label}</span>
+              <DraftNumberInput
+                min={0}
+                max={99}
+                value={request[key]}
+                onCommit={(value) => patchRequest({ [key]: value })}
+              />
+            </label>
+          ))}
+        </div>
+      </section>
+      <section className="limits-group" aria-labelledby={exactId}>
+        <h3 id={exactId}>Exact stats</h3>
+        <p className="editor-note" id={exactNoteId}>
+          {fixedStats
+            ? "Search uses the entered combat stats exactly."
+            : "Pin your entered stats, or use Lock stats on a ranked build to pin its stats. Search then keeps each pinned stat at that value."}
+        </p>
+        {fixedStats ? null : (
+          <button
+            type="button"
+            className="secondary-button"
+            title="Rank weapons for the STR, DEX, INT, FAI and ARC you entered, with no respec"
+            onClick={() => {
+              patchRequest(statLocksAt(request));
+              setLockedStatMode(true);
+            }}
+          >
+            Lock entered stats
+          </button>
+        )}
+        <label className="toggle-line" title="Search with the pinned stats">
+          <input
+            type="checkbox"
+            checked={fixedStats || lockedStatMode}
+            disabled={toggleDisabled}
+            aria-describedby={exactNoteId}
+            onChange={(event) => setLockedStatMode(event.target.checked)}
+          />
+          {fixedStats ? "Use entered combat stats exactly" : "Use exact stats"}
+        </label>
+        {fixedStats ? (
+          <div className="editor-readout">
+            <span>Entered stats</span>
+            <strong>{statLine(request, " ")}</strong>
+          </div>
+        ) : pinned.length ? (
+          <>
+            <ul className="pinned-stats" aria-label="Pinned stats">
+              {pinned.map((stat) => (
+                <li key={stat.key}><span>{stat.label}</span> <strong>{request[stat.lock]}</strong></li>
+              ))}
+            </ul>
+            <p className="editor-note">
+              {exactLocksActive
+                ? "Changing class or loadout keeps these exact stats and may leave no legal build."
+                : "Pinned but not used until Use exact stats is on."}
+            </p>
+          </>
+        ) : (
+          <p className="editor-note pinned-empty">No stats are pinned.</p>
+        )}
+        {locksExist ? (
+          <button className="secondary-button" type="button" onClick={onClearLocks}>
+            Clear exact stats
+          </button>
+        ) : null}
+      </section>
       {savedCoverageFilters.length > 0 ? (
         <section className="editor-section" aria-label="Saved profile filters">
           <strong>Saved profile filters</strong>
@@ -461,7 +767,7 @@ export function loadoutSummary(catalog: CatalogDto | null, request: OptimizeRequ
     request.weaponName ?? (types.length ? types.join(" + ") : legacyType ?? "Any weapon"),
     request.affinity ?? (affinities.length === 1 ? affinities[0] : affinities.length ? `${affinities.length} affinities` : null),
     request.aowName,
-    request.somberFilter !== "all" ? somberFilterLabel(request.somberFilter) : null,
+    request.somberFilter !== "all" ? reinforcementLabel(request.somberFilter) : null,
     excluded ? `${excluded} excluded` : null,
   ];
   return parts.filter(Boolean).join(", ");

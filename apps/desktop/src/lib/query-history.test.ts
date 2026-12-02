@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { describeStep, redoQuery, trackQueryHistory, undoQuery, useQueryHistory, withoutHistory } from "./query-history";
+import { requirementsPatch } from "./requirements";
 import { defaultRequest, useDesktopStore } from "./state";
 import type { CatalogDto, OptimizeRequestDto } from "./types";
 
@@ -26,11 +27,11 @@ const history = () => useQueryHistory.getState();
 it("undoes and redoes each edit and names it", () => {
   edit({ strStat: 40 });
   edit({ objective: "max_ar_plus_bleed" });
-  expect(history().past.map(describeStep)).toEqual(["STR 12 → 40", "Objective Max AR → Bleed, then AR"]);
+  expect(history().past.map(describeStep)).toEqual(["STR 12 → 40", "Objective Max AR → Max bleed buildup"]);
 
   undoQuery();
   expect(request().objective).toBe("max_ar");
-  expect(history().announcement).toBe("Undid Objective Max AR → Bleed, then AR");
+  expect(history().announcement).toBe("Undid Objective Max AR → Max bleed buildup");
   undoQuery();
   expect(request().strStat).toBe(12);
   expect(undoQuery()).toBeNull();
@@ -41,6 +42,27 @@ it("undoes and redoes each edit and names it", () => {
   edit({ dex: 20 });
   expect(history().future).toEqual([]);
   expect(history().past.map(describeStep)).toEqual(["STR 12 → 40", "DEX 15 → 20"]);
+});
+
+it("names a requirements edit, and treats empty requirements as none", () => {
+  edit({ requirements: { minBleedBuildup: null, minAr: null, stance: null } });
+  expect(history().past).toEqual([]);
+  edit({ requirements: { minBleedBuildup: 60, minAr: null, stance: { stanceMove: "charged_heavy", twoHanded: true, min: 40 } } });
+  expect(describeStep(history().past[0])).toBe("Requirements none → Bleed ≥ 60, 2H charged heavy stance ≥ 40");
+  undoQuery();
+  expect(request().requirements).toEqual({ minBleedBuildup: null, minAr: null, stance: null });
+});
+
+it("undoes added requirements back to none, and redoes them", () => {
+  edit(requirementsPatch(request(), { minBleedBuildup: 60 }));
+  expect(request().requirements).toEqual({ minBleedBuildup: 60, minAr: null, stance: null });
+  undoQuery();
+  expect(request().requirements).toBeUndefined();
+  expect(history().announcement).toBe("Undid Requirements none → Bleed ≥ 60");
+  redoQuery();
+  expect(request().requirements).toEqual({ minBleedBuildup: 60, minAr: null, stance: null });
+  edit(requirementsPatch(request(), null));
+  expect(request().requirements).toBeUndefined();
 });
 
 it("merges quick edits, including a lock and its mode, into one step", () => {

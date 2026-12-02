@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { ArrowLeft, ChevronRight } from "lucide-react";
+import { ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 
 export interface SelectOption {
   value: string | null;
@@ -198,119 +199,239 @@ export function openOption(label = "Any weapon"): SelectOption {
   return { value: null, label };
 }
 
-export function CheckboxMultiSelect({
-  label,
-  values,
-  excludedValues = [],
-  options,
-  onChange,
-}: {
+/** One include/exclude filter that opens as its own view inside an editor. */
+export interface MultiSelectSpec {
+  key: string;
   label: string;
+  /** Shown when nothing is included or excluded, saying what the search does then. */
+  emptyLabel: string;
   values: string[];
-  excludedValues?: string[];
+  excludedValues: string[];
   options: MultiSelectOption[];
   onChange: (values: string[], excludedValues: string[]) => void;
+}
+
+export type FilterMode = "include" | "exclude" | null;
+
+/** Pressing a row's active choice again clears it; pressing the other choice switches to it. */
+export function nextFilterSelection(
+  options: readonly MultiSelectOption[],
+  values: readonly string[],
+  excludedValues: readonly string[],
+  value: string,
+  pressed: "include" | "exclude",
+): [string[], string[]] {
+  const included = new Set(values);
+  const excluded = new Set(excludedValues);
+  const current: FilterMode = included.has(value) ? "include" : excluded.has(value) ? "exclude" : null;
+  included.delete(value);
+  excluded.delete(value);
+  if (current !== pressed) (pressed === "include" ? included : excluded).add(value);
+  return [
+    options.filter((option) => included.has(option.value)).map((option) => option.value),
+    options.filter((option) => excluded.has(option.value)).map((option) => option.value),
+  ];
+}
+
+/** "Katana, Great Katana" and "Excluding Colossal Sword", or the empty label when neither applies. */
+export function filterSelectionSummary(spec: Pick<MultiSelectSpec, "emptyLabel" | "values" | "excludedValues" | "options">): {
+  included: string | null;
+  excluded: string | null;
+  empty: string | null;
+} {
+  const names = (ids: readonly string[]) => spec.options
+    .filter((option) => ids.includes(option.value))
+    .map((option) => option.label)
+    .join(", ");
+  const included = names(spec.values) || null;
+  const excluded = names(spec.excludedValues);
+  return {
+    included,
+    excluded: excluded ? `Excluding ${excluded}` : null,
+    empty: included || excluded ? null : spec.emptyLabel,
+  };
+}
+
+function SelectionSummary({ spec }: { spec: MultiSelectSpec }) {
+  const summary = filterSelectionSummary(spec);
+  return (
+    <>
+      {summary.empty ? <span>{summary.empty}</span> : null}
+      {summary.included ? <span>{summary.included}</span> : null}
+      {summary.excluded ? <span className="multi-select-excluded">{summary.excluded}</span> : null}
+    </>
+  );
+}
+
+// An editor whose include/exclude filters each open as a full view in place of the editor's
+// fields, with Back (or Escape) returning to the field that opened it.
+export function PickerViews({ className, pickers, children }: {
+  className: string;
+  pickers: MultiSelectSpec[];
+  children: (field: (key: string) => ReactNode) => ReactNode;
 }) {
   const id = useId();
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const searchRef = useRef<HTMLInputElement | null>(null);
-  const [open, setOpen] = useState(false);
+  const host = useRef<HTMLDivElement>(null);
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const returnFocusTo = useRef<string | null>(null);
+  const open = pickers.find((picker) => picker.key === openKey) ?? null;
+  const triggerId = (key: string) => `${id}-${key}-trigger`;
+
+  // Closing the surrounding editor also leaves the picker, so it reopens on its fields.
+  useEffect(() => {
+    const popover = host.current?.closest("[popover]");
+    if (!popover) return;
+    const onToggle = (event: Event) => {
+      if ((event as ToggleEvent).newState !== "closed") return;
+      returnFocusTo.current = null;
+      setOpenKey(null);
+    };
+    popover.addEventListener("toggle", onToggle);
+    return () => popover.removeEventListener("toggle", onToggle);
+  }, []);
+
+  useEffect(() => {
+    if (openKey !== null || returnFocusTo.current === null) return;
+    document.getElementById(triggerId(returnFocusTo.current))?.focus();
+    returnFocusTo.current = null;
+  });
+
+  function field(key: string) {
+    const spec = pickers.find((picker) => picker.key === key);
+    if (!spec) return null;
+    return (
+      <div className="multi-select-field" key={key}>
+        <span className="field-label" id={`${id}-${key}-label`}>{spec.label}</span>
+        <button
+          type="button"
+          className="multi-select-trigger"
+          id={triggerId(key)}
+          aria-labelledby={`${id}-${key}-label ${triggerId(key)}`}
+          onClick={() => setOpenKey(key)}
+        >
+          <span className="multi-select-summary"><SelectionSummary spec={spec} /></span>
+          <ChevronRight size={15} aria-hidden="true" />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div ref={host} className="picker-host">
+      <div className={className} hidden={open !== null}>{children(field)}</div>
+      {open ? (
+        <MultiSelectPicker
+          key={open.key}
+          spec={open}
+          onBack={() => {
+            returnFocusTo.current = open.key;
+            setOpenKey(null);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function MultiSelectPicker({ spec, onBack }: { spec: MultiSelectSpec; onBack: () => void }) {
+  const id = useId();
+  const search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  const selected = options.filter((option) => values.includes(option.value) || excludedValues.includes(option.value));
+  const { label, options, values, excludedValues, onChange } = spec;
   const matching = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
     return options.filter((option) => !needle || option.label.toLocaleLowerCase().includes(needle));
   }, [options, query]);
-  const filtered = matching.slice(0, 80);
+  const hasSelection = values.length > 0 || excludedValues.length > 0;
 
   useEffect(() => {
-    if (open) searchRef.current?.focus();
-  }, [open]);
+    search.current?.focus();
+  }, []);
 
-  function toggle(value: string) {
-    const included = new Set(values);
-    const excluded = new Set(excludedValues);
-    if (included.delete(value)) excluded.add(value);
-    else if (excluded.delete(value)) { /* neutral */ }
-    else included.add(value);
-    onChange(
-      options.filter((option) => included.has(option.value)).map((option) => option.value),
-      options.filter((option) => excluded.has(option.value)).map((option) => option.value),
-    );
-  }
-
-  function close() {
-    setOpen(false);
-    setQuery("");
+  function choose(value: string, pressed: "include" | "exclude") {
+    onChange(...nextFilterSelection(options, values, excludedValues, value, pressed));
   }
 
   return (
     <div
-      className="checkbox-multi-select"
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) close();
-      }}
+      className="picker-view"
+      role="group"
+      aria-labelledby={`${id}-title`}
+      // A click on a row name keeps focus here, so Escape still returns to the editor.
+      tabIndex={-1}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && open) {
-          event.preventDefault();
-          close();
-          triggerRef.current?.focus();
-        }
+        // Escape leaves the picker for the editor instead of closing the editor.
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        onBack();
       }}
     >
-      <span className="checkbox-multi-label" id={`${id}-label`}>{label}</span>
-      <button
-        ref={triggerRef}
-        type="button"
-        className="checkbox-multi-trigger"
-        id={`${id}-trigger`}
-        aria-labelledby={`${id}-label ${id}-trigger`}
-        aria-expanded={open}
-        aria-controls={`${id}-menu`}
-        onClick={() => setOpen((current) => !current)}
-      >
-        {selected.length ? (
-          <>
-            {selected.slice(0, 2).map((option) => (
-              <span className={`filter-chip${excludedValues.includes(option.value) ? " excluded" : ""}`} key={option.value}>
-                {excludedValues.includes(option.value) ? `Not ${option.label}` : option.label}
+      <div className="picker-head">
+        <button type="button" className="secondary-button picker-back" onClick={onBack}>
+          <ArrowLeft size={14} aria-hidden="true" />
+          Back
+        </button>
+        <h3 id={`${id}-title`}>{label}</h3>
+      </div>
+      <p className="picker-summary" aria-live="polite"><SelectionSummary spec={spec} /></p>
+      <input
+        ref={search}
+        type="search"
+        aria-label={`Search ${label.toLocaleLowerCase()}`}
+        aria-describedby={`${id}-count`}
+        value={query}
+        placeholder={`Search ${label.toLocaleLowerCase()}`}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      <ul className="picker-options" aria-label={label}>
+        {matching.map((option) => {
+          const mode: FilterMode = values.includes(option.value) ? "include" : excludedValues.includes(option.value) ? "exclude" : null;
+          return (
+            // The whole row includes or clears on click; its two buttons are the keyboard path.
+            <li
+              key={option.value}
+              data-mode={mode ?? "none"}
+              onClick={(event) => {
+                if (!(event.target as Element).closest("button")) choose(option.value, mode === "exclude" ? "exclude" : "include");
+              }}
+            >
+              <span className="picker-option-name">
+                {option.label}
+                {mode === "exclude" ? <span className="picker-option-state">Excluded</span> : null}
               </span>
-            ))}
-            {selected.length > 2 ? <span className="filter-chip">+{selected.length - 2}</span> : null}
-          </>
-        ) : <span className="checkbox-multi-placeholder">All</span>}
-      </button>
-      {open ? (
-        <div className="select-menu checkbox-select-menu" id={`${id}-menu`}>
-          <input
-            ref={searchRef}
-            type="search"
-            aria-label={`Search ${label}`}
-            value={query}
-            placeholder={`Search ${label.toLocaleLowerCase()}`}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-          <div className="checkbox-select-options" role="group" aria-label={label}>
-            {filtered.map((option) => (
-              <label key={option.value} data-mode={values.includes(option.value) ? "include" : excludedValues.includes(option.value) ? "exclude" : "neutral"}>
-                <input
-                  type="checkbox"
-                  checked={values.includes(option.value)}
-                  ref={(node) => { if (node) node.indeterminate = excludedValues.includes(option.value); }}
-                  onChange={() => toggle(option.value)}
-                />
-                <span>{option.label}</span>
-                {option.count === undefined ? null : <small>{option.count.toLocaleString()}</small>}
-              </label>
-            ))}
-            {filtered.length === 0 ? <small>No matches</small> : null}
-          </div>
-          <div className="checkbox-select-footer">
-            <small>{matching.length} {matching.length === 1 ? "match" : "matches"}</small>
-            {values.length || excludedValues.length ? <button type="button" onClick={() => onChange([], [])}>Clear all</button> : null}
-          </div>
-        </div>
-      ) : null}
+              {option.count === undefined ? null : <small className="picker-option-count">{option.count.toLocaleString()}</small>}
+              <span className="picker-option-actions" role="group" aria-label={option.label}>
+                <button
+                  type="button"
+                  className="picker-include"
+                  aria-label={`Include ${option.label}`}
+                  aria-pressed={mode === "include"}
+                  onClick={() => choose(option.value, "include")}
+                >
+                  Include
+                </button>
+                <button
+                  type="button"
+                  className="picker-exclude"
+                  aria-label={`Exclude ${option.label}`}
+                  aria-pressed={mode === "exclude"}
+                  onClick={() => choose(option.value, "exclude")}
+                >
+                  Exclude
+                </button>
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {matching.length === 0 ? <p className="editor-note">No matches</p> : null}
+      <div className="picker-footer">
+        <small id={`${id}-count`}>{matching.length} {matching.length === 1 ? "match" : "matches"}</small>
+        {hasSelection ? (
+          <button type="button" className="secondary-button" onClick={() => onChange([], [])}>Clear selections</button>
+        ) : null}
+      </div>
     </div>
   );
 }

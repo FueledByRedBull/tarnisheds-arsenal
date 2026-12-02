@@ -26,7 +26,7 @@ function catalog(profileId: "vanilla" | "convergence" = "vanilla"): CatalogDto {
       capabilities: { classBudget: vanilla, statusBuildup: true, aowDamage: vanilla, aowRoutes: vanilla },
       rules: { standardMaxUpgrade: vanilla ? 25 : 15, somberMaxUpgrade: vanilla ? 10 : 15, separateUpgradeCaps: vanilla,
         scadutreeScaling: vanilla, scadutreeAttackMultipliers: Array.from({ length: 21 }, (_, level) => 1 + level / 20),
-        zeroAttackElementUsesWeaponScaling: !vanilla, extendedScalingGrades: !vanilla },
+        zeroAttackElementUsesWeaponScaling: !vanilla, extendedScalingGrades: !vanilla, statusBuildupScales: vanilla },
     },
   };
 }
@@ -165,6 +165,19 @@ describe("palette search", () => {
     expect(ids("clear locks")).not.toContain("clear-locks");
     expect(ids("clear locks", context({ request: { ...defaultRequest, lockStr: 40 } }))).toContain("clear-locks");
     expect(ids("go to", context({ analysesAvailable: false })).filter((id) => id.startsWith("workspace-"))).toEqual(["workspace-rankings"]);
+  });
+
+  it("names actions as the editors do and still finds them by their earlier words", () => {
+    const locked = context({ request: { ...defaultRequest, lockStr: 40 } });
+    const labelOf = (query: string, id: string) => findCommands(query, locked).find((entry) => entry.id === id)?.label;
+    expect(labelOf("lowest-level", "optimize-class")).toBe("Find lowest-level starting class");
+    expect(labelOf("optimize class", "optimize-class")).toBe("Find lowest-level starting class");
+    expect(labelOf("exact stats", "locked-mode")).toBe("Use exact stats");
+    expect(labelOf("stat locks", "locked-mode")).toBe("Use exact stats");
+    expect(findCommands("exact stats", context({ lockedStatMode: true })).find((entry) => entry.id === "locked-mode")?.label).toBe("Stop using exact stats");
+    expect(labelOf("clear exact stats", "clear-locks")).toBe("Clear exact stats");
+    expect(labelOf("clear locks", "clear-locks")).toBe("Clear exact stats");
+    expect(labelOf("clear stat locks", "clear-locks")).toBe("Clear exact stats");
   });
 
   it("limits results and rebuilds filter commands for each request", () => {

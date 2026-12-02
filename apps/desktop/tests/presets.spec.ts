@@ -1,5 +1,8 @@
 import { expect, test } from "@playwright/test";
-import { chooseClass, openEditor, openSection } from "./editors";
+import { chooseClass, handednessToken, openEditor, openSection, setTwoHanding } from "./editors";
+
+// The button names the selected saved build: "Replace <name> with current setup".
+const REPLACE = /^Replace .+ with current setup$/;
 
 for (const outcome of ["cancelled", "failed"] as const) {
   test(`keeps the saved comparison when its upgrade series is ${outcome}`, async ({ page }) => {
@@ -77,7 +80,7 @@ for (const withPins of [false, true]) {
       return target && { weaponName: target.weaponName, affinity: target.affinity };
     })).toEqual(savedTarget);
     await openEditor(page, "Comparison filters");
-    await expect(page.getByRole("combobox", { name: "Compare Weapon", exact: true })).not.toHaveValue("Claymore");
+    await expect(page.getByRole("combobox", { name: "Compare weapon", exact: true })).not.toHaveValue("Claymore");
     const pins = await page.evaluate(async () => {
       const { useDesktopStore } = await import("/src/lib/state.ts");
       return useDesktopStore.getState().compareBench;
@@ -92,11 +95,11 @@ for (const withPins of [false, true]) {
     await page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true }).click();
     await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
     await openEditor(page, "Comparison filters");
-    await page.getByRole("checkbox", { name: "Smithing", exact: true }).uncheck();
-    await page.getByRole("checkbox", { name: "Somber", exact: true }).uncheck();
+    const reinforcement = page.getByRole("group", { name: "Compare reinforcement", exact: true });
+    await reinforcement.getByRole("button", { name: "Somber", exact: true }).click();
+    await reinforcement.getByRole("button", { name: "Standard (Smithing)", exact: true }).click();
     await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
-    await page.getByRole("checkbox", { name: "Smithing", exact: true }).check();
-    await page.getByRole("checkbox", { name: "Somber", exact: true }).check();
+    await reinforcement.getByRole("button", { name: "All", exact: true }).click();
     await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
     await expect(page.getByRole("group", { name: "Saved target", exact: true })).toHaveCount(0);
   });
@@ -116,7 +119,7 @@ test("rejects malformed comparison pins without importing them or disabling sear
   });
   const before = await page.evaluate(() => JSON.stringify(localStorage));
   await page.locator(".saved-build-import summary").click();
-  await page.getByRole("textbox", { name: "Import JSON or Share Text", exact: true }).fill(malformed);
+  await page.getByRole("textbox", { name: "Import JSON or share text", exact: true }).fill(malformed);
   await expect(page.getByRole("button", { name: "Import", exact: true })).toBeDisabled();
   await expect(page.getByText(/compareBench\[0\] must be a build/)).toBeVisible();
   expect(await page.evaluate(() => JSON.stringify(localStorage))).toBe(before);
@@ -148,12 +151,12 @@ for (const stale of [false, true]) {
     const id = await saved.inputValue();
     await saved.selectOption("");
     await saved.selectOption(id);
-    await page.getByRole("checkbox", { name: "Two-handing", exact: true }).check();
+    await setTwoHanding(page, true);
     await page.evaluate(() => {
       Storage.prototype.setItem = () => { throw new DOMException("storage full", "QuotaExceededError"); };
     });
     await page.getByRole("button", { name: "Load", exact: true }).click();
-    await expect(page.getByRole("checkbox", { name: "Two-handing", exact: true })).not.toBeChecked();
+    await expect(handednessToken(page)).toHaveAccessibleName("Handedness: One-handed");
     await expect(page.locator(".result-row")).toHaveCount(1);
     await expect(page.getByText(stale ? /results recomputed on current game data \(saved on vanilla:4:old:old\)\./
       : /saved results verified on current data/)).toBeVisible();
@@ -183,7 +186,7 @@ test("loads only the inputs of a stale build whose weapon no longer exists", asy
   await saved.selectOption(id);
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByText("Saved results could not be verified. Inputs are loaded; the original saved record is unchanged.")).toBeVisible();
-  await expect(page.getByRole("checkbox", { name: "Two-handing", exact: true })).toBeChecked();
+  await expect(handednessToken(page)).toHaveAccessibleName("Handedness: Two-handed");
   await expect(page.locator(".result-row")).toHaveCount(0);
   expect(await page.evaluate(key => localStorage.getItem(key), stored.key)).toBe(stored.value);
 });
@@ -216,7 +219,7 @@ test("saving with result locks disabled keeps them disabled after loading", asyn
   await expect(page.getByText("4 ranked rows")).toBeVisible();
   await page.locator(".result-row").first().getByRole("button", { name: /^Lock / }).click();
   await openEditor(page, "Limits");
-  const locks = page.getByRole("checkbox", { name: "Use stat locks", exact: true });
+  const locks = page.getByRole("checkbox", { name: "Use exact stats", exact: true });
   await locks.uncheck();
   await openSection(page, "Saved Builds");
   await page.getByRole("button", { name: "Save new", exact: true }).click();
@@ -265,7 +268,7 @@ test("a Replace choice applies only to the pasted text it was made for", async (
     return JSON.parse(localStorage.getItem(key)!);
   });
   await page.locator(".saved-build-import summary").click();
-  const text = page.getByRole("textbox", { name: "Import JSON or Share Text", exact: true });
+  const text = page.getByRole("textbox", { name: "Import JSON or share text", exact: true });
   const conflict = page.getByRole("combobox", { name: "Conflict handling", exact: true });
   await text.fill(JSON.stringify(saved));
   await conflict.selectOption("replace");
@@ -300,7 +303,7 @@ test("Convergence saves, updates and reloads the displayed Custom stats", async 
   await page.getByRole("button", { name: "Save new", exact: true }).click();
   await expect(page.getByText("Saved Build Preset.", { exact: true })).toBeVisible();
   await page.getByRole("spinbutton", { name: "STR", exact: true }).fill("40");
-  await page.getByRole("button", { name: "Update selected", exact: true }).click();
+  await page.getByRole("button", { name: REPLACE }).click();
   const total = Number(await page.getByRole("textbox", { name: "Stat total", exact: true }).inputValue());
   const saved = await page.evaluate(() => {
     const key = Object.keys(localStorage).find((key) => key.startsWith("tarnisheds-arsenal.savedBuild.v2."))!;
@@ -324,7 +327,7 @@ test("Convergence saves, updates and reloads its class and level", async ({ page
   await page.getByRole("button", { name: "Save new", exact: true }).click();
   await expect(page.getByText("Saved Build Preset.", { exact: true })).toBeVisible();
   await page.getByRole("spinbutton", { name: "STR", exact: true }).fill("40");
-  await page.getByRole("button", { name: "Update selected", exact: true }).click();
+  await page.getByRole("button", { name: REPLACE }).click();
   const saved = await page.evaluate(() => {
     const key = Object.keys(localStorage).find((key) => key.startsWith("tarnisheds-arsenal.savedBuild.v2."))!;
     return JSON.parse(localStorage.getItem(key)!);
@@ -335,22 +338,22 @@ test("Convergence saves, updates and reloads its class and level", async ({ page
   await openSection(page, "Saved Builds");
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByRole("spinbutton", { name: "STR", exact: true })).toHaveValue("40");
-  await expect(page.getByRole("button", { name: "Class: Retainer" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Starting class: Retainer" })).toBeVisible();
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByText("4 ranked rows")).toBeVisible();
 });
 
-for (const action of ["Save new", "Update selected"]) {
+for (const action of ["Save new", "Replace"]) {
   test(`${action} discards solved rows after inputs change`, async ({ page }) => {
     await page.goto("/");
     await page.getByRole("button", { name: "Search", exact: true }).click();
     await expect(page.getByText("4 ranked rows")).toBeVisible();
     await page.locator(".result-row").first().getByRole("button", { name: /^Compare / }).click();
     await openSection(page, "Saved Builds");
-    if (action === "Update selected") await page.getByRole("button", { name: "Save new", exact: true }).click();
-    await page.getByRole("checkbox", { name: "Two-handing", exact: true }).check();
+    if (action === "Replace") await page.getByRole("button", { name: "Save new", exact: true }).click();
+    await setTwoHanding(page, true);
     await expect(page.getByText("Inputs changed", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: action, exact: true }).click();
+    await page.getByRole("button", { name: action === "Replace" ? REPLACE : action, exact: action !== "Replace" }).click();
     await expect(page.getByText(/Inputs only; rerun search for current results/)).toBeVisible();
     const saved = await page.evaluate(() => {
       const key = Object.keys(localStorage).find((key) => key.startsWith("tarnisheds-arsenal.savedBuild.v2."))!;
@@ -398,8 +401,8 @@ for (const action of ["delete", "edit", "profile", "update"]) {
       await page.getByRole("radio", { name: /Convergence/ }).click();
       await expect(page.getByText("Experimental model", { exact: true })).toBeVisible();
     } else {
-      await page.getByRole("checkbox", { name: "Two-handing", exact: true }).check();
-      if (action === "update") await page.getByRole("button", { name: "Update selected", exact: true }).click();
+      await setTwoHanding(page, true);
+      if (action === "update") await page.getByRole("button", { name: REPLACE }).click();
     }
     await page.evaluate(async () => {
       if (!(window as unknown as { migrationSignal: AbortSignal }).migrationSignal.aborted) {
@@ -416,7 +419,7 @@ for (const action of ["delete", "edit", "profile", "update"]) {
       expect(JSON.parse(saved!)).toMatchObject({ request: { twoHanding: true }, selectedBuild: null });
     } else {
       expect(JSON.parse(saved!)).toEqual(original);
-      if (action === "edit") await expect(page.getByRole("checkbox", { name: "Two-handing", exact: true })).toBeChecked();
+      if (action === "edit") await expect(handednessToken(page)).toHaveAccessibleName("Handedness: Two-handed");
       else await expect(page.getByRole("radio", { name: /Convergence/ })).toHaveAttribute("aria-checked", "true");
     }
     await expect(page.getByText(/Migrated Build Preset/)).toHaveCount(0);

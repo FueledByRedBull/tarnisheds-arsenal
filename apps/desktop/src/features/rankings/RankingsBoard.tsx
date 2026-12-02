@@ -1,12 +1,17 @@
-import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, CircleHelp, Download, LockKeyhole, Pin, RefreshCcw } from "lucide-react";
-import { memo, ReactNode, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Download, Info, LockKeyhole, Pin, RefreshCcw } from "lucide-react";
+import { memo, ReactNode, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { downloadText, rankingsCsvFilename, rankingsToCsv } from "../../lib/csv";
 import { activeMinimumCount, hasCombatStatLocks } from "../../lib/combat-stats";
 import { compactNumber, errorMessage, fixed1 } from "../../lib/format";
 import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel } from "../../lib/objectives";
-import { buildOptimizeRequest, rowFingerprint, upgradeCapPatch, usesFixedStats } from "../../lib/session";
+import { buildOptimizeRequest, CUSTOM_STATS_CLASS, rowFingerprint, upgradeCapPatch, usesFixedStats } from "../../lib/session";
+import { WORKSPACE_LOCK_REASON_ID, workspaceLockReason } from "../../lib/workspace-lock";
+import { resetWeaponFiltersPatch } from "../query-strip/QueryEditors";
 import { EASE_OUT, reducedMotion, settleRanking } from "../../lib/motion";
 import { RankedEntry, RankMovement, RankSortKey, rankMovements, sortRanked } from "../../lib/ranking-view";
+import {
+  formatStance, STANCE_MOVE_OPTIONS, StanceMoveChoice, stanceMoveFromKey, stanceMoveKey, stanceMoveLabel, stanceValue,
+} from "../../lib/requirements";
 import { useDesktopStore, useLoadedCatalog } from "../../lib/state";
 import { ObjectiveId, OptimizeRequestDto, SearchProgressDto, SolvedBuildDto } from "../../lib/types";
 import { lockRowAndSearch, runSearchFromStore, runSearchRequestForRows } from "../../lib/workflows";
@@ -25,9 +30,10 @@ const COLUMN_GUIDE = [
   ["stats", "Stats", "The combat stats this build uses."],
   ["ar", "AR", "Raw attack rating before enemy defense and negation. Build Detail splits it by damage type."],
   ["skill", "Skill damage", "Raw damage of one complete legal Ash of War route, with its first damaging hit. Native skills are the weapon's fixed skill."],
+  ["stance", "Stance", "Optional, chosen with Stance column: the move's listed stance damage with every hit landing. – means the weapon lists none."],
   ["score", "Objective", "The value the active ranking objective sorts by."],
   ["pin", "Pin (P)", "Adds the result to Compare as a target."],
-  ["lock", "Lock stats (L)", "Copies the result's loadout, upgrade, and combat stats into the next search as exact stat locks."],
+  ["lock", "Lock stats (L)", "Sets the next search's exact STR, DEX, INT, FAI and ARC to the result's stats and searches again."],
 ] as const;
 const guideId = (key: string) => `column-guide-${key}`;
 
@@ -65,12 +71,20 @@ export function RankingsBoard() {
   const [exportProgress, setExportProgress] = useState<SearchProgressDto | null>(null);
   const exportCache = useRef<{ signature: string; rows: SolvedBuildDto[] } | null>(null);
   const [sort, setSort] = useState<{ key: RankSortKey; reverse: boolean }>({ key: "rank", reverse: false });
+  const stanceColumn = useDesktopStore((state) => state.stanceColumn);
+  const setStanceColumn = useDesktopStore((state) => state.setStanceColumn);
+  const chooseStanceColumn = (key: string) => {
+    const move = stanceMoveFromKey(key);
+    setStanceColumn(move);
+    // Hiding the column returns a stance sort to rank order.
+    if (!move) setSort((current) => current.key === "stance" ? { key: "rank", reverse: false } : current);
+  };
   const [horizontalScroll, setHorizontalScroll] = useState({ overflow: false, left: false, right: false });
   const resultBoard = useRef<HTMLDivElement>(null);
   const aowSupported = aowModelSupported(catalog?.dataManifest);
   const rankedRows = useMemo(
-    () => sortRanked(rows, sort.key, sort.reverse, objective, aowSupported),
-    [aowSupported, objective, rows, sort],
+    () => sortRanked(rows, sort.key, sort.reverse, objective, aowSupported, stanceColumn ?? undefined),
+    [aowSupported, objective, rows, sort.key, sort.reverse, stanceColumn],
   );
   const movements = useMemo(
     () => rankMovements(rows, rankBaseline, objective, aowSupported),
@@ -81,8 +95,14 @@ export function RankingsBoard() {
     : (key === "rank") !== sort.reverse ? "ascending" as const : "descending" as const;
   // A column that would read "Unavailable" on every row says so once, in the header, instead.
   const skillColumn = rows.length === 0 || rows.some((row) => hasAowDamage(row, aowSupported));
-  const gridClass = `${objective !== "max_ar" ? "with-score" : ""} ${skillColumn ? "" : "no-skill"}`;
+  const gridClass = `${objective !== "max_ar" ? "with-score" : ""} ${skillColumn ? "" : "no-skill"} ${stanceColumn ? "with-stance" : ""}`;
   const { separateUpgradeCaps, scadutreeScaling: scadutreeAvailable, extendedScalingGrades } = catalog.dataManifest.rules;
+  const lockReason = workspaceLockReason({
+    classBudget: catalog.dataManifest.capabilities.classBudget,
+    customStats: request.className === CUSTOM_STATS_CLASS,
+    hasSelection: liveSelected !== null,
+    resultsStale,
+  });
 
   // Any input or profile change cancels an export; exportCsv cancels it on leaving Rankings.
   useEffect(() => () => exportController.current?.abort(), [catalog, request, lockedStatMode, searchGeneration]);
@@ -309,11 +329,17 @@ export function RankingsBoard() {
       ...upgradeCapPatch(separateUpgradeCaps, false, upgrade),
       exactUpgrade: true,
       objective: "max_ar",
+      requirements: undefined,
     });
     const completed = await runSearchFromStore();
     if (completed && useDesktopStore.getState().rows.length === 0) {
       pushNotice({ scope: "rankings", tone: "warning", message: `No legal ${weaponName} +${upgrade} build fits your retained character constraints. Review your stat locks, floors, and available level budget, then search again.` });
     }
+  }
+  // Clears what narrows the weapon pool (saved profile filters stay) and searches again.
+  function resetFiltersAndSearch() {
+    patchRequest(resetWeaponFiltersPatch(useDesktopStore.getState().request));
+    void runSearchFromStore();
   }
   // Offered only where the profile's data has the example's weapon and affinity.
   const starterExample = catalog.weaponNames.includes(STARTER_EXAMPLE.weaponName) && catalog.affinityNames.includes(STARTER_EXAMPLE.affinity)
@@ -330,35 +356,53 @@ export function RankingsBoard() {
     <section className="workspace-panel rankings-panel" ref={panel} data-offstage={shown ? undefined : ""}>
       <div className="workspace-header">
         <div>
-          <h1>Rankings</h1>
+          <div className="workspace-title-row">
+            <h1>Rankings</h1>
+            <Popover
+              label="Column guide"
+              trigger={<><Info size={13} aria-hidden="true" />Column guide</>}
+              triggerLabel="Column guide"
+              triggerClassName="help-trigger"
+              panelClassName="editor-panel column-guide-panel"
+            >
+              <dl className="editor-body column-guide">
+                {COLUMN_GUIDE.map(([key, term, definition]) => (
+                  <div key={key}><dt>{term}</dt><dd id={guideId(key)}>{definition}</dd></div>
+                ))}
+              </dl>
+            </Popover>
+          </div>
           {rows.length ? <span>{rows.length} ranked {rows.length === 1 ? "row" : "rows"}</span> : null}
           {isSearching ? <small id="export-search-hint">Export CSV is available when the search finishes.</small> : null}
           {skillColumn ? null : <small>Skill damage isn't modeled for these results.</small>}
+          {lockReason ? <small className="workspace-lock-reason" id={WORKSPACE_LOCK_REASON_ID}>{lockReason}</small> : null}
         </div>
         <div className="result-scroll-actions">
-          <Popover
-            label="Column guide"
-            trigger={<><CircleHelp size={15} aria-hidden="true" /><span>Column guide</span></>}
-            triggerLabel="Column guide"
-            triggerClassName="column-guide-trigger"
-            panelClassName="editor-panel column-guide-panel"
-          >
-            <dl className="editor-body column-guide">
-              {COLUMN_GUIDE.map(([key, term, definition]) => (
-                <div key={key}><dt>{term}</dt><dd id={guideId(key)}>{definition}</dd></div>
+          <label className="stance-column-picker">
+            Stance column
+            <select
+              value={stanceColumn ? stanceMoveKey(stanceColumn) : ""}
+              aria-describedby={guideId("stance")}
+              onChange={(event) => chooseStanceColumn(event.target.value)}
+            >
+              <option value="">Hidden</option>
+              {STANCE_MOVE_OPTIONS.map((option) => (
+                <option key={stanceMoveKey(option)} value={stanceMoveKey(option)}>{option.label}</option>
               ))}
-            </dl>
-          </Popover>
+            </select>
+          </label>
           <button
             type="button"
+            className="reverse-order-button"
             title="Reverse the current order; click again to restore it"
             aria-pressed={sort.reverse}
             onClick={() => setSort((current) => ({ ...current, reverse: !current.reverse }))}
           >
-            <ArrowDownUp size={15} />
-            <span className="sr-only">{sort.key === "rank"
-              ? sort.reverse ? "Show best rank first" : "Show lowest rank first"
-              : sort.reverse ? "Show highest first" : "Show lowest first"}</span>
+            <ArrowDownUp size={15} aria-hidden="true" />
+            {/* Names what a click shows next; the visible part is the whole name minus "Show". */}
+            <span><span className="sr-only">Show </span>{sort.key === "rank"
+              ? sort.reverse ? "Best rank first" : "Lowest rank first"
+              : sort.reverse ? "Highest first" : "Lowest first"}</span>
           </button>
           {horizontalScroll.overflow ? (
             <>
@@ -386,7 +430,8 @@ export function RankingsBoard() {
             >
               {(close) => (
                 <div className="editor-body">
-                  <div className="export-choices" role="group" aria-label="Rows to export">
+                  <strong id="export-choices-title">Rows to export</strong>
+                  <div className="export-choices" role="group" aria-labelledby="export-choices-title">
                     {[25, 100, 500, 2000].map((limit) => (
                       <button type="button" key={limit} onClick={() => { close(); void exportCsv(limit); }}>
                         {limit === 2000 ? "2,000 rows (max)" : `${limit} rows`}
@@ -442,6 +487,14 @@ export function RankingsBoard() {
               <SortButton direction={ariaSort("skill")} describedBy={guideId("skill")} onClick={() => sortBy("skill")}>Skill damage</SortButton>
             </span>
           ) : null}
+          {stanceColumn ? (
+            <span role="columnheader" aria-sort={ariaSort("stance")} title={`Listed stance damage of ${stanceMoveLabel(stanceColumn.stanceMove, stanceColumn.twoHanded)}`}>
+              <SortButton direction={ariaSort("stance")} describedBy={guideId("stance")} onClick={() => sortBy("stance")}>
+                {/* The move shows in the Stance column picker above; the header names it to screen readers. */}
+                Stance<span className="sr-only"> {stanceMoveLabel(stanceColumn.stanceMove, stanceColumn.twoHanded)}</span>
+              </SortButton>
+            </span>
+          ) : null}
           {objective !== "max_ar" ? (
             <span role="columnheader" aria-sort={ariaSort("score")} title="Value used by the active ranking objective">
               <SortButton direction={ariaSort("score")} describedBy={guideId("score")} onClick={() => sortBy("score")}>{objectiveLabel(objective)}</SortButton>
@@ -463,6 +516,7 @@ export function RankingsBoard() {
               ) : (
                 searched
                   ? <NoMatchRows constraints={activeConstraints(request, lockedStatMode, usesFixedStats(catalog, request.className))}
+                    onResetFilters={weaponFiltersActive(request) ? resetFiltersAndSearch : null}
                     onExample={starterExample} busy={isExporting} classBudget={!usesFixedStats(catalog, request.className)} />
                   : <EmptyRows onExample={starterExample} busy={isExporting} classBudget={!usesFixedStats(catalog, request.className)} />
               )}
@@ -485,6 +539,7 @@ export function RankingsBoard() {
               objective={objective}
               gridClass={gridClass}
               skillColumn={skillColumn}
+              stanceColumn={stanceColumn}
               lockDisabled={isExporting}
               aowModelSupported={aowSupported}
               extendedScalingGrades={extendedScalingGrades}
@@ -596,6 +651,7 @@ const ResultRow = memo(function ResultRow({
   objective,
   gridClass,
   skillColumn,
+  stanceColumn,
   lockDisabled,
   aowModelSupported,
   extendedScalingGrades,
@@ -613,6 +669,7 @@ const ResultRow = memo(function ResultRow({
   objective: Parameters<typeof metricForObjective>[1];
   gridClass: string;
   skillColumn: boolean;
+  stanceColumn: StanceMoveChoice | null;
   aowModelSupported: boolean;
   extendedScalingGrades: boolean;
   /** One shared upgrade path (Convergence) gives Somber no meaning. */
@@ -625,6 +682,7 @@ const ResultRow = memo(function ResultRow({
 }) {
   const aowAvailable = hasAowDamage(row, aowModelSupported);
   const metric = metricForObjective(row, objective, aowModelSupported);
+  const stance = stanceColumn ? stanceValue(row, stanceColumn.stanceMove, stanceColumn.twoHanded) : null;
   // The name carries the ranked number, so arrowing through rows reads the answer itself.
   const metricName = `${objective === "max_ar" ? "AR" : objectiveLabel(objective)} ${metric === null ? "unavailable" : fixed1(metric)}`;
   return (
@@ -691,6 +749,13 @@ const ResultRow = memo(function ResultRow({
           {aowAvailable
             ? <><strong>{compactNumber(row.aowFullSequenceDamage)}</strong><small>1st hit {compactNumber(row.aowFirstHitDamage)}</small></>
             : <span className="result-unavailable">Unavailable</span>}
+        </span>
+      ) : null}
+      {stanceColumn ? (
+        <span role="gridcell" className="result-metric-cell stance-cell">
+          {stance === null
+            ? <span className="result-unavailable">None<span className="sr-only"> listed</span></span>
+            : <strong>{formatStance(stance)}</strong>}
         </span>
       ) : null}
       {objective !== "max_ar" ? (
@@ -764,8 +829,22 @@ function activeConstraints(request: OptimizeRequestDto, lockedStatMode: boolean,
   ].filter((entry): entry is string => entry !== null);
 }
 
+// Whether the weapon, affinity, skill, type or reinforcement choices narrow the search. Saved
+// profile filters are not weapon filters: resetting the weapon filters keeps them.
+function weaponFiltersActive(request: OptimizeRequestDto): boolean {
+  return Boolean(request.weaponName || request.affinity || request.aowName || request.weaponTypeKey)
+    || request.somberFilter !== "all"
+    || request.filters.entries.some((entry) => entry.dimension !== "coverage");
+}
+
 // A finished search with no rows: the constraint to relax is the answer, not the first-run prompt.
-function NoMatchRows({ constraints, onExample, busy, classBudget }: { constraints: string[]; onExample: (() => void) | null; busy: boolean; classBudget: boolean }) {
+function NoMatchRows({ constraints, onResetFilters, onExample, busy, classBudget }: {
+  constraints: string[];
+  onResetFilters: (() => void) | null;
+  onExample: (() => void) | null;
+  busy: boolean;
+  classBudget: boolean;
+}) {
   return (
     <div className="empty-state" role="status">
       <strong>No legal setup fits this query</strong>
@@ -775,7 +854,16 @@ function NoMatchRows({ constraints, onExample, busy, classBudget }: { constraint
           ? `Relax ${constraints.length === 1 ? constraints[0] : `${constraints.slice(0, -1).join(", ")} or ${constraints.at(-1)}`}, or raise the level, then search again.`
           : "Raise the level so a weapon's requirements fit, then search again."}
       </span>
-      {classBudget && onExample ? <StarterButton onExample={onExample} busy={busy} /> : null}
+      {onResetFilters || (classBudget && onExample) ? (
+        <div className="empty-state-actions">
+          {onResetFilters ? (
+            <button className="empty-state-primary" type="button" onClick={onResetFilters} disabled={busy}>
+              Reset weapon filters and search
+            </button>
+          ) : null}
+          {classBudget && onExample ? <StarterButton onExample={onExample} busy={busy} /> : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -789,21 +877,22 @@ function EmptyRows({ onExample, busy, classBudget }: { onExample: (() => void) |
         {classBudget ? "Set your class and stats above, then press Search (Ctrl+Enter)." : "Enter your combat stats above, then press Search (Ctrl+Enter)."}
         {" "}Every legal weapon, affinity and skill is ranked unless you narrow the loadout.
       </span>
-      {classBudget && onExample ? <StarterButton onExample={onExample} busy={busy} /> : null}
+      {classBudget && onExample ? <div className="empty-state-actions"><StarterButton onExample={onExample} busy={busy} /></div> : null}
     </div>
   );
 }
 
+// The example replaces part of the query, so the button says which part before it is pressed.
 function StarterButton({ onExample, busy }: { onExample: () => void; busy: boolean }) {
+  const noteId = useId();
   return (
-    <button
-      className="inline-lock"
-      type="button"
-      onClick={onExample}
-      disabled={busy}
-      title="Keeps your stats, minimums, locks and world settings"
-    >
-      Try an {STARTER_EXAMPLE.weaponName} +{STARTER_EXAMPLE.upgrade} example
-    </button>
+    <>
+      <button className="inline-lock" type="button" onClick={onExample} disabled={busy} aria-describedby={noteId}>
+        Try an {STARTER_EXAMPLE.weaponName} +{STARTER_EXAMPLE.upgrade} example
+      </button>
+      <small className="empty-state-note" id={noteId}>
+        Replaces your weapon, upgrade and objective and clears build requirements; keeps your stats, minimums, locks and world settings.
+      </small>
+    </>
   );
 }

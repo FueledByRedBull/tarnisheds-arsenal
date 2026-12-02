@@ -1,6 +1,6 @@
 import { expect as baseExpect } from "@playwright/test";
 import { existsSync } from "node:fs";
-import { chooseClass, closeEditors, openEditor, openSection } from "../tests/editors.ts";
+import { chooseClass, closeEditors, openEditor, openSection, pickFilter, setTwoHanding } from "../tests/editors.ts";
 import { launchPackagedApp, stopSession } from "./packaged-session.mjs";
 
 const executable = process.argv[2];
@@ -84,10 +84,10 @@ try {
   await page.getByText("Experimental model", { exact: true }).waitFor();
   await openEditor(page, "Class");
   // Convergence's own first class; a Vanilla class here would mean the catalogs mixed.
-  if (await page.getByRole("combobox", { name: "Class", exact: true }).inputValue() !== "Glint Sorcerer") {
+  if (await page.getByRole("combobox", { name: "Starting class", exact: true }).inputValue() !== "Glint Sorcerer") {
     throw new Error("Convergence did not load its own class catalog");
   }
-  await expect(page.getByRole("button", { name: "Optimize class", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Find lowest-level starting class", exact: true })).toBeEnabled();
   // Builds saved with Custom stats keep their exact fixed-stat workflow.
   await chooseClass(page, "Custom stats");
   await openEditor(page, "Objective");
@@ -120,7 +120,7 @@ try {
   const convergenceWeapon = await convergenceRow.locator(".weapon-cell strong").innerText();
   await expect(page.locator(".selected-build-title > strong")).toHaveText(convergenceWeapon);
   await expect(page.locator(".metric-tile").filter({ hasText: "Raw AoW" })).not.toContainText("Unavailable");
-  await page.getByRole("button", { name: "Update selected", exact: true }).click();
+  await page.getByRole("button", { name: /^Replace .* with current setup$/ }).click();
   await page.getByText(`Updated ${convergencePresetName}.`, { exact: true }).waitFor();
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Stat total", exact: true })).toHaveValue(convergenceTotal);
@@ -135,8 +135,8 @@ try {
   await openEditor(page, "Objective");
   await expect(page.getByRole("button", { name: "AoW First Hit", exact: true })).toBeVisible();
   await openEditor(page, "Class");
-  await expect(page.getByRole("button", { name: "Optimize class", exact: true })).toBeEnabled();
-  await expect(page.getByRole("combobox", { name: "Class", exact: true })).toHaveValue("Samurai");
+  await expect(page.getByRole("button", { name: "Find lowest-level starting class", exact: true })).toBeEnabled();
+  await expect(page.getByRole("combobox", { name: "Starting class", exact: true })).toHaveValue("Samurai");
   markSmokeStage("select cap-exploration low-level search");
   await openEditor(page, "Upgrades");
   const capExplorationPolicy = page.getByRole("button", { name: "Explore up to caps", exact: true });
@@ -146,13 +146,17 @@ try {
   }
   await page.getByRole("spinbutton", { name: "STR", exact: true }).fill("12");
   await page.getByRole("spinbutton", { name: "STR", exact: true }).press("Enter");
+  // Blood loadouts inflict bleed that grows with Arcane, so the native trade-offs below apply.
+  await pickFilter(page, "Affinity", "Blood");
+  await closeEditors(page);
 
   markSmokeStage("run vanilla rank-four search");
   await page.getByRole("button", { name: "Search", exact: true }).click();
-  const fourth = page.locator(".result-row").nth(3);
   markSmokeStage("wait for vanilla rank-four result");
+  await page.locator(".result-row").nth(3).waitFor();
+  // Seppuku only buffs, so the first Blood row with a damaging skill sits below the top rank.
+  const fourth = page.locator(".result-row").filter({ has: page.locator(".skill-cell", { hasText: "1st hit" }) }).first();
   await fourth.waitFor();
-  await expect(fourth.locator(".skill-cell")).toContainText("1st hit");
   const selectedWeapon = (await fourth.locator(".weapon-cell strong").textContent())?.trim();
   if (!selectedWeapon) throw new Error("rank-four selection did not expose a weapon name");
   await fourth.click();
@@ -170,7 +174,7 @@ try {
   await expect(tradeoffs.getByRole("status")).toContainText(/exact trade-off points? ready\./);
   await expect(tradeoffs.getByRole("table", { name: "Trade-off options", exact: true })).toBeVisible();
   await expect(tradeoffs.locator(".tradeoff-inspection")).toContainText(selectedWeapon);
-  await tradeoffs.getByRole("spinbutton", { name: "Max AR sacrifice (%)" }).fill("3");
+  await tradeoffs.getByRole("spinbutton", { name: "AR you're willing to lose" }).fill("3");
   await expect(tradeoffs.locator(".tradeoff-inspection")).toContainText("Full stat spread");
   const chosenTradeoffRow = tradeoffs.locator(".tradeoff-shortlist tbody tr.selected");
   await chosenTradeoffRow.waitFor();
@@ -208,7 +212,7 @@ try {
   await expect(exactRow.locator(".loadout-skill")).toHaveText(expectedAow);
   await expect(exactRow.locator(".loadout-upgrade")).toHaveText(expectedUpgrade);
   expect(await rowStatLabels(exactRow)).toEqual(statLabels(exactStats));
-  await expect(page.locator(".detail-block").filter({ hasText: "Combat Stats" }).locator("strong")).toHaveText(exactStats);
+  expect(await inspectorStatLabels(page)).toEqual(statLabels(exactStats));
   if (!exactAr) throw new Error("exact allocation did not expose AR");
   markSmokeStage("save exact applied tradeoff");
   const presetName = `Release verification ${Date.now()}`;
@@ -220,10 +224,7 @@ try {
   await page.getByText("Comparison current", { exact: true }).waitFor();
   await openSection(page, "Build details");
   await openEditor(page, "Comparison filters");
-  await page.getByRole("button", { name: /^Compare Type\b/ }).click();
-  await page.getByRole("group", { name: "Compare Type", exact: true })
-    .getByRole("checkbox", { name: /^Axe\b/ })
-    .check();
+  await pickFilter(page, "Compare weapon type", "Axe");
   await closeEditors(page);
   await expect(page.getByRole("list", { name: "Active comparison filters" })).toContainText("Axe");
   const bestTypeLane = page.locator(".compare-lane", { hasText: "Best Axe" });
@@ -238,12 +239,12 @@ try {
   await page.getByRole("navigation").getByRole("button", { name: "Paths" }).click();
   await setLevelsAhead(page, ".paths-panel", "10");
   const pathHold = await holdStatus(page, "get_path_preview_status");
-  await page.getByRole("button", { name: "Trace paths", exact: true }).click();
+  await page.getByRole("button", { name: "Plan levels", exact: true }).click();
   await expect.poll(() => pathHold.calls).toContain("start_path_preview");
   await switchWorkspaceAndBack(page, { key: "Control+3", tab: "Paths" });
   if ((await releaseStatus(page, pathHold)).includes("cancel_path_preview")) throw new Error("a tab switch cancelled the Paths run");
   markSmokeStage("wait for Paths preview");
-  await page.getByRole("table", { name: "Path steps", exact: true }).locator('[role="row"]').nth(1).waitFor();
+  await page.getByRole("list", { name: "Level-up steps", exact: true }).getByRole("listitem").first().waitFor();
   await expect(page.getByText("Path preview stopped.", { exact: true })).toHaveCount(0);
 
   markSmokeStage("run Affinity Watch across a tab switch");
@@ -295,7 +296,7 @@ try {
   markSmokeStage("reload saved exact tradeoff");
   await page.reload();
   await openSection(page, "Saved Builds");
-  await page.getByRole("combobox", { name: "Saved", exact: true }).selectOption({ label: `${presetName} (vanilla, current data)` });
+  await page.getByRole("combobox", { name: "Saved", exact: true }).selectOption({ label: `${presetName} (Vanilla)` });
   await page.getByRole("button", { name: "Load", exact: true }).click();
   markSmokeStage("wait for preset load");
   // The notice can go on to say what happened to pinned builds.
@@ -312,7 +313,7 @@ try {
   else await expect(page.locator(`.inspector [aria-label="${exactBleedLabel}"]:visible`)).toBeVisible();
   await expect(page.locator(".selected-build-title > strong")).toHaveText(exactWeapon);
   await expect(page.locator(".selected-build-head > span")).toHaveText(`${exactAffinity} / ${exactAow} / ${exactUpgrade}`);
-  await expect(page.locator(".detail-block").filter({ hasText: "Combat Stats" }).locator("strong")).toHaveText(exactStats);
+  expect(await inspectorStatLabels(page)).toEqual(statLabels(exactStats));
   markSmokeStage("keep a native trade-off run across a tab switch, then cancel it by an input change");
   await page.getByRole("navigation").getByRole("button", { name: "Compare" }).click();
   await page.getByText("Comparison current", { exact: true }).waitFor();
@@ -322,13 +323,13 @@ try {
   await page.keyboard.press("Control+1");
   await expect(page.getByRole("navigation").getByRole("button", { name: "Rankings", exact: true })).toHaveAttribute("aria-current", "page");
   if (analysisHold.calls.includes("cancel_analysis")) throw new Error("leaving Compare cancelled the trade-off run");
-  const twoHanding = page.getByRole("checkbox", { name: "Two-handing", exact: true });
-  await twoHanding.setChecked(!(await twoHanding.isChecked()));
+  const twoHanded = (await page.getByRole("button", { name: /^Handedness: / }).innerText()).includes("Two-handed");
+  await setTwoHanding(page, !twoHanded);
   await expect.poll(() => analysisHold.calls).toContain("cancel_analysis");
   await releaseStatus(page, analysisHold);
   await page.getByText("Inputs changed", { exact: true }).waitFor();
   markSmokeStage("save stale results as inputs only");
-  await page.getByRole("button", { name: "Update selected", exact: true }).click();
+  await page.getByRole("button", { name: /^Replace .* with current setup$/ }).click();
   await page.getByText(/Inputs only; rerun search for current results/).waitFor();
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.locator(".result-row")).toHaveCount(0);
@@ -437,6 +438,13 @@ async function assertProductionConnections(page) {
 function statLabels(statLine) {
   const STAT_NAMES = { STR: "Strength", DEX: "Dexterity", INT: "Intelligence", FAI: "Faith", ARC: "Arcane" };
   return [...statLine.matchAll(/(STR|DEX|INT|FAI|ARC) (\d+)/g)].map(([, key, value]) => `${STAT_NAMES[key]} ${value}`);
+}
+
+// Build detail's stat grid names each stat, then any change from the entered stats.
+async function inspectorStatLabels(page) {
+  const labels = await page.locator(".inspector").getByRole("list", { name: "Combat stats" }).getByRole("listitem")
+    .evaluateAll((items) => items.map((item) => item.getAttribute("aria-label")));
+  return labels.map((label) => label.split(",")[0]);
 }
 
 function rowStatLabels(row) {

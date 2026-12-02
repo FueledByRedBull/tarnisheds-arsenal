@@ -107,6 +107,9 @@ struct PreparedWeapon<'a> {
     /// Whether each upgrade's upgrade-dependent inputs are bounded by the next upgrade's
     /// (`upgrade_inputs_dominated`); one entry per adjacent pair of `upgrades`.
     inputs_dominated_by_next: Vec<bool>,
+    /// Lowest ARC at which every Ash choice and upgrade here meets the request's minimum
+    /// bleed buildup; 0 without one. A weapon splits into one entry per distinct floor.
+    arc_floor: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -909,6 +912,10 @@ fn validate_profile_capabilities(request: &OptimizeRequest, data: &GameData) -> 
     if !data.capabilities.weapon_ar {
         return Err(format!("{profile} does not provide weapon AR data"));
     }
+    request.requirements.validate(request.objective)?;
+    if request.requirements.min_bleed_buildup.is_some() && !data.capabilities.status_buildup {
+        return Err(format!("{profile} does not provide status-buildup data"));
+    }
     match request.objective {
         OptimizeObjective::MaxAr | OptimizeObjective::MaxPhysicalAr => Ok(()),
         OptimizeObjective::BleedThenAr if data.capabilities.status_buildup => Ok(()),
@@ -992,6 +999,9 @@ fn prepare_reusable_weapons<'a>(
     if request.weapon_name.is_none() || request.affinity.is_none() {
         return Err(format!("{purpose} requires a weapon and affinity").into());
     }
+    if !request.requirements.is_empty() {
+        return Err(format!("{purpose} does not apply search requirements").into());
+    }
     if request.exact_upgrade != exact_upgrade {
         let upgrades = if exact_upgrade {
             "exact upgrade levels"
@@ -1045,6 +1055,7 @@ fn validate_reusable_loadout(
         result_grouping,
         objective,
         top_k: _,
+        requirements,
     } = template;
     let compatible = *class_name == request.class_name
         && *standard_max_upgrade == request.standard_max_upgrade
@@ -1060,7 +1071,8 @@ fn validate_reusable_loadout(
         && *somber_filter == request.somber_filter
         && *filters == request.filters
         && *result_grouping == request.result_grouping
-        && *objective == request.objective;
+        && *objective == request.objective
+        && *requirements == request.requirements;
     if compatible {
         Ok(())
     } else {
@@ -1101,7 +1113,7 @@ fn build_prepared_plan<'a>(
                         match RelevantStatSearch::new(
                             request,
                             constraints,
-                            prepared.weapon,
+                            prepared,
                             active,
                             distribution_counts,
                         ) {
@@ -1133,7 +1145,7 @@ fn level_plan_from<'a>(
         if let Some(search) = RelevantStatSearch::new(
             request,
             constraints,
-            template.weapons[group.prepared_idx].weapon,
+            &template.weapons[group.prepared_idx],
             group.search.active,
             &mut distribution_counts,
         ) {
@@ -1178,8 +1190,16 @@ fn assemble_prepared_plan<'a>(
         }
     }
 
+    // A bleed floor splits one weapon into adjacent entries; count the weapon once.
+    let weapon_candidates = weapons
+        .iter()
+        .enumerate()
+        .filter(|(idx, prepared)| {
+            *idx == 0 || !std::ptr::eq(weapons[idx - 1].weapon, prepared.weapon)
+        })
+        .count();
     let estimate = SearchEstimate {
-        weapon_candidates: weapons.len(),
+        weapon_candidates,
         stat_candidates,
         combinations,
     };
@@ -1554,7 +1574,7 @@ where
         return Ok(Vec::new());
     }
 
-    let candidates = if should_use_parallel_search(total, fine_work_units.len()) {
+    let mut candidates = if should_use_parallel_search(total, fine_work_units.len()) {
         score_parallel(
             plan,
             fine_work_units,
@@ -1576,6 +1596,14 @@ where
             reuse,
         )?
     };
+    // Minimum AR is accepted only with Max AR, where the score is the exact total AR, so
+    // every loadout below it ranks after every loadout that meets it: dropping that suffix
+    // of the ranked top K leaves exactly the top K of the loadouts that meet it.
+    if let Some(min_ar) = request.requirements.min_ar {
+        debug_assert_eq!(request.objective, OptimizeObjective::MaxAr);
+        let min_ar = ExactRational::from_integer(BigInt::from(min_ar));
+        candidates.retain(|candidate| candidate.key.ar_total >= min_ar);
+    }
     Ok(candidates)
 }
 
@@ -4047,6 +4075,8 @@ fn materialize_scored_candidate(
         aow_full_sequence_damage,
         aow_route,
         score,
+        one_handed_stance: prepared.weapon.one_handed_stance,
+        two_handed_stance: prepared.weapon.two_handed_stance,
         exact_key: candidate.key,
     })
 }
