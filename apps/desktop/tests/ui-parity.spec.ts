@@ -360,7 +360,7 @@ test("session-driven search, lock, compare, paths, and affinity watch", async ({
   const limits = await openEditor(page, "Limits");
   await expect(limits.getByText(/Changing class or loadout keeps these exact stats/)).toBeVisible();
   await expect(limits.getByRole("list", { name: "Pinned stats" }).getByRole("listitem")).toHaveText(["STR 13", "DEX 22", "INT 9", "FAI 8", "ARC 60"]);
-  await expect(limits.getByRole("button", { name: "Clear locks", exact: true })).toBeVisible();
+  await expect(limits.getByRole("button", { name: "Clear exact stats", exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByText("Blood / Seppuku / +25").filter({ visible: true }).first()).toBeVisible();
 
@@ -611,7 +611,7 @@ test("compare combines multiple types and affinities with Smithing and Somber to
   const targetLane = page.locator(".compare-lane").nth(1);
   await expect(targetLane).toContainText("Ancient Meteoric Ore Greatsword");
   await expect(targetLane).toContainText("Unique");
-  await expect(chips.getByRole("listitem").last()).toHaveText(/Reinforcement\s*Somber only/);
+  await expect(chips.getByRole("listitem").last()).toHaveText(/Reinforcement\s*Somber$/);
 
   // A comparison saved with neither reinforcement still explains itself.
   await page.evaluate(async () => {
@@ -622,14 +622,14 @@ test("compare combines multiple types and affinities with Smithing and Somber to
   await reinforcement.getByRole("button", { name: "Standard (Smithing)", exact: true }).click();
   await expect(targetLane).toContainText("Uchigatana");
   await expect(targetLane).toContainText("Keen");
-  await expect(chips.getByRole("listitem").last()).toHaveText(/Reinforcement\s*Smithing only/);
+  await expect(chips.getByRole("listitem").last()).toHaveText(/Reinforcement\s*Standard \(Smithing\)/);
 
   await page.keyboard.press("Escape");
   await expect(filtersPanel).toBeHidden();
   await expect(page.getByRole("button", { name: /^Comparison filters: / })).toBeFocused();
   await chips.getByRole("button", { name: "Remove Type Great Katana", exact: true }).click();
   await expect(chips.getByRole("listitem")).toHaveCount(5);
-  await expect(chips.getByRole("listitem")).toHaveText([/Types*Katana/, /Affinitys*Keen/, /Affinitys*Unique/, /Skills*Automatic/, /Reinforcements*Smithing only/]);
+  await expect(chips.getByRole("listitem")).toHaveText([/Types*Katana/, /Affinitys*Keen/, /Affinitys*Unique/, /Skills*Automatic/, /Reinforcements*Standard \(Smithing\)/]);
   await page.getByRole("button", { name: "Use ranked rivals", exact: true }).click();
   await expect(chips).toHaveCount(0);
   await expect(page.locator(".compare-default")).toHaveText("Current ranked rivals");

@@ -368,6 +368,7 @@ function mockDataManifest(profileId = "vanilla"): DataManifestDto {
         1.75, 1.85, 1.875, 1.9, 1.925, 1.95, 1.975, 2, 2.025, 2.05],
       zeroAttackElementUsesWeaponScaling: false,
       extendedScalingGrades: convergence,
+      statusBuildupScales: !convergence,
     },
   };
 }

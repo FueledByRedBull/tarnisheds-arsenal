@@ -48,7 +48,7 @@ test("Vanilla marks Somber weapons; Convergence has no Somber split", async ({ p
     useDesktopStore.getState().patchCompareControls({ includeSomber: false });
   });
   await expect(page.getByRole("list", { name: "Active comparison filters" })).toHaveCount(0);
-  await expect(page.getByText("Smithing only")).toHaveCount(0);
+  await expect(page.getByText("Standard (Smithing)")).toHaveCount(0);
 });
 
 test("Convergence panels have no WCAG A/AA violations", async ({ page }) => {
@@ -121,8 +121,8 @@ test("exact-stat controls explain the empty lock list and Custom stats mode", as
   const options = page.getByRole("dialog", { name: "More options", exact: true });
   const exact = options.getByRole("region", { name: "Exact stats", exact: true });
   await expect(exact.getByText("No stats are pinned.", { exact: true })).toBeVisible();
-  // Clear locks appears only when there are locks to clear.
-  await expect(options.getByRole("button", { name: "Clear locks" })).toHaveCount(0);
+  // Clear exact stats appears only when there are locks to clear.
+  await expect(options.getByRole("button", { name: "Clear exact stats" })).toHaveCount(0);
   await closeEditors(page);
   await chooseClass(page, "Custom stats");
   await openEditor(page, "Limits");

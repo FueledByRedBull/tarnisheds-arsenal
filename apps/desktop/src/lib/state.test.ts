@@ -720,6 +720,15 @@ describe("desktop result lifecycle", () => {
     expect(lockedStatMode).toBe(true);
   });
 
+  it("applying an exact build drops the search requirements and says so", () => {
+    useDesktopStore.getState().setCatalog(catalog("vanilla"));
+    useDesktopStore.getState().patchRequest({ requirements: { minBleedBuildup: 90, minAr: null, stance: null } });
+    useDesktopStore.getState().applyExactBuild(row);
+    const { request, notices } = useDesktopStore.getState();
+    expect(request.requirements).toBeUndefined();
+    expect(notices.map((notice) => notice.message).join(" ")).toContain(", without your build requirements.");
+  });
+
   it.each(["vanilla", "convergence"])("locking a Somber row on %s sets only its exact stats", (profileId) => {
     useDesktopStore.getState().setCatalog(catalog(profileId));
     const before = useDesktopStore.getState().request;
@@ -1140,6 +1149,7 @@ function catalog(profileId: string): CatalogDto {
         scadutreeAttackMultipliers: Array.from({ length: 21 }, (_, level) => 1 + level / 20),
         zeroAttackElementUsesWeaponScaling: profileId === "convergence",
         extendedScalingGrades: profileId === "convergence",
+        statusBuildupScales: profileId !== "convergence",
       },
     },
   };

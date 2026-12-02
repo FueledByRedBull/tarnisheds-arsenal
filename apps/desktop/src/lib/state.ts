@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { MAX_COMPARE_PINS, readCompareBench, writeCompareBench } from "./compare-bench";
 import { catalogVersion, verifyPresetResults } from "./preset-activation";
 import { carriedHandling, parseStoredRequest, repairSummary, restoreSavedRequest, restoreSessionQuery, startingRequest } from "./restore";
-import { StanceMoveChoice } from "./requirements";
+import { requirementsAreEmpty, StanceMoveChoice } from "./requirements";
 import { isRecord } from "./stored-build";
 import {
   AffinityWatchPayloadDto,
@@ -525,6 +525,9 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
         ...upgradeCapPatch(state.catalog?.dataManifest.rules.separateUpgradeCaps ?? true, row.isSomber, row.upgrade),
         exactUpgrade: true,
         ...statLocksAt(row.stats),
+        // The point was chosen from the trade-offs, which ignore the search requirements; keeping
+        // them could leave the exact build with no result.
+        requirements: undefined,
       },
       lockedStatMode: true,
       compareTarget: null,
@@ -532,7 +535,7 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
       resultsStale: state.rows.length > 0,
       notices: [
         ...state.notices.filter((notice) => notice.scope !== "rankings"),
-        { scope: "rankings", tone: "info", message: `Searching ${row.weaponName} +${row.upgrade} at exactly ${statLine(row.stats)}. Use Clear exact stats beside the stats to search freely again.` },
+        { scope: "rankings", tone: "info", message: `Searching ${row.weaponName} +${row.upgrade} at exactly ${statLine(row.stats)}${requirementsAreEmpty(state.request.requirements) ? "" : ", without your build requirements"}. Use Clear exact stats beside the stats to search freely again.` },
       ],
     })),
   loadBuildPreset: async (preset, signal) => {

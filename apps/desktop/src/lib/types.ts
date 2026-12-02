@@ -300,6 +300,8 @@ export interface ProfileRulesDto {
   scadutreeAttackMultipliers: number[];
   zeroAttackElementUsesWeaponScaling: boolean;
   extendedScalingGrades: boolean;
+  /** Whether status buildup grows with Arcane; false keeps every weapon's buildup fixed. */
+  statusBuildupScales: boolean;
 }
 
 export interface EightStatsDto {

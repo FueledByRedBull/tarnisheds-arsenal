@@ -102,12 +102,12 @@ fn stance_thousandths(value: f64) -> Result<u32, AppError> {
     let scaled = value * 1000.0;
     let rounded = scaled.round();
     if !value.is_finite()
-        || rounded < 0.0
+        || rounded < 1.0
         || rounded > f64::from(MAX_MIN_STANCE_THOUSANDTHS)
         || (scaled - rounded).abs() > 1e-6
     {
         return Err(AppError::new(format!(
-            "requirements.stance.min must be between 0 and {} with at most three decimal places",
+            "requirements.stance.min must be above 0 and at most {} with at most three decimal places",
             MAX_MIN_STANCE_THOUSANDTHS / 1000
         )));
     }
@@ -746,6 +746,8 @@ pub struct ProfileRulesDto {
     pub scadutree_attack_multipliers: Vec<f32>,
     pub zero_attack_element_uses_weapon_scaling: bool,
     pub extended_scaling_grades: bool,
+    /// Whether status buildup grows with Arcane; false keeps every weapon's buildup fixed.
+    pub status_buildup_scales: bool,
 }
 
 impl From<er_optimizer_core::SnapshotManifest> for DataManifestDto {
@@ -781,6 +783,7 @@ impl From<er_optimizer_core::SnapshotManifest> for DataManifestDto {
                     .rules
                     .zero_attack_element_uses_weapon_scaling,
                 extended_scaling_grades: value.rules.extended_scaling_grades,
+                status_buildup_scales: value.rules.status_buildup_scales,
             },
         }
     }
@@ -1479,7 +1482,7 @@ mod tests {
             ),
             (
                 json!({ "stance": { "stanceMove": "light", "twoHanded": false, "min": 0 } }),
-                "Minimum stance damage",
+                "requirements.stance.min must be above 0",
             ),
         ];
         for (requirements, message) in cases {

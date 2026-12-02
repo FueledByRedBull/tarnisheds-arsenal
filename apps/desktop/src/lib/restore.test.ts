@@ -29,7 +29,7 @@ function catalog(profileId = "vanilla"): CatalogDto {
         standardMaxUpgrade: convergence ? 15 : 25, somberMaxUpgrade: convergence ? 15 : 10,
         separateUpgradeCaps: !convergence, scadutreeScaling: !convergence,
         scadutreeAttackMultipliers: Array.from({ length: 21 }, (_, level) => 1 + level / 20),
-        zeroAttackElementUsesWeaponScaling: convergence, extendedScalingGrades: convergence,
+        zeroAttackElementUsesWeaponScaling: convergence, extendedScalingGrades: convergence, statusBuildupScales: !convergence,
       },
     },
   };

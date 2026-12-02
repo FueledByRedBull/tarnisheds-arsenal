@@ -10,7 +10,7 @@ import { resetWeaponFiltersPatch } from "../query-strip/QueryEditors";
 import { EASE_OUT, reducedMotion, settleRanking } from "../../lib/motion";
 import { RankedEntry, RankMovement, RankSortKey, rankMovements, sortRanked } from "../../lib/ranking-view";
 import {
-  STANCE_MOVE_OPTIONS, StanceMoveChoice, stanceMoveFromKey, stanceMoveKey, stanceMoveLabel, stanceValue,
+  formatStance, STANCE_MOVE_OPTIONS, StanceMoveChoice, stanceMoveFromKey, stanceMoveKey, stanceMoveLabel, stanceValue,
 } from "../../lib/requirements";
 import { useDesktopStore, useLoadedCatalog } from "../../lib/state";
 import { ObjectiveId, OptimizeRequestDto, SearchProgressDto, SolvedBuildDto } from "../../lib/types";
@@ -329,6 +329,7 @@ export function RankingsBoard() {
       ...upgradeCapPatch(separateUpgradeCaps, false, upgrade),
       exactUpgrade: true,
       objective: "max_ar",
+      requirements: undefined,
     });
     const completed = await runSearchFromStore();
     if (completed && useDesktopStore.getState().rows.length === 0) {
@@ -753,8 +754,8 @@ const ResultRow = memo(function ResultRow({
       {stanceColumn ? (
         <span role="gridcell" className="result-metric-cell stance-cell">
           {stance === null
-            ? <span className="result-unavailable" title="This weapon lists no stance damage for this move."><span aria-hidden="true">–</span><span className="sr-only">None listed</span></span>
-            : <strong>{fixed1(stance)}</strong>}
+            ? <span className="result-unavailable">None<span className="sr-only"> listed</span></span>
+            : <strong>{formatStance(stance)}</strong>}
         </span>
       ) : null}
       {objective !== "max_ar" ? (
@@ -890,7 +891,7 @@ function StarterButton({ onExample, busy }: { onExample: () => void; busy: boole
         Try an {STARTER_EXAMPLE.weaponName} +{STARTER_EXAMPLE.upgrade} example
       </button>
       <small className="empty-state-note" id={noteId}>
-        Replaces your weapon, upgrade and objective; keeps your stats, minimums, locks and world settings.
+        Replaces your weapon, upgrade and objective and clears build requirements; keeps your stats, minimums, locks and world settings.
       </small>
     </>
   );

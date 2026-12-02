@@ -61,6 +61,11 @@ export function stanceValue(row: Pick<SolvedBuildDto, "stance">, stanceMove: Sta
   return moves?.[STANCE_MOVE_FIELDS[stanceMove]] ?? null;
 }
 
+/** A listed stance value exactly as listed (10.175, 24), since a minimum can be set to it. */
+export function formatStance(value: number): string {
+  return String(Number(value.toFixed(3)));
+}
+
 export function requirementsAreEmpty(requirements: SearchRequirementsDto | undefined): boolean {
   return !requirements || (requirements.minBleedBuildup === null && requirements.minAr === null && requirements.stance === null);
 }
@@ -90,6 +95,28 @@ export function requirementsPatch(request: OptimizeRequestDto, patch: Partial<Se
 /** Why the core would reject these requirements for this request, or null. */
 export function requirementsError(request: Pick<OptimizeRequestDto, "objective" | "requirements">): string | null {
   return request.requirements?.minAr != null && request.objective !== MIN_AR_OBJECTIVE ? "Minimum AR is available with Max AR" : null;
+}
+
+/**
+ * The first requirement a build misses, as "AR 680 is below 700", or null when it meets them
+ * all. Display values round to nearest, so this can only pass a row the core would reject at
+ * the boundary, never fail one it accepts.
+ */
+export function unmetRequirement(
+  row: Pick<SolvedBuildDto, "bleedBuildup" | "ar" | "stance">,
+  requirements: SearchRequirementsDto | undefined,
+): string | null {
+  if (requirementsAreEmpty(requirements)) return null;
+  const { minBleedBuildup, minAr, stance } = requirements!;
+  if (minBleedBuildup !== null && row.bleedBuildup < minBleedBuildup) return `bleed buildup ${row.bleedBuildup} is below ${minBleedBuildup}`;
+  if (minAr !== null && row.ar.total < minAr) return `AR ${row.ar.total} is below ${minAr}`;
+  if (stance !== null) {
+    const value = stanceValue(row, stance.stanceMove, stance.twoHanded);
+    const move = stanceMoveLabel(stance.stanceMove, stance.twoHanded);
+    if (value === null) return `the weapon lists no ${move} stance damage`;
+    if (value < stance.min) return `${move} stance damage ${value} is below ${stance.min}`;
+  }
+  return null;
 }
 
 /** "Bleed ≥ 60, AR ≥ 800, 2H charged heavy stance ≥ 40", or "none". */

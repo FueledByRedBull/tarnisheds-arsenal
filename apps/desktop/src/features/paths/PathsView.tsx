@@ -104,7 +104,7 @@ export function PathsView() {
   return (
     <section className="workspace-panel paths-panel">
       <div className="workspace-header analysis-workspace-header">
-        <WorkspaceHeading title={pathMode === "no_respec" ? "No-respec Paths" : "Best Build per Level"} aboutLabel="About Paths" about={<>
+        <WorkspaceHeading title={pathMode === "no_respec" ? "No-respec paths" : "Best build per level"} aboutLabel="About Paths" about={<>
           {pathMode === "no_respec"
             ? "No respec puts each level's point where it helps most, and never moves a point, so the plan never needs a respec."
             : "Best per level shows each level's own best build. A respec is its own step and lists the points it moves."}

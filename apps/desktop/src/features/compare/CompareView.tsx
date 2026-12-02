@@ -64,6 +64,9 @@ export function CompareView() {
   // The inputs of the last comparison that finished. Showing the tab again re-runs the effect
   // below (Activity); with unchanged inputs its lanes and charts are still on screen.
   const finishedComparison = useRef<string | null>(null);
+  // Whether a comparison was on screen when the current one started, so its status says "Updating".
+  const shownComparison = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
   const baseRequest = useBuiltRequest(catalog, request, lockedStatMode);
   const [series, setSeries] = useState<CompareLane[]>([]);
   const [seriesStatus, setSeriesStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
@@ -101,7 +104,7 @@ export function CompareView() {
     ? null
     : includeSomber
       ? "Somber"
-      : includeSmithing ? "Smithing" : "No reinforcement";
+      : includeSmithing ? "Standard (Smithing)" : "No reinforcement";
   // Custom comparisons show their filters as chips instead.
   const compareSource = compareBench.length
     ? `${restoredTarget ? "Saved target and " : ""}${compareBench.length} pinned target${compareBench.length === 1 ? "" : "s"}`
@@ -136,7 +139,7 @@ export function CompareView() {
       ? [{ key: "aow", kind: "Skill", label: compareControls.aowName ?? "Automatic", patch: { matchSelectedAow: true, aowName: null } }]
       : []),
     ...(reinforcementLabel
-      ? [{ key: "reinforcement", kind: "Reinforcement", label: reinforcementLabel === "No reinforcement" ? "None" : `${reinforcementLabel} only`,
+      ? [{ key: "reinforcement", kind: "Reinforcement", label: reinforcementLabel === "No reinforcement" ? "None" : reinforcementLabel,
         patch: { includeSmithing: true, includeSomber: true } }]
       : []),
   ];
@@ -185,6 +188,7 @@ export function CompareView() {
       }
       const restored = !customCompare && restoredTarget && rowFingerprint(restoredTarget) !== rowFingerprint(selected)
         ? restoredTarget : null;
+      setRefreshing(shownComparison.current);
       setSeries([]);
       setSeriesStatus("loading");
       setSeriesError(null);
@@ -254,6 +258,7 @@ export function CompareView() {
       setCompareTarget(summaryTarget);
       setSeries(lanes.map(lane => ({ ...lane, points: [], chartStatus: lane.row ? "loading" : "idle" })));
       setSeriesStatus("ready");
+      shownComparison.current = true;
       // Verified rows are usable independently of the optional, queued charts.
       let chartFailed = false;
       await Promise.all(lanes.map(async (lane, index) => {
@@ -310,6 +315,7 @@ export function CompareView() {
     selected,
     fixedStats: usesFixedStats(catalog, request.className),
     statusBuildup: catalog.dataManifest.capabilities.statusBuildup,
+    statusBuildupScales: catalog.dataManifest.rules.statusBuildupScales,
   });
   return (
     <section className="workspace-panel compare-panel">
@@ -433,7 +439,7 @@ export function CompareView() {
         ) : null}
         {/* The comparison's state sits at the end of its scope line rather than on a row of its own. */}
         <div className="analysis-state compare-status" role="status" aria-live="polite">
-          {seriesStatus === "loading" ? "Resolving comparison builds…" : null}
+          {seriesStatus === "loading" ? refreshing ? "Updating comparison…" : "Resolving comparison builds…" : null}
           {seriesStatus === "error" ? `Compare failed: ${seriesError}` : null}
           {seriesStatus === "ready" ? chartsLoading ? "Comparison current · Upgrade charts loading…" : "Comparison current" : null}
         </div>

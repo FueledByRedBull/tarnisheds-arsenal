@@ -293,6 +293,8 @@ export function RequirementsEditor({ request, patchRequest, statusBuildup }: {
             min={0}
             max={MAX_MIN_STANCE}
             value={requirements.stance?.min ?? 0}
+            // Some moves list fractional stance damage, such as 10.175.
+            decimals={3}
             describedBy={stanceNoteId}
             onCommit={(value) => patch({ stance: value ? { stanceMove: stanceMove.stanceMove, twoHanded: stanceMove.twoHanded, min: value } : null })}
           />
@@ -719,7 +721,7 @@ export function LimitsEditor({ request, patchRequest, fixedStats, lockedStatMode
         )}
         {locksExist ? (
           <button className="secondary-button" type="button" onClick={onClearLocks}>
-            Clear locks
+            Clear exact stats
           </button>
         ) : null}
       </section>

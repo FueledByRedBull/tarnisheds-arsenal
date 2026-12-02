@@ -60,6 +60,21 @@ it("verifies the selected build and comparison target against the saved inputs' 
   }
 });
 
+it("refuses a saved build whose selected row no longer meets its requirements", async () => {
+  const selected = { ...row("Uchigatana", { strStat: 12, dex: 15, intStat: 9, fai: 8, arc: 8 }), bleedBuildup: 0, ar: { total: 680 } };
+  const preset = {
+    request: {
+      ...defaultRequest, className: "Samurai", characterLevel: 9, ...samurai, objective: "max_ar",
+      requirements: { minBleedBuildup: null, minAr: 700, stance: null },
+    },
+    selectedBuild: selected, compareTarget: null, compareBench: [],
+  } as unknown as BuildPreset;
+  solveBuild.mockResolvedValue(selected);
+
+  await expect(verifyPresetResults(preset, catalog, new AbortController().signal))
+    .rejects.toThrow("Selected build no longer meets the saved requirements: AR 680 is below 700.");
+});
+
 describe("saved builds across a Somber reclassification", () => {
   const stats = { strStat: 12, dex: 15, intStat: 9, fai: 8, arc: 8 };
   const saved = { ...row("Moonveil", stats), isSomber: true, upgrade: 10 };

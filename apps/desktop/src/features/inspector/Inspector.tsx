@@ -5,7 +5,7 @@ import { useWeaponProfileResource } from "../../lib/hooks";
 import { COMBAT_STATS, hasCombatStatLocks, statLockLine } from "../../lib/combat-stats";
 import { compactNumber, fixed1 } from "../../lib/format";
 import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel } from "../../lib/objectives";
-import { DEFAULT_STANCE_MOVE, stanceMoveLabel, stanceValue } from "../../lib/requirements";
+import { DEFAULT_STANCE_MOVE, formatStance, stanceMoveLabel, stanceValue } from "../../lib/requirements";
 import { budgetSnapshot, buildOptimizeRequest, rowFingerprint, usesFixedStats } from "../../lib/session";
 import { EASE_OUT, reducedMotion } from "../../lib/motion";
 import { activeProfileRules, useDesktopStore } from "../../lib/state";
@@ -46,6 +46,7 @@ export function Inspector() {
   // The same rule as Compare: only bleed that can grow with Arcane has a trade-off to explore.
   const canExploreTradeoffs = Boolean(selected && catalog && !resultsStale && bleedTradeoffUnavailableReason({
     selected, fixedStats, statusBuildup: catalog.dataManifest.capabilities.statusBuildup,
+    statusBuildupScales: catalog.dataManifest.rules.statusBuildupScales,
   }) === null);
   const modelWarnings = [...new Set(selected?.aowRoute?.actions.flatMap(
     (action) => action.hits.flatMap((hit) => hit.warnings),
@@ -262,7 +263,7 @@ function StanceDetail({ row }: { row: SolvedBuildDto }) {
   return (
     <div className="detail-block stance-detail">
       <span>Stance damage · {stanceMoveLabel(move.stanceMove, move.twoHanded)}</span>
-      <strong>{value === null ? "None listed" : fixed1(value)}</strong>
+      <strong>{value === null ? "None listed" : formatStance(value)}</strong>
       <small>Listed stance damage with every hit landing. Stance column in Rankings picks the move.</small>
     </div>
   );

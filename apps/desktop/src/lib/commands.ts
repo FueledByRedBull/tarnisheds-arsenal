@@ -276,7 +276,7 @@ function stateCommands(context: CommandContext): Command[] {
     commands.push(command("locked-mode", "Limits", lockedStatMode ? "Stop using exact stats" : "Use exact stats", undefined,
       { kind: "lockedMode", value: !lockedStatMode }, "stat locks"));
     if (lockedStatMode || hasCombatStatLocks(request)) {
-      commands.push(command("clear-locks", "Limits", "Clear locks", undefined, { kind: "clearLocks" }, "clear stat locks"));
+      commands.push(command("clear-locks", "Limits", "Clear exact stats", undefined, { kind: "clearLocks" }, "clear locks clear stat locks"));
     }
   }
   commands.push(command("reset-filters", "Weapon", "Reset weapon filters", undefined, { kind: "resetFilters" }));

@@ -80,7 +80,7 @@ test("Rankings shows a sortable stance column for a chosen move, and Build detai
   const header = page.getByRole("columnheader", { name: /^Stance/ });
   await expect(header.getByRole("button")).toHaveAccessibleName("Stance 2H charged heavy");
   const cells = page.locator(".result-row .stance-cell");
-  await expect(cells).toHaveText(["24", "30", "24", "–None listed"]);
+  await expect(cells).toHaveText(["24", "30", "24", "None listed"]);
   const visibleOrder = () => page.locator(".result-row").evaluateAll((rows) =>
     [...rows].sort((a, b) => Number(getComputedStyle(a).order) - Number(getComputedStyle(b).order))
       .map((row) => row.querySelector(".rank-cell")?.textContent?.trim()));

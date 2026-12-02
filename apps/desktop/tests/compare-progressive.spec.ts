@@ -174,7 +174,7 @@ test("an infeasible first pin does not hide the next verified Paths target", asy
   await expect(page.locator(".path-lane").nth(1)).toContainText(expected.affinity);
 });
 
-for (const conflict of ["somber", "excluded-type", "weapon-and-skill", "locks"] as const) {
+for (const conflict of ["somber", "excluded-type", "weapon-and-skill", "locks", "requirements"] as const) {
   test(`starter removes conflicting ${conflict} discovery inputs while preserving the character`, async ({ page }) => {
     await page.goto("/");
     await page.getByText("Snapshot loaded", { exact: true }).waitFor();
@@ -187,7 +187,8 @@ for (const conflict of ["somber", "excluded-type", "weapon-and-skill", "locks"] 
       const patch = conflict === "somber" ? { somberFilter: "somber_only" }
         : conflict === "excluded-type" ? { filters: { version: 1, entries: [{ dimension: "weapon_type", id: state.catalog!.filterDimensions.find(d => d.id === "weapon_type")!.options.find(o => o.label === "Katana")!.id, mode: "exclude" }] } }
           : conflict === "weapon-and-skill" ? { weaponName: "Claymore", aowName: "Lion's Claw", weaponTypeKey: "Greatsword" }
-            : { lockStr: 10, lockDex: 10 };
+            : conflict === "requirements" ? { requirements: { minBleedBuildup: 90, minAr: null, stance: null } }
+              : { lockStr: 10, lockDex: 10 };
       state.patchRequest(patch as any);
       if (conflict === "locks") state.setLockedStatMode(true);
       const start = api.startSearch;
@@ -202,6 +203,7 @@ for (const conflict of ["somber", "excluded-type", "weapon-and-skill", "locks"] 
     const request = await page.evaluate(() => (window as any).starterRequest);
     expect(request).toMatchObject({ weaponTypeKey: null, weaponName: "Uchigatana", affinity: "Standard", aowName: null,
       somberFilter: "all", filters: { version: 1, entries: [] }, standardMaxUpgrade: 3, exactUpgrade: true, objective: "max_ar" });
+    expect(request).not.toHaveProperty("requirements");
     for (const field of ["className", "vig", "mnd", "end", "minStr", "minDex", "minInt", "minFai", "minArc", "lockStr", "lockDex", "lockInt", "lockFai", "lockArc"] as const) expect(request[field]).toBe(before[field]);
     // What the example keeps is visible text beside the button, not only a tooltip.
     await expect(page.getByRole("button", { name: "Try an Uchigatana +3 example", exact: true })).toHaveAccessibleDescription(/keeps your stats, minimums, locks and world settings/);

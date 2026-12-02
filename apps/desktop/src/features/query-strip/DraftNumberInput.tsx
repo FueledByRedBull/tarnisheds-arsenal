@@ -12,6 +12,7 @@ export function DraftNumberInput({
   description,
   describedBy,
   disabled,
+  decimals = 0,
 }: {
   value: number;
   min: number;
@@ -22,6 +23,8 @@ export function DraftNumberInput({
   /** Ids of visible elements that explain this input, read after its range. */
   describedBy?: string;
   disabled?: boolean;
+  /** Decimal places a value may have; whole numbers only by default. */
+  decimals?: number;
 }) {
   const [draft, setDraft] = useState(String(value));
   const [syncedValue, setSyncedValue] = useState(value);
@@ -36,8 +39,8 @@ export function DraftNumberInput({
   const rangeId = useId();
   const rangeText = `Allowed ${min} to ${max}`;
   // A draft outside the range is marked until it is committed (limited) or replaced.
-  const typed = parseInteger(draft);
-  const outOfRange = draft.trim() !== "" && (!Number.isInteger(typed) || typed < min || typed > max);
+  const typed = parseDraft(draft, decimals);
+  const outOfRange = draft.trim() !== "" && (Number.isNaN(typed) || typed < min || typed > max);
 
   function clearIdleCommit() {
     if (idleCommit.current !== null) {
@@ -57,10 +60,11 @@ export function DraftNumberInput({
 
   function commit(raw: string) {
     clearIdleCommit();
-    const parsed = parseInteger(raw);
-    if (!Number.isInteger(parsed)) {
+    const parsed = parseDraft(raw, decimals);
+    if (Number.isNaN(parsed)) {
       setDraft(String(value));
-      announce(`Not a whole number between ${min} and ${max}; kept ${value}`);
+      const kind = decimals ? `a number with at most ${decimals} decimal places` : "a whole number";
+      announce(`Not ${kind} between ${min} and ${max}; kept ${value}`);
       return;
     }
     const next = clamp(parsed, min, max);
@@ -90,14 +94,15 @@ export function DraftNumberInput({
       disabled={disabled}
       min={min}
       max={max}
+      step={decimals ? 10 ** -decimals : undefined}
       value={draft}
       onBlur={(event) => commit(event.target.value)}
       onChange={(event) => {
         const next = event.target.value;
         clearIdleCommit();
         setDraft(next);
-        const parsed = parseInteger(next);
-        if (Number.isInteger(parsed) && parsed >= min && parsed <= max && parsed !== value) {
+        const parsed = parseDraft(next, decimals);
+        if (!Number.isNaN(parsed) && parsed >= min && parsed <= max && parsed !== value) {
           idleCommit.current = window.setTimeout(() => commit(next), 700);
         }
       }}
@@ -109,8 +114,10 @@ export function DraftNumberInput({
   );
 }
 
-function parseInteger(value: string): number {
-  if (!/^\d+$/.test(value.trim())) {
+/** A typed whole number, or one with up to `decimals` decimal places; NaN for anything else. */
+export function parseDraft(value: string, decimals: number): number {
+  const pattern = decimals ? new RegExp(`^\\d+(?:\\.\\d{1,${decimals}})?$`) : /^\d+$/;
+  if (!pattern.test(value.trim())) {
     return Number.NaN;
   }
   return Number(value);

@@ -4,8 +4,9 @@ import { mockInvoke } from "./browser-backend";
 import { rankingsToCsv } from "./csv";
 import { knownRequestFields, parsePresetText } from "./presets";
 import {
-  DEFAULT_STANCE_MOVE, NO_REQUIREMENTS, patchRequirements, readRequirements, requirementsError, requirementsLabel, requirementsPatch,
-  STANCE_MOVE_OPTIONS, stanceMoveFromKey, stanceMoveKey, stanceMoveLabel, stanceValue, withRequirements,
+  DEFAULT_STANCE_MOVE, formatStance, NO_REQUIREMENTS, patchRequirements, readRequirements, requirementsError, requirementsLabel,
+  requirementsPatch, STANCE_MOVE_OPTIONS, stanceMoveFromKey, stanceMoveKey, stanceMoveLabel, stanceValue, unmetRequirement,
+  withRequirements,
 } from "./requirements";
 import { buildOptimizeRequest, stableSignature } from "./session";
 import { defaultRequest } from "./state";
@@ -148,6 +149,32 @@ describe("saved requirements and stance", () => {
     expect(withStance[headers.indexOf("stance_2h_charged_heavy")]).toBe("24.5");
     expect(withStance[headers.indexOf("stance_1h_jumping_heavy")]).toBe("");
     expect(without[headers.indexOf("stance_1h_light")]).toBe("");
+  });
+});
+
+describe("checking a build against requirements", () => {
+  const row = { bleedBuildup: 60, ar: { total: 700 }, stance: STANCE } as Pick<SolvedBuildDto, "bleedBuildup" | "ar" | "stance">;
+
+  it("passes a build that meets every requirement, at the boundary included", () => {
+    expect(unmetRequirement(row, undefined)).toBeNull();
+    expect(unmetRequirement(row, {
+      minBleedBuildup: 60, minAr: 700, stance: { stanceMove: "charged_heavy", twoHanded: true, min: 24.5 },
+    })).toBeNull();
+  });
+
+  it("names the first requirement a build misses", () => {
+    expect(unmetRequirement(row, { ...NO_REQUIREMENTS, minBleedBuildup: 61 })).toBe("bleed buildup 60 is below 61");
+    expect(unmetRequirement(row, { ...NO_REQUIREMENTS, minAr: 701 })).toBe("AR 700 is below 701");
+    expect(unmetRequirement(row, { ...NO_REQUIREMENTS, stance: { stanceMove: "charged_heavy", twoHanded: true, min: 24.6 } }))
+      .toBe("2H charged heavy stance damage 24.5 is below 24.6");
+    expect(unmetRequirement(row, { ...NO_REQUIREMENTS, stance: { stanceMove: "jumping_heavy", twoHanded: false, min: 1 } }))
+      .toBe("the weapon lists no 1H jumping heavy stance damage");
+  });
+
+  it("formats stance as listed, without float noise", () => {
+    expect(formatStance(24)).toBe("24");
+    expect(formatStance(10.175)).toBe("10.175");
+    expect(formatStance(0.1 + 0.2)).toBe("0.3");
   });
 });
 
