@@ -19,13 +19,13 @@ test("Ctrl+Z and Ctrl+Y step through query edits with named buttons", async ({ p
   const str = page.getByRole("spinbutton", { name: "STR", exact: true });
   await str.fill("40");
   await str.press("Enter");
-  await (await openEditor(page, "Objective")).getByRole("button", { name: "Bleed, then AR", exact: true }).click();
-  await expect(undo).toHaveAccessibleName("Undo Objective Max AR → Bleed, then AR");
+  await (await openEditor(page, "Objective")).getByRole("button", { name: "Max bleed buildup", exact: true }).click();
+  await expect(undo).toHaveAccessibleName("Undo Objective Max AR → Max bleed buildup");
 
   await page.locator("body").click({ position: { x: 4, y: 300 } });
   await page.keyboard.press("Control+z");
   await expect(page.getByRole("button", { name: "Objective: Max AR" })).toBeVisible();
-  await expect(page.getByRole("group", { name: "Query history" }).getByRole("status")).toHaveText("Undid Objective Max AR → Bleed, then AR");
+  await expect(page.getByRole("group", { name: "Query history" }).getByRole("status")).toHaveText("Undid Objective Max AR → Max bleed buildup");
   await expect(undo).toHaveAccessibleName("Undo STR 12 → 40");
   await undo.click();
   await expect(str).toHaveValue("12");
@@ -34,13 +34,13 @@ test("Ctrl+Z and Ctrl+Y step through query edits with named buttons", async ({ p
   await page.keyboard.press("Control+y");
   await expect(str).toHaveValue("40");
   await page.keyboard.press("Control+Shift+z");
-  await expect(page.getByRole("button", { name: "Objective: Bleed, then AR" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Objective: Max bleed buildup" })).toBeVisible();
   await expect(redo).toBeDisabled();
 
   // The palette offers the same steps.
   await page.keyboard.press("Control+k");
   await page.getByRole("combobox", { name: "Command" }).fill("undo");
-  await expect(page.getByRole("option").first()).toContainText("Objective Max AR → Bleed, then AR");
+  await expect(page.getByRole("option").first()).toContainText("Objective Max AR → Max bleed buildup");
   await page.keyboard.press("Enter");
   expect((await request(page)).objective).toBe("max_ar");
 
@@ -54,7 +54,7 @@ test("Ctrl+Z and Ctrl+Y step through query edits with named buttons", async ({ p
 test("text fields keep their own undo", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
-  await (await openEditor(page, "Objective")).getByRole("button", { name: "Bleed, then AR", exact: true }).click();
+  await (await openEditor(page, "Objective")).getByRole("button", { name: "Max bleed buildup", exact: true }).click();
   const str = page.getByRole("spinbutton", { name: "STR", exact: true });
   await str.focus();
   await page.keyboard.press("Control+z");

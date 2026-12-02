@@ -40,6 +40,21 @@ export const STANCE_MOVE_OPTIONS: ReadonlyArray<{ stanceMove: StanceMoveId; twoH
     stanceMove, twoHanded, label: stanceMoveLabel(stanceMove, twoHanded),
   })));
 
+export type StanceMoveChoice = Pick<StanceRequirementDto, "stanceMove" | "twoHanded">;
+
+/** The move a stance requirement or column starts on. */
+export const DEFAULT_STANCE_MOVE: StanceMoveChoice = { stanceMove: "charged_heavy", twoHanded: true };
+
+/** A stable `<option>` value for a move, such as "2h:charged_heavy". */
+export function stanceMoveKey(move: StanceMoveChoice): string {
+  return `${move.twoHanded ? "2h" : "1h"}:${move.stanceMove}`;
+}
+
+export function stanceMoveFromKey(key: string): StanceMoveChoice | null {
+  const option = STANCE_MOVE_OPTIONS.find((entry) => stanceMoveKey(entry) === key);
+  return option ? { stanceMove: option.stanceMove, twoHanded: option.twoHanded } : null;
+}
+
 /** A row's listed stance damage for one move, or null when the weapon lists none or predates stance. */
 export function stanceValue(row: Pick<SolvedBuildDto, "stance">, stanceMove: StanceMoveId, twoHanded: boolean): number | null {
   const moves = row.stance?.[twoHanded ? "twoHanded" : "oneHanded"];
@@ -62,6 +77,14 @@ export function withRequirements(request: OptimizeRequestDto, requirements: Sear
 /** The field a UI edit changes, merged into the request's current requirements. */
 export function patchRequirements(request: OptimizeRequestDto, patch: Partial<SearchRequirementsDto>): OptimizeRequestDto {
   return withRequirements(request, { ...NO_REQUIREMENTS, ...request.requirements, ...patch });
+}
+
+/**
+ * A store patch that sets the requirements after a UI edit. It always names the field, so
+ * merging it into a query that had requirements removes them when the edit leaves none.
+ */
+export function requirementsPatch(request: OptimizeRequestDto, patch: Partial<SearchRequirementsDto> | null): Pick<OptimizeRequestDto, "requirements"> {
+  return { requirements: patch === null ? undefined : patchRequirements(request, patch).requirements };
 }
 
 /** Why the core would reject these requirements for this request, or null. */

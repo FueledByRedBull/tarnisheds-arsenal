@@ -698,6 +698,7 @@ pub struct FilterDimensionDto {
 pub struct FilterOptionDto {
     pub id: String,
     pub label: String,
+    /// Matching weapons; a weapon type counts each weapon once, whatever its affinities.
     pub count: usize,
 }
 

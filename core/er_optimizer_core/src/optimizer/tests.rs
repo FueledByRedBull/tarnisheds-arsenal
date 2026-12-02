@@ -6053,7 +6053,34 @@ fn exact_stat_locks_reject_unallocatable_remaining_points() {
     request.locked_combat_stats = [Some(12), Some(15), Some(9), Some(8), Some(8)];
 
     let err = optimize(&request, &game_data).expect_err("expected exact-lock budget error");
-    assert!(err.contains("locked combat stats cannot absorb remaining free points"));
+    assert!(err.contains("level-ups with nowhere to go"));
+    assert!(err.contains("Unlock a stat or lower the level"));
+}
+
+#[test]
+fn stat_floor_errors_name_the_stat_in_plain_words() {
+    let game_data = load_data();
+    let mut below = base_request();
+    below.min_combat_stats[STAT_DEX] = 20;
+    below.locked_combat_stats[STAT_DEX] = Some(18);
+    let err = optimize(&below, &game_data)
+        .expect_err("expected exact-below-minimum error")
+        .to_string();
+    assert!(
+        err.starts_with("Exact DEX 18 is below the lowest DEX this build allows (20"),
+        "{err}"
+    );
+
+    let mut short = base_request();
+    short.min_combat_stats[STAT_STR] = 99;
+    let err = optimize(&short, &game_data)
+        .expect_err("expected floor budget error")
+        .to_string();
+    assert!(
+        err.contains("need") && err.contains("Raise the level or lower those stats"),
+        "{err}"
+    );
+    assert!(!err.contains("combat stat"), "{err}");
 }
 
 #[test]
@@ -6063,17 +6090,17 @@ fn optimize_rejects_stat_caps_above_99() {
     let mut current = base_request();
     current.current_stats.str = 100;
     let err = optimize(&current, &game_data).expect_err("expected current stat cap error");
-    assert!(err.contains("str must be <= 99"));
+    assert!(err.contains("STR must be at most 99"));
 
     let mut minimum = base_request();
     minimum.min_combat_stats[STAT_STR] = 100;
     let err = optimize(&minimum, &game_data).expect_err("expected minimum stat cap error");
-    assert!(err.contains("minimum combat stat 0 must be <= 99"));
+    assert!(err.contains("Minimum STR must be at most 99"));
 
     let mut locked = base_request();
     locked.locked_combat_stats[STAT_STR] = Some(100);
     let err = optimize(&locked, &game_data).expect_err("expected locked stat cap error");
-    assert!(err.contains("locked combat stat 0 must be <= 99"));
+    assert!(err.contains("Exact STR must be at most 99"));
 }
 
 #[test]

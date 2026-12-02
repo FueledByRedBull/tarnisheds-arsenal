@@ -4,8 +4,8 @@ import { mockInvoke } from "./browser-backend";
 import { rankingsToCsv } from "./csv";
 import { knownRequestFields, parsePresetText } from "./presets";
 import {
-  NO_REQUIREMENTS, patchRequirements, readRequirements, requirementsError, requirementsLabel, STANCE_MOVE_OPTIONS, stanceMoveLabel,
-  stanceValue, withRequirements,
+  DEFAULT_STANCE_MOVE, NO_REQUIREMENTS, patchRequirements, readRequirements, requirementsError, requirementsLabel, requirementsPatch,
+  STANCE_MOVE_OPTIONS, stanceMoveFromKey, stanceMoveKey, stanceMoveLabel, stanceValue, withRequirements,
 } from "./requirements";
 import { buildOptimizeRequest, stableSignature } from "./session";
 import { defaultRequest } from "./state";
@@ -57,6 +57,24 @@ describe("search requirements", () => {
     expect(patched.requirements).toEqual({ ...NO_REQUIREMENTS, minBleedBuildup: 60 });
     expect(buildOptimizeRequest(null, patched).requirements).toEqual(patched.requirements);
     expect(patchRequirements(patched, { minBleedBuildup: null })).not.toHaveProperty("requirements");
+  });
+
+  it("patches the store so an edit that leaves no requirements removes them", () => {
+    const withBleed = { ...defaultRequest, requirements: { ...NO_REQUIREMENTS, minBleedBuildup: 60 } };
+    const cleared = requirementsPatch(withBleed, { minBleedBuildup: null });
+    expect(cleared).toHaveProperty("requirements", undefined);
+    expect({ ...withBleed, ...cleared }.requirements).toBeUndefined();
+    expect(requirementsPatch(withBleed, null)).toEqual({ requirements: undefined });
+    expect(requirementsPatch(withBleed, { minAr: 900 })).toEqual({ requirements: { ...NO_REQUIREMENTS, minBleedBuildup: 60, minAr: 900 } });
+  });
+
+  it("keys each stance move for a picker and reads the key back", () => {
+    expect(stanceMoveKey(DEFAULT_STANCE_MOVE)).toBe("2h:charged_heavy");
+    for (const option of STANCE_MOVE_OPTIONS) {
+      expect(stanceMoveFromKey(stanceMoveKey(option))).toEqual({ stanceMove: option.stanceMove, twoHanded: option.twoHanded });
+    }
+    expect(stanceMoveFromKey("")).toBeNull();
+    expect(stanceMoveFromKey("3h:light")).toBeNull();
   });
 
   it("names the objective a minimum AR needs", () => {

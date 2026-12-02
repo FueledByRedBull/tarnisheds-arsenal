@@ -183,7 +183,7 @@ test("profile switch isolates results and explains Convergence coverage", async 
   await expect(page.getByRole("combobox", { name: "Starting class", exact: true })).toHaveValue("Retainer");
   await expect(page.getByRole("dialog", { name: "Starting class" }).getByText("4 options", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Find lowest-level starting class" })).toBeEnabled();
-  await expect(page.getByRole("textbox", { name: "Level", exact: true })).toHaveValue("9");
+  await expect(page.getByRole("spinbutton", { name: "Level", exact: true })).toHaveValue("9");
   // Custom stats remains the exact-stat entry, with the analysis workspaces locked.
   await chooseClass(page, "Custom stats");
   await expect(page.getByRole("textbox", { name: "Stat total", exact: true })).toBeVisible();
@@ -253,7 +253,7 @@ test("session-driven search, lock, compare, paths, and affinity watch", async ({
 
   await expect(page.getByText("Find the best weapon for this character", { exact: true })).toBeVisible();
 
-  await expect(page.getByRole("textbox", { name: "Level", exact: true })).toHaveValue("9");
+  await expect(page.getByRole("spinbutton", { name: "Level", exact: true })).toHaveValue("9");
   await expect(page.getByText("Respec points", { exact: true })).toBeVisible();
   await openEditor(page, "Class");
   await page.getByRole("combobox", { name: "Starting class" }).click();
@@ -265,10 +265,15 @@ test("session-driven search, lock, compare, paths, and affinity watch", async ({
   await expect(page.getByRole("spinbutton", { name: "STR", exact: true })).toHaveValue("99");
   await page.getByRole("combobox", { name: "Starting class" }).click();
   await page.getByRole("option", { name: "Vagabond" }).click();
+  // The switch keeps entered stats and raises those below Vagabond's base; Reset stats returns to it.
   await expect(page.getByRole("spinbutton", { name: "VIG" })).toHaveValue("15");
+  await expect(page.getByRole("spinbutton", { name: "STR", exact: true })).toHaveValue("99");
+  await expect(page.getByRole("spinbutton", { name: "DEX", exact: true })).toHaveValue("15");
+  await expect(page.getByRole("spinbutton", { name: "Level", exact: true })).toHaveValue("100");
+  await page.getByRole("button", { name: "Reset stats" }).click();
   await expect(page.getByRole("spinbutton", { name: "STR", exact: true })).toHaveValue("14");
   await expect(page.getByRole("spinbutton", { name: "DEX", exact: true })).toHaveValue("13");
-  await expect(page.getByRole("textbox", { name: "Level", exact: true })).toHaveValue("9");
+  await expect(page.getByRole("spinbutton", { name: "Level", exact: true })).toHaveValue("9");
   await pickFilter(page, "Weapon type", "Great Katana");
   await expect(page.getByRole("group", { name: "Weapon type", exact: true }).locator(".picker-summary")).toHaveText("Great Katana");
   await page.getByRole("button", { name: "Clear selections" }).click();
@@ -326,7 +331,10 @@ test("session-driven search, lock, compare, paths, and affinity watch", async ({
 
   await page.locator(".result-row").first().getByRole("button", { name: /^Lock / }).click();
   await expect(page.locator(".active-lock-warning")).toContainText("Exact stats: STR 13 / DEX 22");
-  await expect(page.locator(".active-lock-warning")).toHaveAttribute("title", /Changing class or loadout keeps these exact stats/);
+  await expect(page.locator(".active-lock-warning [role=status]")).toHaveAttribute("title", /Changing class, level or loadout keeps these exact stats/);
+  await expect(page.locator(".active-lock-warning").getByRole("button", { name: "Clear exact stats", exact: true })).toBeVisible();
+  // Locking pins stats only: the loadout stays as the query had it.
+  await expect(page.getByRole("button", { name: /^Loadout: Any weapon/ })).toBeVisible();
   const limits = await openEditor(page, "Limits");
   await expect(limits.getByText(/Changing class or loadout keeps these exact stats/)).toBeVisible();
   await expect(limits.getByRole("list", { name: "Pinned stats" }).getByRole("listitem")).toHaveText(["STR 13", "DEX 22", "INT 9", "FAI 8", "ARC 60"]);
@@ -371,8 +379,10 @@ test("session-driven search, lock, compare, paths, and affinity watch", async ({
   await expect(page.locator(".plan-summary")).toContainText("Never levelled");
   await page.getByRole("button", { name: "Best per level", exact: true }).click();
   await expect(page.getByRole("button", { name: "Best per level", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator(".analysis-progress:visible")).toHaveAttribute("data-analysis-status", "ready");
-  await expect(page.locator(".path-chart .path-series")).toHaveCount(0);
+  // The no-respec plan stays, labelled as the previous run in its mode, until Plan levels replaces it.
+  await expect(page.locator(".analysis-progress:visible")).toHaveAttribute("data-analysis-status", "stale");
+  await expect(page.locator(".previous-run-label")).toContainText("Previous run · No respec");
+  await expect(page.locator(".plan-summary")).not.toContainText("Respecs");
   await page.getByRole("button", { name: "Plan levels", exact: true }).click();
   await expect(page.locator(".analysis-progress:visible")).toHaveAttribute("data-analysis-status", "completed");
   // Every respec, and only a respec, is marked on the chart and is its own step in the plan.
@@ -412,7 +422,7 @@ test("somber-only exact search uses the somber upgrade cap", async ({ page }) =>
 
   await page.getByRole("spinbutton", { name: "STR", exact: true }).fill("60");
   await page.getByRole("spinbutton", { name: "STR", exact: true }).press("Enter");
-  await expect(page.getByRole("textbox", { name: "Level", exact: true })).toHaveValue("57");
+  await expect(page.getByRole("spinbutton", { name: "Level", exact: true })).toHaveValue("57");
   await openEditor(page, "Upgrades");
   await expect(page.getByRole("spinbutton", { name: "Standard Upgrade" })).toHaveValue("25");
   await expect(page.getByRole("spinbutton", { name: "Somber Upgrade" })).toHaveValue("10");
@@ -517,7 +527,7 @@ test("starting class optimization and stat reset keep the level budget valid", a
   await openEditor(page, "Class");
   await page.getByRole("button", { name: "Find lowest-level starting class" }).click();
   await expect(page.getByRole("combobox", { name: "Starting class" })).toHaveValue("Samurai");
-  await expect(page.getByRole("textbox", { name: "Level", exact: true })).toHaveValue("9");
+  await expect(page.getByRole("spinbutton", { name: "Level", exact: true })).toHaveValue("9");
   await expect(page.locator(".class-result")).toContainText("Samurai, level 9");
   for (const [index, stat] of stats.entries()) {
     await expect(page.getByRole("spinbutton", { name: stat, exact: true })).toHaveValue(before[index]);
@@ -525,7 +535,7 @@ test("starting class optimization and stat reset keep the level budget valid", a
 
   await chooseSearchableOption(page, "Starting class", "Wretch");
   await page.getByRole("button", { name: "Reset stats" }).click();
-  await expect(page.getByRole("textbox", { name: "Level", exact: true })).toHaveValue("1");
+  await expect(page.getByRole("spinbutton", { name: "Level", exact: true })).toHaveValue("1");
   for (const stat of ["VIG", "MND", "END", "STR", "DEX", "INT", "FAI", "ARC"]) {
     await expect(page.getByRole("spinbutton", { name: stat, exact: true })).toHaveValue("10");
   }
@@ -950,8 +960,13 @@ test("analysis controls align inputs with buttons and the level plan lists every
   await page.getByRole("group", { name: "Plan for" }).getByRole("button", { name: "Compare", exact: true }).click();
   await expect(summary).toContainText("600 \u2192 680 AR +80");
   await expect.poll(() => page.locator(".level-plan").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  // A mode switch keeps the plan on screen, labelled with the mode it was made in, until the next run.
   await page.getByRole("button", { name: "Best per level", exact: true }).click();
-  await expect(page.locator(".level-plan")).toHaveCount(0);
+  await expect(page.locator(".level-plan")).toHaveCount(1);
+  await expect(page.locator(".previous-run-label")).toContainText("Previous run · No respec · Lv 9-49");
+  await page.getByRole("button", { name: "Plan levels", exact: true }).click();
+  await expect(page.locator(".analysis-progress:visible")).toHaveAttribute("data-analysis-status", "completed");
+  await expect(page.locator(".previous-run-label")).toHaveCount(0);
 });
 
 async function expectRankingsBoardToFit(page: import("@playwright/test").Page) {
@@ -1004,7 +1019,7 @@ for (const [width, height] of [[1200, 720], [1366, 768], [1650, 950]]) {
 test("ranking actions stay reachable at minimum width with either column layout", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 720 });
   await page.goto("/");
-  for (const objective of ["Max AR", "Bleed, then AR"]) {
+  for (const objective of ["Max AR", "Max bleed buildup"]) {
     await openEditor(page, "Objective");
     await page.getByRole("button", { name: objective, exact: true }).click();
     await page.getByRole("button", { name: /^(Search|Update results)$/ }).click();

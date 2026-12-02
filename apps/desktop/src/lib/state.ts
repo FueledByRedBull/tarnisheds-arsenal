@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { MAX_COMPARE_PINS, readCompareBench, writeCompareBench } from "./compare-bench";
 import { catalogVersion, verifyPresetResults } from "./preset-activation";
 import { carriedHandling, parseStoredRequest, repairSummary, restoreSavedRequest, restoreSessionQuery, startingRequest } from "./restore";
+import { StanceMoveChoice } from "./requirements";
 import { isRecord } from "./stored-build";
 import {
   AffinityWatchPayloadDto,
@@ -20,10 +21,10 @@ import {
   SolvedBuildDto,
   WorkspaceTab,
 } from "./types";
-import { hasCombatStatLocks, statLocksAt } from "./combat-stats";
+import { hasCombatStatLocks, statLine, statLocksAt } from "./combat-stats";
 import {
-  applyProfileRules, buildOptimizeRequest, classMeta, CUSTOM_STATS_CLASS, currentStatTotal, DEFAULT_CLASS_NAME, knownWithoutCatalog, rowFingerprint,
-  stableSignature, upgradeCapPatch, usesFixedStats,
+  applyProfileRules, buildOptimizeRequest, classMeta, classSwitchStats, CUSTOM_STATS_CLASS, currentStatTotal, DEFAULT_CLASS_NAME, knownWithoutCatalog,
+  rowFingerprint, stableSignature, upgradeCapPatch, usesFixedStats,
 } from "./session";
 
 export interface DesktopState {
@@ -59,6 +60,10 @@ export interface DesktopState {
   /** A trace asked for from outside Paths (the palette) that Paths has not started yet. */
   pathTraceRequested: boolean;
   pathMode: PathModeId;
+  /** The mode the shown paths were planned in; a mode switch keeps them until the next run. */
+  pathsMode: PathModeId;
+  /** The move whose stance Rankings shows in its own column and Build detail lists; null hides the column. */
+  stanceColumn: StanceMoveChoice | null;
   affinityHorizon: number;
   notices: Notice[];
   isPathBusy: boolean;
@@ -103,10 +108,13 @@ export interface DesktopState {
   /** Claims a pending trace request; true for the one caller that should start the trace. */
   consumePathTraceRequest: () => boolean;
   setPathMode: (mode: PathModeId) => void;
+  setStanceColumn: (move: StanceMoveChoice | null) => void;
   setAffinityHorizon: (horizon: number) => void;
   setLockedStatMode: (lockedStatMode: boolean) => void;
   useRowAsLocks: (row: SolvedBuildDto) => void;
+  applyExactBuild: (row: SolvedBuildDto) => void;
   pushNotice: (notice: Notice) => void;
+  dismissNotice: (notice: Notice) => void;
   setError: (error: string | null) => void;
   setSearching: (isSearching: boolean) => void;
   /** A search ended without rows: the retained rows stay current only if they came from this request. */
@@ -352,6 +360,7 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
         ...(switching || remembered ? [{
           scope: "global" as const,
           tone: "info" as const,
+          clearsOnSearch: true,
           message: remembered
             ? `Restored your query for ${profileName(profileId)}. Search to rank it again.`
             : `Your query for ${profileName(state.request.profileId)} is kept for when you switch back.`,
@@ -376,7 +385,7 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
       const { request, repairs } = state.request === state.startingQuery
         ? { request: startingRequest(current, catalog), repairs: [] }
         : restoreSessionQuery(current, catalog);
-      const reconciled: Notice[] = repairs.length ? [{ scope: "global", tone: "info",
+      const reconciled: Notice[] = repairs.length ? [{ scope: "global", tone: "info", clearsOnSearch: true,
         message: `Your saved query was adjusted to the current game data: ${repairSummary(repairs)}.` }] : [];
       return {
         catalog,
@@ -397,6 +406,8 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
     set((state) => ({
       notices: [...state.notices.filter((entry) => entry.scope !== notice.scope), notice],
     })),
+  dismissNotice: (notice) =>
+    set((state) => ({ notices: state.notices.filter((entry) => entry !== notice) })),
   setError: (error) => set({ error }),
   request: defaultRequest,
   profileQueries: {},
@@ -405,6 +416,8 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
   lockedStatMode: false,
   pathHorizon: 40,
   pathMode: "no_respec",
+  pathsMode: "no_respec",
+  stanceColumn: null,
   affinityHorizon: 40,
   patchRequest: (patch) =>
     set((state) => ({
@@ -433,15 +446,13 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
           resultsStale: state.rows.length > 0,
         };
       }
+      // Entered stats are kept, raised to the new class's base where below it; Reset stats
+      // returns them to the base values.
       const meta = classMeta(state.catalog, className);
+      const request = { ...state.request, className, ...classSwitchStats(meta, state.request) };
       return {
         ...invalidateAllJobs(state),
-        request: {
-          ...state.request,
-          className,
-          characterLevel: meta.baseLevel,
-          ...meta.baseStats,
-        },
+        request: { ...request, characterLevel: meta.baseLevel + currentStatTotal(request) - meta.baseTotal },
         compareTarget: null,
         resultsStale: state.rows.length > 0,
       };
@@ -463,11 +474,15 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
     if (requested) set({ pathTraceRequested: false });
     return requested;
   },
+  // The shown plan stays, labelled as a previous run, until a plan in the new mode replaces it.
   setPathMode: (pathMode) =>
     set((state) => ({
       ...invalidatePathJob(state),
+      paths: state.paths,
+      pathSignature: state.pathSignature,
       pathMode,
     })),
+  setStanceColumn: (stanceColumn) => set({ stanceColumn }),
   setAffinityHorizon: (affinityHorizon) =>
     set((state) => ({
       ...invalidateAffinityJob(state),
@@ -480,7 +495,22 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
       resultsStale: state.rows.length > 0,
       compareTarget: null,
     })),
+  // Pins STR to ARC only: the weapon, skill, upgrade and filters stay as the query had them.
   useRowAsLocks: (row) =>
+    set((state) => ({
+      ...invalidateAllJobs(state),
+      request: { ...state.request, ...statLocksAt(row.stats) },
+      lockedStatMode: true,
+      compareTarget: null,
+      selectedFingerprint: rowFingerprint(row),
+      resultsStale: state.rows.length > 0,
+      notices: [
+        ...state.notices.filter((notice) => notice.scope !== "rankings"),
+        { scope: "rankings", tone: "info", message: `Exact stats set to ${row.weaponName}'s ${statLine(row.stats)}. Use Clear exact stats beside the stats to search freely again.` },
+      ],
+    })),
+  // A chosen trade-off point is one exact build: its loadout, upgrade and STR to ARC.
+  applyExactBuild: (row) =>
     set((state) => ({
       ...invalidateAllJobs(state),
       loadoutSelectionRevision: state.loadoutSelectionRevision + 1,
@@ -501,8 +531,8 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
       selectedFingerprint: rowFingerprint(row),
       resultsStale: state.rows.length > 0,
       notices: [
-        ...state.notices,
-        { scope: "rankings", tone: "info", message: "Stat locks set from the selected result. Clear them under More options to search freely." },
+        ...state.notices.filter((notice) => notice.scope !== "rankings"),
+        { scope: "rankings", tone: "info", message: `Searching ${row.weaponName} +${row.upgrade} at exactly ${statLine(row.stats)}. Use Clear exact stats beside the stats to search freely again.` },
       ],
     })),
   loadBuildPreset: async (preset, signal) => {
@@ -559,7 +589,7 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
         rowsSignature: stableSignature(buildOptimizeRequest(catalog, loaded.request, loaded.lockedStatMode)),
         compareTarget: verified.compareTarget, restoredCompareTarget: verified.compareTarget,
         ...(keepPins ? {} : { compareBench: verified.compareBench }), selectedFingerprint: rowFingerprint(verified.selectedBuild),
-        notices: [{ scope: "global", tone: "success",
+        notices: [{ scope: "global", tone: "success", clearsOnSearch: true,
           message: stale ? `Loaded ${preset.name}; results recomputed on current game data (saved on ${preset.dataVersion}).${replacedPins}`
             : `Loaded ${preset.name}; saved results verified on current data.${replacedPins}` }, ...repaired, ...persistenceNotices] });
       return verified;
@@ -635,6 +665,7 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
         compareTarget: null,
         isSearching: true,
         resultsStale: state.rows.length > 0,
+        notices: state.notices.filter((notice) => !notice.clearsOnSearch),
         searchGeneration: generation,
         activeSearchSignature,
         activeJobId: null,
@@ -725,7 +756,7 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
   },
   setActivePathJobId: (activePathJobId) => set({ activePathJobId }),
   setPathProgress: (pathProgress) => set({ pathProgress }),
-  setPaths: (paths, pathSignature) => set({ paths, pathSignature }),
+  setPaths: (paths, pathSignature) => set((state) => ({ paths, pathSignature, pathsMode: state.pathMode })),
   isAffinityBusy: false,
   affinityGeneration: 0,
   activeAffinitySignature: null,

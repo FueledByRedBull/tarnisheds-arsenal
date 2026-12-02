@@ -1,12 +1,18 @@
 import { RotateCcw, Sparkles } from "lucide-react";
-import { useId } from "react";
+import { useId, useState } from "react";
 import { AowSelect } from "../../lib/AowSelect";
-import { COMBAT_STATS, hasCombatStatLocks, statLine } from "../../lib/combat-stats";
+import { COMBAT_STATS, hasCombatStatLocks, statLine, statLocksAt } from "../../lib/combat-stats";
 import { objectiveHint, objectiveLabel } from "../../lib/objectives";
+import {
+  DEFAULT_STANCE_MOVE, MAX_MIN_AR, MAX_MIN_BLEED_BUILDUP, MAX_MIN_STANCE, MIN_AR_OBJECTIVE, NO_REQUIREMENTS, requirementsAreEmpty,
+  requirementsError, requirementsPatch, STANCE_MOVE_OPTIONS, StanceMoveChoice, stanceMoveFromKey, stanceMoveKey,
+} from "../../lib/requirements";
 import { PickerViews, SearchableSelect, openOption } from "../../lib/SearchableSelect";
 import { classLabel, classOptions, clearTypeAndAffinityFilters, replaceFilterEntries, upgradeCapPatch } from "../../lib/session";
 import { useDesktopStore } from "../../lib/state";
-import { CatalogDto, FilterDimensionDto, ObjectiveId, OptimizeRequestDto, WeaponProfileDto } from "../../lib/types";
+import {
+  CatalogDto, FilterDimensionDto, ObjectiveId, OptimizeRequestDto, SearchRequirementsDto, WeaponProfileDto,
+} from "../../lib/types";
 import { DraftNumberInput } from "./DraftNumberInput";
 import { SearchRunner } from "./useSearchRunner";
 
@@ -121,7 +127,7 @@ export function ClassEditor({ catalog, request, fixedStats, applyClass, onOptimi
           ? "This profile uses the entered stats exactly, so there is no starting class."
           : fixedStats
             ? "Custom stats uses the entered stats exactly. Choose a class to plan by Rune Level."
-            : "Changing class resets all eight stats to its base values."}
+            : "Changing class keeps your entered stats, raising any below its base values. Reset stats sets all eight to the base values."}
       </p>
       {/* Mounted while empty, so the result is announced when it appears. */}
       <div className="class-result" role="status">
@@ -171,12 +177,16 @@ export function handednessLabel(twoHanding: boolean): string {
   return twoHanding ? "Two-handed" : "One-handed";
 }
 
-export function ObjectiveEditor({ objectives, objective, patchRequest, close }: {
+export function ObjectiveEditor({ objectives, objective, patchRequest, close, onMaxArWithBleed }: {
   objectives: ObjectiveId[];
   objective: ObjectiveId;
   patchRequest: Patch;
   close: () => void;
+  /** Ranks by Max AR and opens the minimum bleed field; absent where the profile has no bleed data. */
+  onMaxArWithBleed?: () => void;
 }) {
+  const shortcutHintId = useId();
+  const offerShortcut = onMaxArWithBleed && objectives.includes(MIN_AR_OBJECTIVE) && objectives.includes("max_ar_plus_bleed");
   return (
     <div className="editor-body">
       <div className="segmented editor-choices" role="group" aria-label="Ranking objective">
@@ -197,6 +207,107 @@ export function ObjectiveEditor({ objectives, objective, patchRequest, close }: 
           </button>
         ))}
       </div>
+      {offerShortcut ? (
+        <div className="editor-shortcut">
+          <button type="button" className="secondary-button" aria-describedby={shortcutHintId} onClick={onMaxArWithBleed}>
+            Max AR with minimum bleed
+          </button>
+          <small className="editor-note" id={shortcutHintId}>Ranks by AR among builds that reach a bleed buildup you set.</small>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** The fields of the Build requirements editor that other controls can focus. */
+export const REQUIREMENT_FIELD_IDS = { minBleed: "requirement-min-bleed" } as const;
+
+export function RequirementsEditor({ request, patchRequest, statusBuildup }: {
+  request: OptimizeRequestDto;
+  patchRequest: Patch;
+  /** Whether the profile models bleed buildup. */
+  statusBuildup: boolean;
+}) {
+  const requirements = request.requirements ?? NO_REQUIREMENTS;
+  const arAvailable = request.objective === MIN_AR_OBJECTIVE;
+  const error = requirementsError(request);
+  // The move a stance minimum would use, kept while no minimum is set.
+  const [move, setMove] = useState<StanceMoveChoice>(DEFAULT_STANCE_MOVE);
+  const stanceMove = requirements.stance ?? move;
+  const bleedNoteId = useId();
+  const arNoteId = useId();
+  const stanceNoteId = useId();
+  const errorId = useId();
+  const patch = (next: Partial<SearchRequirementsDto>) => patchRequest(requirementsPatch(request, next));
+  return (
+    <div className="editor-body requirements-editor">
+      <p className="editor-note">Search ranks only builds that meet every requirement. 0 means none.</p>
+      <label id={REQUIREMENT_FIELD_IDS.minBleed}>
+        Minimum bleed buildup
+        <DraftNumberInput
+          min={0}
+          max={MAX_MIN_BLEED_BUILDUP}
+          value={requirements.minBleedBuildup ?? 0}
+          disabled={!statusBuildup && requirements.minBleedBuildup === null}
+          describedBy={bleedNoteId}
+          onCommit={(value) => patch({ minBleedBuildup: value || null })}
+        />
+      </label>
+      <small className="editor-note" id={bleedNoteId}>
+        {statusBuildup ? "Bleed buildup per hit, as Build detail lists it." : "Unavailable: this profile has no status buildup data."}
+      </small>
+      <label>
+        Minimum AR
+        <DraftNumberInput
+          min={0}
+          max={MAX_MIN_AR}
+          value={requirements.minAr ?? 0}
+          // A minimum set before the objective changed stays editable, so it can be removed.
+          disabled={!arAvailable && requirements.minAr === null}
+          describedBy={[arNoteId, error ? errorId : null].filter(Boolean).join(" ")}
+          onCommit={(value) => patch({ minAr: value || null })}
+        />
+      </label>
+      <small className="editor-note" id={arNoteId}>
+        {arAvailable ? "Total attack rating." : `Available with ${objectiveLabel(MIN_AR_OBJECTIVE)}, where AR is the ranking score.`}
+      </small>
+      {error ? <p className="editor-error" id={errorId} role="alert">{error}. Set it to 0 or rank by {objectiveLabel(MIN_AR_OBJECTIVE)}.</p> : null}
+      <div className="editor-pair">
+        <label>
+          Stance move
+          <select
+            value={stanceMoveKey(stanceMove)}
+            onChange={(event) => {
+              const next = stanceMoveFromKey(event.target.value);
+              if (!next) return;
+              setMove(next);
+              if (requirements.stance) patch({ stance: { ...next, min: requirements.stance.min } });
+            }}
+          >
+            {STANCE_MOVE_OPTIONS.map((option) => <option key={stanceMoveKey(option)} value={stanceMoveKey(option)}>{option.label}</option>)}
+          </select>
+        </label>
+        <label>
+          Minimum stance
+          <DraftNumberInput
+            min={0}
+            max={MAX_MIN_STANCE}
+            value={requirements.stance?.min ?? 0}
+            describedBy={stanceNoteId}
+            onCommit={(value) => patch({ stance: value ? { stanceMove: stanceMove.stanceMove, twoHanded: stanceMove.twoHanded, min: value } : null })}
+          />
+        </label>
+      </div>
+      <small className="editor-note" id={stanceNoteId}>Listed stance damage of the move with every hit landing. Weapons that list none are left out.</small>
+      <button
+        type="button"
+        className="editor-reset"
+        disabled={requirementsAreEmpty(request.requirements)}
+        onClick={() => patchRequest(requirementsPatch(request, null))}
+      >
+        <RotateCcw size={14} aria-hidden="true" />
+        Clear all requirements
+      </button>
     </div>
   );
 }
@@ -476,6 +587,7 @@ export function ResultsEditor({ request, patchRequest }: {
   request: OptimizeRequestDto;
   patchRequest: Patch;
 }) {
+  const noteId = useId();
   return (
     <div className="editor-body">
       <label>
@@ -487,7 +599,7 @@ export function ResultsEditor({ request, patchRequest }: {
           onCommit={(topK) => patchRequest({ topK })}
         />
       </label>
-      <div className="segmented" role="group" aria-label="Result grouping">
+      <div className="segmented" role="group" aria-label="Result grouping" aria-describedby={noteId}>
         {(["automatic", "weapon", "loadout"] as const).map((grouping) => (
           <button
             type="button"
@@ -500,7 +612,10 @@ export function ResultsEditor({ request, patchRequest }: {
           </button>
         ))}
       </div>
-      <p className="editor-note">Per weapon keeps the best setup of each weapon; per loadout ranks every setup.</p>
+      <p className="editor-note" id={noteId}>
+        Auto keeps one row per weapon, or ranks every setup once a weapon is chosen. Per weapon keeps the best
+        setup of each weapon; per loadout ranks every setup.
+      </p>
     </div>
   );
 }
@@ -520,6 +635,8 @@ export function LimitsEditor({ request, patchRequest, fixedStats, lockedStatMode
   const exactNoteId = useId();
   const pinned = COMBAT_STATS.filter((stat) => request[stat.lock] !== null);
   const locksExist = !fixedStats && hasCombatStatLocks(request);
+  // With nothing pinned the toggle would search exactly as without it, so it waits for a pin.
+  const toggleDisabled = fixedStats || (!locksExist && !lockedStatMode);
   return (
     <div className="editor-body">
       <section className="limits-group" aria-labelledby={minimumsId}>
@@ -548,14 +665,27 @@ export function LimitsEditor({ request, patchRequest, fixedStats, lockedStatMode
         <p className="editor-note" id={exactNoteId}>
           {fixedStats
             ? "Search uses the entered combat stats exactly."
-            : "Use Lock stats on a ranked build to pin its stats. Search then keeps each pinned stat at that value."}
+            : "Pin your entered stats, or use Lock stats on a ranked build to pin its stats. Search then keeps each pinned stat at that value."}
         </p>
-        <label className="toggle-line" title="Search with the stats pinned by Lock stats">
+        {fixedStats ? null : (
+          <button
+            type="button"
+            className="secondary-button"
+            title="Rank weapons for the STR, DEX, INT, FAI and ARC you entered, with no respec"
+            onClick={() => {
+              patchRequest(statLocksAt(request));
+              setLockedStatMode(true);
+            }}
+          >
+            Lock entered stats
+          </button>
+        )}
+        <label className="toggle-line" title="Search with the pinned stats">
           <input
             type="checkbox"
             checked={fixedStats || lockedStatMode}
-            disabled={fixedStats}
-            aria-describedby={fixedStats ? exactNoteId : undefined}
+            disabled={toggleDisabled}
+            aria-describedby={toggleDisabled ? exactNoteId : undefined}
             onChange={(event) => setLockedStatMode(event.target.checked)}
           />
           {fixedStats ? "Use entered combat stats exactly" : "Use exact stats"}

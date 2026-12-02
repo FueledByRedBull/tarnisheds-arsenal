@@ -84,7 +84,7 @@ The bundled snapshot targets **Elden Ring 1.17.2** (regulation 1.17.3). That pat
 Piquebone arrow changes touch only projectile attack links, which no extracted table
 holds, so every extracted table is byte-identical to 1.17; motion data still comes from the
 App Ver. 1.17 workbook. Objectives are **Max AR**,
-**Max Physical AR**, **Bleed, then AR**, **AoW First Hit**, and
+**Max Physical AR**, **Max bleed buildup** (most bleed buildup; AR breaks ties), **AoW First Hit**, and
 **AoW Sequence**. The two skill objectives model PvE damage.
 
 - Starting class, current stats, level, minimums, exact locks, and weapon

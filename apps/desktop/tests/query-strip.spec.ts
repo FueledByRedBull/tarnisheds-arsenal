@@ -42,9 +42,9 @@ test("strip tokens summarise the query and their editors apply edits in place", 
   await expect(token("Starting class")).toBeFocused();
 
   const objective = await openEditor(page, "Objective");
-  await objective.getByRole("button", { name: "Bleed, then AR", exact: true }).click();
+  await objective.getByRole("button", { name: "Max bleed buildup", exact: true }).click();
   await expect(objective).toBeHidden();
-  await expect(token("Objective")).toHaveAccessibleName("Objective: Bleed, then AR");
+  await expect(token("Objective")).toHaveAccessibleName("Objective: Max bleed buildup");
 
   const loadout = await openEditor(page, "Loadout");
   await loadout.getByRole("combobox", { name: "Weapon", exact: true }).fill("Uchigatana");
@@ -102,12 +102,32 @@ test("ribbon stats edit directly with the class base as the floor", async ({ pag
   await str.fill("40");
   await str.press("Enter");
   await expect(str).toHaveValue("40");
-  await expect(page.getByRole("textbox", { name: "Level", exact: true })).toHaveValue("37");
+  await expect(page.getByRole("spinbutton", { name: "Level", exact: true })).toHaveValue("37");
   await str.fill("3");
   await str.press("Enter");
   await expect(str).toHaveValue("12");
   await str.press("ArrowUp");
   await expect(str).toHaveValue("13");
+});
+
+test("Level is editable: new levels go to the lowest combat stats, and the class base is the floor", async ({ page }) => {
+  await ready(page);
+  const level = page.getByRole("spinbutton", { name: "Level", exact: true });
+  const stat = (name: string) => page.getByRole("spinbutton", { name, exact: true });
+  // Samurai starts at level 9 with FAI and ARC at 8, its lowest combat stats.
+  await level.fill("14");
+  await level.press("Enter");
+  await expect(level).toHaveValue("14");
+  await expect(stat("INT")).toHaveValue("10");
+  await expect(stat("FAI")).toHaveValue("10");
+  await expect(stat("ARC")).toHaveValue("10");
+  await expect(stat("VIG")).toHaveValue("12");
+  await expect(page.getByRole("button", { name: /^Undo / })).toBeEnabled();
+  await level.fill("1");
+  await level.press("Enter");
+  await expect(level).toHaveValue("9");
+  await expect(stat("FAI")).toHaveValue("8");
+  await expect(stat("ARC")).toHaveValue("8");
 });
 
 test("Ctrl+K applies typed edits, actions and navigation", async ({ page }) => {
@@ -134,9 +154,9 @@ test("Ctrl+K applies typed edits, actions and navigation", async ({ page }) => {
   await expect(page.getByRole("button", { name: /^Loadout: Uchigatana/ })).toBeVisible();
 
   ({ dialog, input } = await palette(page, "bleed"));
-  await dialog.getByRole("option", { name: /Objective: Bleed, then AR/ }).click();
+  await dialog.getByRole("option", { name: /Objective: Max bleed buildup/ }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByRole("button", { name: "Objective: Bleed, then AR" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Objective: Max bleed buildup" })).toBeVisible();
 
   ({ dialog, input } = await palette(page, "top 5"));
   await input.press("Enter");

@@ -8,33 +8,43 @@ import { PATH_RUN, useAnalysisRun, useBuiltRequest } from "../../lib/hooks";
 import { statLine } from "../../lib/combat-stats";
 import { fixed1 } from "../../lib/format";
 import { objectiveLabel, objectiveUnit } from "../../lib/objectives";
-import { clampHorizon, stableSignature } from "../../lib/session";
+import { clampHorizon, respecChanges, stableSignature } from "../../lib/session";
 import { useDesktopStore } from "../../lib/state";
-import { PathPreviewDto, PathStepDto, SolvedBuildDto } from "../../lib/types";
+import { OptimizeRequestDto, PathModeId, PathPreviewDto, PathStepDto, SolvedBuildDto } from "../../lib/types";
 import { DraftNumberInput } from "../query-strip/DraftNumberInput";
 import { WorkspaceHeading } from "../shared/WorkspaceHeading";
 import { WorkspaceGate } from "../shared/WorkspaceGate";
 import { ChartDataTable } from "../../lib/ChartDataTable";
-import { levelPlan, levelRange, type PlanLevel, type PlanStep } from "./path-plan";
+import { compareLaneFor, levelPlan, levelRange, type PlanLevel, type PlanStep } from "./path-plan";
 
 // Lanes are matched by id, which the native request carries in `title` and echoes back on its
 // path; the label is display text only.
 const PATH_LANES = { selected: "Selected", compare: "Compare" } as const;
 type LaneId = keyof typeof PATH_LANES;
 const laneLabel = (path: PathPreviewDto) => PATH_LANES[path.title as LaneId];
+const PATH_MODE_NAMES: Record<PathModeId, string> = { no_respec: "No respec", optimum_envelope: "Best per level" };
 const signed = (value: number) => `${value < 0 ? "−" : "+"}${fixed1(Math.abs(value))}`;
 
 export function PathsView() {
   const catalog = useDesktopStore((state) => state.catalog);
   const selected = useDesktopStore((state) => state.selected);
   const resultsStale = useDesktopStore((state) => state.resultsStale);
-  const target = useDesktopStore((state) => state.compareTarget);
+  const compareTarget = useDesktopStore((state) => state.compareTarget);
+  const compareBench = useDesktopStore((state) => state.compareBench);
+  const rows = useDesktopStore((state) => state.rows);
+  const compareLane = useMemo(
+    () => compareLaneFor(selected, compareTarget, compareBench, rows),
+    [selected, compareTarget, compareBench, rows],
+  );
+  const target = compareLane?.row ?? null;
   const request = useDesktopStore((state) => state.request);
   const lockedStatMode = useDesktopStore((state) => state.lockedStatMode);
   const horizon = useDesktopStore((state) => state.pathHorizon);
   const setHorizon = useDesktopStore((state) => state.setPathHorizon);
   const pathMode = useDesktopStore((state) => state.pathMode);
   const setPathMode = useDesktopStore((state) => state.setPathMode);
+  // The mode the shown plan was made in, which a mode switch leaves on screen until the next run.
+  const pathsMode = useDesktopStore((state) => state.pathsMode);
   const paths = useDesktopStore((state) => state.paths);
   const isPathBusy = useDesktopStore((state) => state.isPathBusy);
   const pathProgress = useDesktopStore((state) => state.pathProgress);
@@ -130,12 +140,12 @@ export function PathsView() {
       />
       <div className="path-lanes">
         <LaneSummary title={PATH_LANES.selected} path={paths.find((path) => path.title === "selected")} row={selected} />
-        <LaneSummary title={PATH_LANES.compare} path={paths.find((path) => path.title === "compare")} row={target} />
+        <LaneSummary title={PATH_LANES.compare} path={paths.find((path) => path.title === "compare")} row={target} source={compareLane?.source} />
       </div>
       {paths.length ? <>
-        <PreviousRunLabel status={status} range={`Lv ${Math.min(...levels)}-${Math.max(...levels)}`} />
+        <PreviousRunLabel status={status} range={`${pathsMode === pathMode ? "" : `${PATH_MODE_NAMES[pathsMode]} · `}Lv ${Math.min(...levels)}-${Math.max(...levels)}`} />
         <div className="paths-body">
-          <LevelPlanList key={pathSignature ?? "empty"} paths={paths} objective={request.objective} mode={pathMode} />
+          <LevelPlanList key={pathSignature ?? "empty"} paths={paths} objective={request.objective} mode={pathsMode} request={request} />
           <PathChart key={`chart:${pathSignature ?? "empty"}`} paths={paths} objective={objectiveLabel(request.objective)} unit={objectiveUnit(request.objective)} />
         </div>
       </> : (
@@ -152,7 +162,13 @@ export function PathsView() {
   );
 }
 
-function LaneSummary({ title, path, row }: { title: string; path: PathPreviewDto | undefined; row: SolvedBuildDto | null }) {
+function LaneSummary({ title, path, row, source }: {
+  title: string;
+  path: PathPreviewDto | undefined;
+  row: SolvedBuildDto | null;
+  /** Where a compare lane's build comes from. */
+  source?: string;
+}) {
   const solved = path?.solved ?? row;
   return (
     <div className={`path-lane${solved ? "" : " is-empty"}`}>
@@ -160,10 +176,10 @@ function LaneSummary({ title, path, row }: { title: string; path: PathPreviewDto
       {solved ? (
         <>
           <span>{solved.weaponName} / {solved.affinity} / {solved.aowName ?? "No skill"} / +{solved.upgrade}</span>
-          <small>{path ? `${path.steps.length} steps, final ${fixed1(path.steps.at(-1)?.metric)}` : "Ready to plan"}</small>
+          <small>{source && !path ? `${source} · ` : ""}{path ? `${path.steps.length} steps, final ${fixed1(path.steps.at(-1)?.metric)}` : "Ready to plan"}</small>
         </>
       ) : (
-        <span>No compare lane selected. Choose a comparison in Compare.</span>
+        <span>No other build to compare. Choose one in Compare.</span>
       )}
     </div>
   );
@@ -171,15 +187,17 @@ function LaneSummary({ title, path, row }: { title: string; path: PathPreviewDto
 
 // The plan for one lane: where it starts and ends, then one line per run of levels that raise
 // the same stat, each respec on its own line, every line expandable to its exact levels.
-function LevelPlanList({ paths, objective, mode }: {
+function LevelPlanList({ paths, objective, mode, request }: {
   paths: PathPreviewDto[];
   objective: Parameters<typeof objectiveLabel>[0];
-  mode: "no_respec" | "optimum_envelope";
+  mode: PathModeId;
+  request: OptimizeRequestDto;
 }) {
   const [laneId, setLaneId] = useState<string>("selected");
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const path = paths.find((candidate) => candidate.title === laneId) ?? paths[0];
   const plan = useMemo(() => levelPlan(path), [path]);
+  const startRespec = useMemo(() => respecChanges(path.solved, request), [path, request]);
   const headingId = useId();
   const unit = objectiveUnit(objective);
   if (!plan) return null;
@@ -216,7 +234,15 @@ function LevelPlanList({ paths, objective, mode }: {
             {plan.steps[0]?.initial ? <small className="plan-summary-note"> from Lv {plan.startLevel} after the first respec</small> : null}
           </dd>
         </div>
-        <div><dt>Starting stats</dt><dd>{statLine(plan.startStats)}</dd></div>
+        <div>
+          <dt>Starting stats</dt>
+          <dd>
+            {statLine(plan.startStats)}
+            {startRespec.length
+              ? <small className="plan-summary-note"> Starts from this build&apos;s stats (a respec from your entered stats: {startRespec.join(", ")})</small>
+              : null}
+          </dd>
+        </div>
         <div><dt>Final stats</dt><dd>{statLine(plan.finalStats)}</dd></div>
         <div><dt>Never levelled</dt><dd>{plan.neverLevelled.length ? plan.neverLevelled.join(", ") : "None: every stat gets points"}</dd></div>
         {mode === "optimum_envelope" ? <div><dt>Respecs</dt><dd>{plan.respecs || "None"}</dd></div> : null}

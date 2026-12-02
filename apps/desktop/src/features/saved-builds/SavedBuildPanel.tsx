@@ -4,6 +4,7 @@ import { errorMessage } from "../../lib/format";
 import { catalogVersion } from "../../lib/preset-activation";
 import { repairSummary, restoreSavedRequest } from "../../lib/restore";
 import {
+  defaultBuildName,
   deleteBuildPreset,
   downloadPresetJson,
   importBuildPreset,
@@ -43,7 +44,7 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
   // names weapons ("Blood Uchigatana +25"). Replacing a saved build keeps its name, and Rename
   // has a field of its own, so no action writes one build's name over another.
   const [typedName, setName] = useState<string | null>(null);
-  const name = typedName ?? (selected ? `${selected.affinity === "Standard" ? "" : `${selected.affinity} `}${selected.weaponName} +${selected.upgrade}` : "Build Preset");
+  const name = typedName ?? (selected ? defaultBuildName(selected) : "Build Preset");
   // The rename field, open for one saved build at a time; null when closed.
   const [renameDraft, setRenameDraft] = useState<{ id: string; name: string } | null>(null);
   const renameInput = useRef<HTMLInputElement>(null);

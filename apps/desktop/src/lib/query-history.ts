@@ -84,7 +84,8 @@ export function trackQueryHistory(now: () => number = Date.now): () => void {
 function restore(target: QuerySnapshot) {
   withoutHistory(() => {
     const store = useDesktopStore.getState();
-    store.patchRequest(target.request);
+    // A query without requirements omits the field, so name it to remove any now set.
+    store.patchRequest({ requirements: undefined, ...target.request });
     if (store.lockedStatMode !== target.lockedStatMode) store.setLockedStatMode(target.lockedStatMode);
   });
 }

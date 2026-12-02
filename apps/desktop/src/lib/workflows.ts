@@ -31,9 +31,15 @@ export function cancelRankingsSearch(): void {
 // replaces it. It belongs to the profile and catalog it was asked on: a profile switch drops it.
 let stopWaitingForExport: (() => void) | null = null;
 
-/** Locks the query to a result's equipment, upgrade and stats, then searches again. */
+/** Sets the query's exact STR to ARC to a result's stats, then searches again. */
 export function lockRowAndSearch(row: SolvedBuildDto): Promise<boolean> {
   useDesktopStore.getState().useRowAsLocks(row);
+  return runSearchFromStore();
+}
+
+/** Searches one exact build: a result's loadout, upgrade and STR to ARC. */
+export function applyExactBuildAndSearch(row: SolvedBuildDto): Promise<boolean> {
+  useDesktopStore.getState().applyExactBuild(row);
   return runSearchFromStore();
 }
 

@@ -1,5 +1,6 @@
 import { COMBAT_STATS } from "../../lib/combat-stats";
-import type { CombatStateDto, PathPreviewDto } from "../../lib/types";
+import { rowFingerprint } from "../../lib/session";
+import type { CombatStateDto, PathPreviewDto, SolvedBuildDto } from "../../lib/types";
 
 export interface PlanLevel {
   level: number;
@@ -121,6 +122,33 @@ export function levelPlan(path: PathPreviewDto): LevelPlan | null {
     steps,
     respecs: steps.filter((step) => step.kind === "respec").length,
   };
+}
+
+export interface CompareLane {
+  row: SolvedBuildDto;
+  /** Where the build comes from, as the lane says it. */
+  source: string;
+}
+
+/**
+ * The build Paths plans beside the selected one: Compare's target, else the first pin ranked in
+ * these results, else the best-ranked other build. A pin from an earlier search is skipped,
+ * since only Compare can re-solve it for the current query.
+ */
+export function compareLaneFor(
+  selected: SolvedBuildDto | null,
+  compareTarget: SolvedBuildDto | null,
+  compareBench: SolvedBuildDto[],
+  rows: SolvedBuildDto[],
+): CompareLane | null {
+  if (!selected) return null;
+  if (compareTarget) return { row: compareTarget, source: "Compare target" };
+  const selectedKey = rowFingerprint(selected);
+  const ranks = new Map(rows.map((row, rank) => [rowFingerprint(row), rank]));
+  const pinned = compareBench.find((row) => rowFingerprint(row) !== selectedKey && ranks.has(rowFingerprint(row)));
+  if (pinned) return { row: rows[ranks.get(rowFingerprint(pinned))!], source: "Pinned build" };
+  const rank = rows.findIndex((row) => rowFingerprint(row) !== selectedKey);
+  return rank < 0 ? null : { row: rows[rank], source: `#${rank + 1} in Rankings` };
 }
 
 /** The steps' levels as "Lv 61" or "Lv 61-72". */

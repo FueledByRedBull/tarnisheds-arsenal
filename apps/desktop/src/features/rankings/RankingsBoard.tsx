@@ -7,6 +7,9 @@ import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel } f
 import { buildOptimizeRequest, rowFingerprint, upgradeCapPatch, usesFixedStats } from "../../lib/session";
 import { EASE_OUT, reducedMotion, settleRanking } from "../../lib/motion";
 import { RankedEntry, RankMovement, RankSortKey, rankMovements, sortRanked } from "../../lib/ranking-view";
+import {
+  STANCE_MOVE_OPTIONS, StanceMoveChoice, stanceMoveFromKey, stanceMoveKey, stanceMoveLabel, stanceValue,
+} from "../../lib/requirements";
 import { useDesktopStore, useLoadedCatalog } from "../../lib/state";
 import { ObjectiveId, OptimizeRequestDto, SearchProgressDto, SolvedBuildDto } from "../../lib/types";
 import { lockRowAndSearch, runSearchFromStore, runSearchRequestForRows } from "../../lib/workflows";
@@ -25,9 +28,10 @@ const COLUMN_GUIDE = [
   ["stats", "Stats", "The combat stats this build uses."],
   ["ar", "AR", "Raw attack rating before enemy defense and negation. Build Detail splits it by damage type."],
   ["skill", "Skill damage", "Raw damage of one complete legal Ash of War route, with its first damaging hit. Native skills are the weapon's fixed skill."],
+  ["stance", "Stance", "Optional, chosen with Stance column: the move's listed stance damage with every hit landing. – means the weapon lists none."],
   ["score", "Objective", "The value the active ranking objective sorts by."],
   ["pin", "Pin (P)", "Adds the result to Compare as a target."],
-  ["lock", "Lock stats (L)", "Copies the result's loadout, upgrade, and combat stats into the next search as exact stat locks."],
+  ["lock", "Lock stats (L)", "Sets the next search's exact STR, DEX, INT, FAI and ARC to the result's stats and searches again."],
 ] as const;
 const guideId = (key: string) => `column-guide-${key}`;
 
@@ -65,12 +69,20 @@ export function RankingsBoard() {
   const [exportProgress, setExportProgress] = useState<SearchProgressDto | null>(null);
   const exportCache = useRef<{ signature: string; rows: SolvedBuildDto[] } | null>(null);
   const [sort, setSort] = useState<{ key: RankSortKey; reverse: boolean }>({ key: "rank", reverse: false });
+  const stanceColumn = useDesktopStore((state) => state.stanceColumn);
+  const setStanceColumn = useDesktopStore((state) => state.setStanceColumn);
+  const chooseStanceColumn = (key: string) => {
+    const move = stanceMoveFromKey(key);
+    setStanceColumn(move);
+    // Hiding the column returns a stance sort to rank order.
+    if (!move) setSort((current) => current.key === "stance" ? { key: "rank", reverse: false } : current);
+  };
   const [horizontalScroll, setHorizontalScroll] = useState({ overflow: false, left: false, right: false });
   const resultBoard = useRef<HTMLDivElement>(null);
   const aowSupported = aowModelSupported(catalog?.dataManifest);
   const rankedRows = useMemo(
-    () => sortRanked(rows, sort.key, sort.reverse, objective, aowSupported),
-    [aowSupported, objective, rows, sort],
+    () => sortRanked(rows, sort.key, sort.reverse, objective, aowSupported, stanceColumn ?? undefined),
+    [aowSupported, objective, rows, sort.key, sort.reverse, stanceColumn],
   );
   const movements = useMemo(
     () => rankMovements(rows, rankBaseline, objective, aowSupported),
@@ -81,7 +93,7 @@ export function RankingsBoard() {
     : (key === "rank") !== sort.reverse ? "ascending" as const : "descending" as const;
   // A column that would read "Unavailable" on every row says so once, in the header, instead.
   const skillColumn = rows.length === 0 || rows.some((row) => hasAowDamage(row, aowSupported));
-  const gridClass = `${objective !== "max_ar" ? "with-score" : ""} ${skillColumn ? "" : "no-skill"}`;
+  const gridClass = `${objective !== "max_ar" ? "with-score" : ""} ${skillColumn ? "" : "no-skill"} ${stanceColumn ? "with-stance" : ""}`;
   const { separateUpgradeCaps, scadutreeScaling: scadutreeAvailable, extendedScalingGrades } = catalog.dataManifest.rules;
 
   // Any input or profile change cancels an export; exportCsv cancels it on leaving Rankings.
@@ -336,6 +348,19 @@ export function RankingsBoard() {
           {skillColumn ? null : <small>Skill damage isn't modeled for these results.</small>}
         </div>
         <div className="result-scroll-actions">
+          <label className="stance-column-picker">
+            Stance column
+            <select
+              value={stanceColumn ? stanceMoveKey(stanceColumn) : ""}
+              aria-describedby={guideId("stance")}
+              onChange={(event) => chooseStanceColumn(event.target.value)}
+            >
+              <option value="">Hidden</option>
+              {STANCE_MOVE_OPTIONS.map((option) => (
+                <option key={stanceMoveKey(option)} value={stanceMoveKey(option)}>{option.label}</option>
+              ))}
+            </select>
+          </label>
           <Popover
             label="Column guide"
             trigger={<><CircleHelp size={15} aria-hidden="true" /><span>Column guide</span></>}
@@ -442,6 +467,14 @@ export function RankingsBoard() {
               <SortButton direction={ariaSort("skill")} describedBy={guideId("skill")} onClick={() => sortBy("skill")}>Skill damage</SortButton>
             </span>
           ) : null}
+          {stanceColumn ? (
+            <span role="columnheader" aria-sort={ariaSort("stance")} title={`Listed stance damage of ${stanceMoveLabel(stanceColumn.stanceMove, stanceColumn.twoHanded)}`}>
+              <SortButton direction={ariaSort("stance")} describedBy={guideId("stance")} onClick={() => sortBy("stance")}>
+                {/* The move shows in the Stance column picker above; the header names it to screen readers. */}
+                Stance<span className="sr-only"> {stanceMoveLabel(stanceColumn.stanceMove, stanceColumn.twoHanded)}</span>
+              </SortButton>
+            </span>
+          ) : null}
           {objective !== "max_ar" ? (
             <span role="columnheader" aria-sort={ariaSort("score")} title="Value used by the active ranking objective">
               <SortButton direction={ariaSort("score")} describedBy={guideId("score")} onClick={() => sortBy("score")}>{objectiveLabel(objective)}</SortButton>
@@ -485,6 +518,7 @@ export function RankingsBoard() {
               objective={objective}
               gridClass={gridClass}
               skillColumn={skillColumn}
+              stanceColumn={stanceColumn}
               lockDisabled={isExporting}
               aowModelSupported={aowSupported}
               extendedScalingGrades={extendedScalingGrades}
@@ -596,6 +630,7 @@ const ResultRow = memo(function ResultRow({
   objective,
   gridClass,
   skillColumn,
+  stanceColumn,
   lockDisabled,
   aowModelSupported,
   extendedScalingGrades,
@@ -613,6 +648,7 @@ const ResultRow = memo(function ResultRow({
   objective: Parameters<typeof metricForObjective>[1];
   gridClass: string;
   skillColumn: boolean;
+  stanceColumn: StanceMoveChoice | null;
   aowModelSupported: boolean;
   extendedScalingGrades: boolean;
   /** One shared upgrade path (Convergence) gives Somber no meaning. */
@@ -625,6 +661,7 @@ const ResultRow = memo(function ResultRow({
 }) {
   const aowAvailable = hasAowDamage(row, aowModelSupported);
   const metric = metricForObjective(row, objective, aowModelSupported);
+  const stance = stanceColumn ? stanceValue(row, stanceColumn.stanceMove, stanceColumn.twoHanded) : null;
   // The name carries the ranked number, so arrowing through rows reads the answer itself.
   const metricName = `${objective === "max_ar" ? "AR" : objectiveLabel(objective)} ${metric === null ? "unavailable" : fixed1(metric)}`;
   return (
@@ -691,6 +728,13 @@ const ResultRow = memo(function ResultRow({
           {aowAvailable
             ? <><strong>{compactNumber(row.aowFullSequenceDamage)}</strong><small>1st hit {compactNumber(row.aowFirstHitDamage)}</small></>
             : <span className="result-unavailable">Unavailable</span>}
+        </span>
+      ) : null}
+      {stanceColumn ? (
+        <span role="gridcell" className="result-metric-cell stance-cell">
+          {stance === null
+            ? <span className="result-unavailable" title="This weapon lists no stance damage for this move."><span aria-hidden="true">–</span><span className="sr-only">None listed</span></span>
+            : <strong>{fixed1(stance)}</strong>}
         </span>
       ) : null}
       {objective !== "max_ar" ? (

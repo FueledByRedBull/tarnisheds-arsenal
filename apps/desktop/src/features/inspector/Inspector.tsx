@@ -4,6 +4,7 @@ import { useWeaponProfileResource } from "../../lib/hooks";
 import { COMBAT_STATS, hasCombatStatLocks, statLockLine } from "../../lib/combat-stats";
 import { compactNumber, fixed1 } from "../../lib/format";
 import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel } from "../../lib/objectives";
+import { DEFAULT_STANCE_MOVE, stanceMoveLabel, stanceValue } from "../../lib/requirements";
 import { budgetSnapshot, buildOptimizeRequest, rowFingerprint, usesFixedStats } from "../../lib/session";
 import { EASE_OUT, reducedMotion } from "../../lib/motion";
 import { activeProfileRules, useDesktopStore } from "../../lib/state";
@@ -197,6 +198,7 @@ const SelectionSections = memo(function SelectionSections({ catalog, selected, r
         <span>Status buildup</span>
         <StatusTokens row={selected} />
       </div>
+      <StanceDetail row={selected} />
       <ArSplit ar={selected.ar} />
       <AowRouteDetails route={aowAvailable ? selected.aowRoute : null} />
       {!resultsStale ? <details className="model-coverage build-explanation disclosure">
@@ -249,6 +251,19 @@ const ReferenceSections = memo(function ReferenceSections({ catalog, selected, r
     </>
   );
 });
+
+// Stance damage for the move Rankings' stance column shows, or its default move while hidden.
+function StanceDetail({ row }: { row: SolvedBuildDto }) {
+  const move = useDesktopStore((state) => state.stanceColumn) ?? DEFAULT_STANCE_MOVE;
+  const value = stanceValue(row, move.stanceMove, move.twoHanded);
+  return (
+    <div className="detail-block stance-detail">
+      <span>Stance damage · {stanceMoveLabel(move.stanceMove, move.twoHanded)}</span>
+      <strong>{value === null ? "None listed" : fixed1(value)}</strong>
+      <small>Listed stance damage with every hit landing. Stance column in Rankings picks the move.</small>
+    </div>
+  );
+}
 
 function ModelCoverage() {
   const catalog = useDesktopStore((state) => state.catalog);

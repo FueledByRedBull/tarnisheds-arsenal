@@ -9,10 +9,20 @@ test("the strip, every editor and the palette have no WCAG A/AA violations", asy
   await page.goto("/");
   await expect(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
   expect(await violations(page)).toEqual([]);
-  for (const editor of ["Class", "Objective", "Loadout", "Upgrades", "Handedness", "Limits"] satisfies EditorName[]) {
+  for (const editor of ["Class", "Objective", "Loadout", "Upgrades", "Handedness", "Build requirements", "Limits"] satisfies EditorName[]) {
     await openEditor(page, editor);
     expect(await violations(page, ".popover-panel:popover-open"), editor).toEqual([]);
   }
+  // A minimum AR left set under another objective shows its error inline.
+  await page.evaluate(async () => {
+    const { useDesktopStore } = await import("/src/lib/state.ts");
+    useDesktopStore.getState().patchRequest({ objective: "max_ar_plus_bleed", requirements: { minBleedBuildup: null, minAr: 800, stance: null } });
+  });
+  const requirements = await openEditor(page, "Build requirements");
+  await expect(requirements.getByRole("alert")).toBeVisible();
+  expect(await violations(page, ".popover-panel:popover-open"), "requirements error").toEqual([]);
+  await requirements.getByRole("button", { name: "Clear all requirements", exact: true }).click();
+  await page.evaluate(async () => (await import("/src/lib/state.ts")).useDesktopStore.getState().patchRequest({ objective: "max_ar" }));
   await pickFilter(page, "Weapon type", "Katana", "Exclude");
   expect(await violations(page, ".popover-panel:popover-open"), "weapon type picker").toEqual([]);
   const classPanel = await openEditor(page, "Class");
@@ -72,6 +82,9 @@ test("movement markers, sorted headers and the shortcut sheet have no WCAG A/AA 
   });
   expect(await violations(page, ".rankings-panel")).toEqual([]);
   expect(await violations(page, ".inspector")).toEqual([]);
+  await page.getByRole("combobox", { name: "Stance column" }).selectOption({ label: "2H charged heavy" });
+  await page.getByRole("columnheader", { name: /^Stance/ }).getByRole("button").click();
+  expect(await violations(page, ".rankings-panel"), "stance column").toEqual([]);
   await page.keyboard.press("?");
   await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
   expect(await violations(page, ".shortcuts-dialog")).toEqual([]);

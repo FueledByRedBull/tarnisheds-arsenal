@@ -1,18 +1,26 @@
 import { hasAowDamage, metricForObjective } from "./objectives";
+import { DEFAULT_STANCE_MOVE, StanceMoveChoice, stanceValue } from "./requirements";
 import { ObjectiveId, SolvedBuildDto } from "./types";
 
 // Display-only views of a ranked result list. The optimizer's order stays the rank; sorting
 // another column reorders rows without renumbering them, and ties keep rank order.
 
-export type RankSortKey = "rank" | "ar" | "skill" | "score";
+export type RankSortKey = "rank" | "ar" | "skill" | "score" | "stance";
 
 export interface RankedEntry {
   row: SolvedBuildDto;
   rank: number;
 }
 
-function sortValue(row: SolvedBuildDto, key: Exclude<RankSortKey, "rank">, objective: ObjectiveId, aowSupported: boolean): number | null {
+function sortValue(
+  row: SolvedBuildDto,
+  key: Exclude<RankSortKey, "rank">,
+  objective: ObjectiveId,
+  aowSupported: boolean,
+  stanceMove: StanceMoveChoice,
+): number | null {
   if (key === "ar") return row.ar.total;
+  if (key === "stance") return stanceValue(row, stanceMove.stanceMove, stanceMove.twoHanded);
   if (key === "skill") return hasAowDamage(row, aowSupported) ? row.aowFullSequenceDamage : null;
   return metricForObjective(row, objective, aowSupported);
 }
@@ -25,11 +33,12 @@ export function sortRanked(
   reverse: boolean,
   objective: ObjectiveId,
   aowSupported: boolean,
+  stanceMove: StanceMoveChoice = DEFAULT_STANCE_MOVE,
 ): RankedEntry[] {
   const entries = rows.map((row, rank) => ({ row, rank }));
   if (key === "rank") return reverse ? entries.reverse() : entries;
   return entries
-    .map((entry) => ({ entry, value: sortValue(entry.row, key, objective, aowSupported) }))
+    .map((entry) => ({ entry, value: sortValue(entry.row, key, objective, aowSupported, stanceMove) }))
     .sort((a, b) => {
       if (a.value === null || b.value === null) {
         return a.value === b.value ? a.entry.rank - b.entry.rank : a.value === null ? 1 : -1;
