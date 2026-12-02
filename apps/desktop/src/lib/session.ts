@@ -180,12 +180,18 @@ export function optimalStartingClass(
   });
 }
 
-export function budgetSnapshot(catalog: CatalogDto | null, request: OptimizeRequestDto) {
+/**
+ * The level budget. With exact stats in use, a locked stat's points cannot move, so it counts
+ * at its locked value instead of its floor.
+ */
+export function budgetSnapshot(catalog: CatalogDto | null, request: OptimizeRequestDto, useLockedStats = false) {
   const meta = classMeta(catalog, request.className);
   const level = derivedLevel(catalog, request);
   const total = meta.baseTotal + (level - meta.baseLevel);
-  const floorSum = request.vig + request.mnd + request.end + COMBAT_STATS.reduce(
-    (sum, stat) => sum + Math.max(meta.baseStats[stat.key], request[stat.minimum]), 0);
+  const floorSum = request.vig + request.mnd + request.end + COMBAT_STATS.reduce((sum, stat) => {
+    const locked = useLockedStats ? request[stat.lock] : null;
+    return sum + (locked ?? Math.max(meta.baseStats[stat.key], request[stat.minimum]));
+  }, 0);
   return {
     level,
     baseLevel: meta.baseLevel,
@@ -193,6 +199,43 @@ export function budgetSnapshot(catalog: CatalogDto | null, request: OptimizeRequ
     levelUps: Math.max(0, level - meta.baseLevel),
     redistributable: Math.max(0, total - floorSum),
   };
+}
+
+/** The lowest and highest level a class can enter with these VIG, MND and END. */
+export function levelRange(catalog: CatalogDto | null, request: OptimizeRequestDto): { min: number; max: number } {
+  const meta = classMeta(catalog, request.className);
+  const fixed = request.vig + request.mnd + request.end;
+  const combatBase = COMBAT_STATS.reduce((sum, stat) => sum + meta.baseStats[stat.key], 0);
+  const level = (total: number) => meta.baseLevel + total - meta.baseTotal;
+  return { min: level(fixed + combatBase), max: level(fixed + 99 * COMBAT_STATS.length) };
+}
+
+/**
+ * The STR to ARC values that reach a target level. Level is the stat total, and Search spends
+ * every STR to ARC point anew, so only the total matters to it. Added points go one at a time
+ * to the lowest combat stat; removed points come one at a time from the highest stat above its
+ * class base. VIG, MND and END stay as entered. The target is limited to `levelRange`.
+ */
+export function levelPatch(catalog: CatalogDto | null, request: OptimizeRequestDto, target: number): Partial<OptimizeRequestDto> {
+  const meta = classMeta(catalog, request.className);
+  const range = levelRange(catalog, request);
+  let delta = clamp(Math.trunc(target), range.min, range.max) - derivedLevel(catalog, request);
+  const stats = combatStatsOf(request);
+  while (delta !== 0) {
+    const candidates = COMBAT_STAT_KEYS.filter((key) => delta > 0 ? stats[key] < 99 : stats[key] > meta.baseStats[key]);
+    const pick = candidates.reduce((best, key) => (delta > 0 ? stats[key] < stats[best] : stats[key] > stats[best]) ? key : best);
+    stats[pick] += Math.sign(delta);
+    delta -= Math.sign(delta);
+  }
+  return stats;
+}
+
+/**
+ * The eight stats after switching to another class: entered values are kept, and any below
+ * the new class's base value rise to it.
+ */
+export function classSwitchStats(meta: ClassMetadataDto, request: EightStatsDto): EightStatsDto {
+  return Object.fromEntries(EIGHT_STAT_KEYS.map((key) => [key, Math.max(meta.baseStats[key], request[key])])) as unknown as EightStatsDto;
 }
 
 export function buildOptimizeRequest(

@@ -9,7 +9,10 @@ import { whenIdle } from "../../lib/idle";
 import { isTextEntry, keyboardOwnedByOverlay } from "../../lib/keyboard";
 import { objectiveLabel } from "../../lib/objectives";
 import { describeStep, redoQuery, trackQueryHistory, undoQuery, useQueryHistory } from "../../lib/query-history";
-import { budgetSnapshot, classLabel, classMeta, derivedLevel, optimalStartingClass, startingClassLevel, usesFixedStats } from "../../lib/session";
+import { requirementsAreEmpty, requirementsError, requirementsLabel } from "../../lib/requirements";
+import {
+  budgetSnapshot, classLabel, classMeta, derivedLevel, levelPatch, levelRange, optimalStartingClass, startingClassLevel, usesFixedStats,
+} from "../../lib/session";
 import { activeProfileRules, defaultRequest, useDesktopStore } from "../../lib/state";
 import { EightStatsDto } from "../../lib/types";
 import { effectiveWeaponStrength } from "../../lib/weapon-handling";
@@ -26,6 +29,8 @@ import {
   loadoutSummary,
   LoadoutEditor,
   ObjectiveEditor,
+  REQUIREMENT_FIELD_IDS,
+  RequirementsEditor,
   resetWeaponFiltersPatch,
   ResultsEditor,
   ScalingEditor,
@@ -71,7 +76,8 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
   const redoLabel = redoStep ? describeStep(redoStep) : null;
 
   const meta = classMeta(catalog, request.className);
-  const budget = useMemo(() => budgetSnapshot(catalog, request), [catalog, request]);
+  const budget = useMemo(() => budgetSnapshot(catalog, request, lockedStatMode), [catalog, request, lockedStatMode]);
+  const levels = useMemo(() => levelRange(catalog, request), [catalog, request]);
   // Mounted once here so a selected weapon's legal affinity is enforced while editors are closed.
   const profileResource = useWeaponProfile(request, patchRequest);
   const weaponProfile = profileResource.profile;
@@ -129,6 +135,9 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
   const classSummary = fixedStats ? "Custom stats" : classLabel(catalog, request.className);
 
   const handedness = handednessLabel(request.twoHanding);
+  const requirementsSummary = requirementsLabel(request.requirements);
+  const requirementsProblem = requirementsError(request);
+  const statusBuildup = catalog?.dataManifest.capabilities.statusBuildup ?? true;
   // The last "Find lowest-level starting class", shown while the query still has its class and level.
   const [classResult, setClassResult] = useState<ClassResult | null>(null);
   const currentLevel = derivedLevel(catalog, request);
@@ -213,7 +222,15 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
 
   function resetStats() {
     if (fixedStats) patchRequest(Object.fromEntries(EIGHT_STAT_KEYS.map((key) => [key, 1])));
-    else applyClass(useDesktopStore.getState().request.className);
+    else patchRequest({ ...classMeta(catalog, useDesktopStore.getState().request.className).baseStats });
+  }
+
+  // The objective editor's "Max AR with minimum bleed": rank by AR, then open the requirement.
+  function maxArWithBleed() {
+    patchRequest({ objective: "max_ar" });
+    const panel = document.querySelector<HTMLElement>(".requirements-panel");
+    panel?.showPopover();
+    document.getElementById(REQUIREMENT_FIELD_IDS.minBleed)?.querySelector("input")?.focus();
   }
 
   function clearLocks() {
@@ -298,6 +315,10 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
                 objective={request.objective}
                 patchRequest={patchRequest}
                 close={close}
+                onMaxArWithBleed={statusBuildup ? () => {
+                  close();
+                  maxArWithBleed();
+                } : undefined}
               />
             )}
           </Popover>
@@ -333,6 +354,17 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
             panelClassName="editor-panel"
           >
             {(close) => <HandednessEditor twoHanding={request.twoHanding} patchRequest={patchRequest} close={close} />}
+          </Popover>
+          <Popover
+            label="Build requirements"
+            changeKey={requirementsSummary}
+            trigger={<span className="token-text">{requirementsAreEmpty(request.requirements) ? "No requirements" : requirementsSummary}</span>}
+            triggerLabel={`Build requirements: ${requirementsAreEmpty(request.requirements) ? "No requirements" : requirementsSummary}`}
+            triggerTitle={requirementsProblem ?? "Minimum bleed buildup, AR and stance a ranked build must reach"}
+            triggerClassName={`strip-token requirements-token${requirementsProblem ? " attention" : ""}`}
+            panelClassName="editor-panel requirements-panel"
+          >
+            <RequirementsEditor request={request} patchRequest={patchRequest} statusBuildup={statusBuildup} />
           </Popover>
           {/* Rarely changed settings share one token, which names only what differs from the defaults. */}
           <Popover
@@ -462,10 +494,23 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
             />
           </Popover>
         </span>
-        <label className="ribbon-level">
-          {fixedStats ? "Stat total" : "Level"}
-          <input readOnly value={currentLevel} />
-        </label>
+        {fixedStats ? (
+          <label className="ribbon-level">
+            Stat total
+            <input readOnly value={currentLevel} />
+          </label>
+        ) : (
+          // Level is the stat total: a new level adds or removes STR to ARC points for Search to spend.
+          <label className="ribbon-level" title="Set a target level: Search spends the extra STR, DEX, INT, FAI and ARC points">
+            Level
+            <DraftNumberInput
+              min={levels.min}
+              max={levels.max}
+              value={currentLevel}
+              onCommit={(level) => patchRequest(levelPatch(catalog, useDesktopStore.getState().request, level))}
+            />
+          </label>
+        )}
         {/* Definitions are also read in place, so keyboard and screen-reader users get them too. */}
         {!fixedStats ? (
           <span className="ribbon-readout" title={`Levels above ${request.className}'s base level ${budget.baseLevel}`}>
@@ -478,13 +523,13 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
           className="ribbon-readout"
           title={fixedStats
             ? "Search uses the entered combat stats exactly"
-            : "STR/DEX/INT/FAI/ARC points a respec can move: what is left after class minimums, fixed VIG/MND/END, and minimum floors"}
+            : "STR/DEX/INT/FAI/ARC points a respec can move: what is left after class minimums, fixed VIG/MND/END, minimum floors and exact stats in use"}
         >
           <span>{fixedStats ? "Mode" : "Respec points"}</span>
           <strong>{fixedStats ? "Fixed stats" : budget.redistributable}</strong>
           <span className="sr-only">{fixedStats
             ? ", search uses the entered combat stats exactly"
-            : ", STR, DEX, INT, FAI and ARC points a respec can move, after class minimums, fixed VIG, MND and END, and minimum floors"}</span>
+            : ", STR, DEX, INT, FAI and ARC points a respec can move, after class minimums, fixed VIG, MND and END, minimum floors and exact stats in use"}</span>
         </span>
         <span className="ribbon-divider" aria-hidden="true" />
         <div className="ribbon-stats">
@@ -508,12 +553,11 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
         <span className="ribbon-divider" aria-hidden="true" />
         <div className="ribbon-status">
           {exactLocksActive ? (
-            <span
-              className="active-lock-warning"
-              role="status"
-              title="Changing class or loadout keeps these exact stats and may leave no legal build. Clear them under More options to let Search choose every stat."
-            >
-              <strong>Exact stats:</strong> <span>{statLockLine(request)}</span>
+            <span className="active-lock-warning">
+              <span role="status" title="Changing class, level or loadout keeps these exact stats and may leave no legal build.">
+                <strong>Exact stats:</strong> <span>{statLockLine(request)}</span>
+              </span>
+              <button type="button" className="ribbon-clear" onClick={clearLocks}>Clear exact stats</button>
             </span>
           ) : fixedStats ? null : (
             // Fixed-stat profiles already say so in the Mode readout.

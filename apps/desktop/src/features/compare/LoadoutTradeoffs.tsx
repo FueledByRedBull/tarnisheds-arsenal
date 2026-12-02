@@ -6,7 +6,7 @@ import { reducedMotion } from "../../lib/motion";
 import { buildOptimizeRequest, stableSignature } from "../../lib/session";
 import { useDesktopStore } from "../../lib/state";
 import { ArBleedFrontierPointDto, OptimizeRequestDto, SolvedBuildDto } from "../../lib/types";
-import { lockRowAndSearch } from "../../lib/workflows";
+import { applyExactBuildAndSearch } from "../../lib/workflows";
 import { WorkspaceHeading } from "../shared/WorkspaceHeading";
 
 type LoadoutTradeoffsProps = {
@@ -432,7 +432,7 @@ function TradeoffInspection({
       <p><strong>Changes from your current stats</strong> {formatStatDelta(current, point.result)}</p>
       <button type="button" disabled={isExporting} aria-describedby={isExporting ? "tradeoff-export-hint" : undefined} onClick={() => {
         useDesktopStore.getState().setWorkspace("rankings");
-        void lockRowAndSearch(point.result);
+        void applyExactBuildAndSearch(point.result);
       }}>Use exact allocation</button>
       {isExporting ? <small id="tradeoff-export-hint">Available when the CSV export finishes.</small> : null}
       <small>Modeled AR and buildup; this does not predict bleed procs or damage after enemy defenses.</small>

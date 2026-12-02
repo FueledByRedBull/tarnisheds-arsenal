@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { EIGHT_STAT_KEYS } from "./combat-stats";
-import { buildOptimizeRequest, classLabel, compareUpgradeHorizon, classMeta, derivedLevel, optimalStartingClass, replaceFilterEntries, respecChanges, rowFingerprint, scalingLetter, stableSignature, STARTING_CLASS_METADATA, startingClassLevel, upgradeCapForRow, upgradeCapPatch } from "./session";
+import { budgetSnapshot, buildOptimizeRequest, classLabel, classSwitchStats, compareUpgradeHorizon, classMeta, derivedLevel, levelPatch, levelRange, optimalStartingClass, replaceFilterEntries, respecChanges, rowFingerprint, scalingLetter, stableSignature, STARTING_CLASS_METADATA, startingClassLevel, upgradeCapForRow, upgradeCapPatch } from "./session";
 import { solvedBuild } from "./test-fixtures";
 import { defaultRequest } from "./state";
 import type { CatalogDto } from "./types";
@@ -169,5 +169,42 @@ describe("class labels", () => {
   it("leaves another profile's class names as the profile defines them", () => {
     expect(classLabel(catalog("convergence"), "Heavy Knight")).toBe("Heavy Knight");
     expect(classLabel(null, "Idus Knight")).toBe("Idus Knight");
+  });
+});
+
+describe("entered level", () => {
+  // Samurai, level 9, at its base stats.
+  const samurai = { ...defaultRequest };
+
+  it("ranges from the class's base combat stats to all five at 99", () => {
+    expect(levelRange(null, samurai)).toEqual({ min: 9, max: 9 + (12 + 11 + 13 + 99 * 5) - 88 });
+  });
+
+  it("adds levels to the lowest combat stats, one point at a time", () => {
+    expect(levelPatch(null, samurai, 14)).toEqual({ strStat: 12, dex: 15, intStat: 10, fai: 10, arc: 10 });
+  });
+
+  it("removes levels from the highest stat above its class base", () => {
+    const request = { ...samurai, dex: 40, arc: 10 };
+    expect(derivedLevel(null, request)).toBe(36);
+    expect(levelPatch(null, request, 30)).toEqual({ strStat: 12, dex: 34, intStat: 9, fai: 8, arc: 10 });
+  });
+
+  it("limits the target to the class's range", () => {
+    const request = { ...samurai, dex: 40 };
+    expect(levelPatch(null, request, 1)).toEqual({ strStat: 12, dex: 15, intStat: 9, fai: 8, arc: 8 });
+    expect(levelPatch(null, request, 1_000)).toEqual({ strStat: 99, dex: 99, intStat: 99, fai: 99, arc: 99 });
+  });
+
+  it("counts exact stats as spent when locks are in use", () => {
+    const request = { ...samurai, dex: 40, lockDex: 40 };
+    expect(budgetSnapshot(null, request).redistributable).toBe(25);
+    expect(budgetSnapshot(null, request, true).redistributable).toBe(0);
+  });
+
+  it("keeps entered stats on a class switch and raises those below the new base", () => {
+    const hero = classMeta(null, "Hero");
+    const switched = classSwitchStats(hero, { ...samurai, strStat: 9, dex: 40 });
+    expect(switched).toMatchObject({ strStat: hero.baseStats.strStat, dex: 40, vig: Math.max(12, hero.baseStats.vig) });
   });
 });

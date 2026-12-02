@@ -299,6 +299,15 @@ export function parsePresetText(raw: string): BuildPreset {
   return preset;
 }
 
+// Weapons with no affinity carry these labels, which the game leaves out of weapon names.
+const UNNAMED_AFFINITIES = new Set(["Standard", "Unique"]);
+
+/** A new save's name, as the game names weapons: "Blood Uchigatana +25", "Moonveil +10". */
+export function defaultBuildName(build: Pick<SolvedBuildDto, "affinity" | "weaponName" | "upgrade">): string {
+  const affinity = UNNAMED_AFFINITIES.has(build.affinity) ? "" : `${build.affinity} `;
+  return `${affinity}${build.weaponName} +${build.upgrade}`;
+}
+
 export function shareTextForPreset(preset: BuildPreset): string {
   return `${SHARE_PREFIX}${encodeURIComponent(JSON.stringify(preset))}`;
 }

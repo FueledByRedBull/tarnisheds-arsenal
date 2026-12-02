@@ -390,6 +390,7 @@ function WorkspaceTabs({ ready, classBudget }: { ready: boolean; classBudget: bo
 function WorkspaceNotices() {
   const activeWorkspace = useDesktopStore((state) => state.activeWorkspace);
   const notices = useDesktopStore((state) => state.notices);
+  const dismissNotice = useDesktopStore((state) => state.dismissNotice);
   const shown = new Map(notices
     .filter((notice) => notice.scope === "global" || notice.scope === activeWorkspace)
     .map((notice) => [`${notice.scope}:${notice.tone}:${notice.message}`, notice]));
@@ -398,6 +399,18 @@ function WorkspaceNotices() {
       {[...shown].slice(-2).map(([key, notice]) => (
         <div className={`notice-strip ${notice.tone}`} key={key}>
           <span>{notice.message}</span>
+          {/* Copies with the same text are one notice on screen, so dismissing removes them all. */}
+          <button
+            type="button"
+            className="notice-dismiss"
+            aria-label="Dismiss notice"
+            title="Dismiss"
+            onClick={() => {
+              for (const entry of notices) if (`${entry.scope}:${entry.tone}:${entry.message}` === key) dismissNotice(entry);
+            }}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
         </div>
       ))}
     </div>

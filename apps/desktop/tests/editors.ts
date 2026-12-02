@@ -1,7 +1,8 @@
 import type { Locator, Page } from "@playwright/test";
 
 export type EditorName =
-  | "Class" | "Objective" | "Loadout" | "Upgrades" | "Handedness" | "Scaling" | "Results" | "Limits" | "Comparison filters";
+  | "Class" | "Objective" | "Loadout" | "Upgrades" | "Handedness" | "Build requirements" | "Scaling" | "Results" | "Limits"
+  | "Comparison filters";
 
 // Scaling, Results and Limits are sections of the strip's one "More options" editor.
 const OPTION_SECTIONS: readonly EditorName[] = ["Scaling", "Results", "Limits"];

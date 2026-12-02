@@ -36,7 +36,7 @@ const OBJECTIVES = {
     missingData: () => null,
   },
   max_ar_plus_bleed: {
-    label: "Bleed, then AR",
+    label: "Max bleed buildup",
     unit: "bleed build-up",
     hint: "Most bleed buildup; AR breaks ties",
     searchWords: "bleed blood loss hemorrhage then ar",

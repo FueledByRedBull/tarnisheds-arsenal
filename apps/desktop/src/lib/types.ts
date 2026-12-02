@@ -260,6 +260,7 @@ export interface FilterDimensionDto {
 export interface FilterOptionDto {
   id: string;
   label: string;
+  /** Matching weapons; a weapon type counts each weapon once, whatever its affinities. */
   count: number;
 }
 
@@ -464,6 +465,8 @@ export interface Notice {
   scope: WorkspaceTab | "global";
   tone: "info" | "warning" | "error" | "success";
   message: string;
+  /** Says something about the query as it was restored or loaded, which the next search answers. */
+  clearsOnSearch?: boolean;
 }
 
 export interface BuildPresetV1 {

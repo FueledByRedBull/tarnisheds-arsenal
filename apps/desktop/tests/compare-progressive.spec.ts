@@ -145,8 +145,15 @@ test("manual comparison filters preserve pins and unpinning invalidates the Path
   await expect(page.getByRole("group", { name: "Pinned #1", exact: true })).toBeVisible();
   await page.getByRole("navigation").getByRole("button", { name: "Rankings", exact: true }).click();
   await page.locator(".result-row").nth(1).getByRole("button", { name: /^Unpin / }).click();
+  const remainingPin = await page.evaluate(async () => {
+    const { compareBench } = (await import("/src/lib/state.ts")).useDesktopStore.getState();
+    return compareBench.length === 1 ? `${compareBench[0].weaponName} / ${compareBench[0].affinity}` : null;
+  });
+  expect(remainingPin).not.toBeNull();
   await page.getByRole("navigation").getByRole("button", { name: "Paths", exact: true }).click();
-  await expect(page.locator(".path-lane").nth(1)).toContainText("No compare lane selected.");
+  // Without a Compare target, the lane falls back to the pin still on the bench.
+  await expect(page.locator(".path-lane").nth(1)).toContainText(`${remainingPin!}`);
+  await expect(page.locator(".path-lane").nth(1)).toContainText("Pinned build");
   expect(await page.evaluate(async () => (await import("/src/lib/state.ts")).useDesktopStore.getState().compareTarget)).toBeNull();
 });
 

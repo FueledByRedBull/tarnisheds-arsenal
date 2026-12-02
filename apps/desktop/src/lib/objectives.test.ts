@@ -10,7 +10,7 @@ const route = { routeId: "light" } as AowRouteDto;
 
 describe("objective vocabulary", () => {
   it("labels every objective", () => {
-    expect(OBJECTIVE_IDS.map(objectiveLabel)).toEqual(["Max AR", "Max Physical AR", "Bleed, then AR", "AoW First Hit", "AoW Sequence"]);
+    expect(OBJECTIVE_IDS.map(objectiveLabel)).toEqual(["Max AR", "Max Physical AR", "Max bleed buildup", "AoW First Hit", "AoW Sequence"]);
   });
 
   it("offers each objective only when the profile has its data", () => {

@@ -1,5 +1,8 @@
 use super::*;
 
+/// Player-facing names of the combat stats, in `combat_array` order.
+const COMBAT_STAT_LABELS: [&str; COMBAT_STAT_COUNT] = ["STR", "DEX", "INT", "FAI", "ARC"];
+
 pub(super) fn build_combat_constraints(
     request: &OptimizeRequest,
     data: &GameData,
@@ -19,9 +22,10 @@ pub(super) fn build_combat_constraints(
         mins[idx] = current[idx].max(request.min_combat_stats[idx]);
         if let Some(locked) = request.locked_combat_stats[idx] {
             if locked < mins[idx] {
+                let name = COMBAT_STAT_LABELS[idx];
                 return Err(format!(
-                    "locked combat stat {} is below minimum floor {}",
-                    idx, mins[idx]
+                    "Exact {name} {locked} is below the lowest {name} this build allows ({}: the class's base value or your minimum {name}). Raise the exact {name} or lower the minimum.",
+                    mins[idx]
                 ));
             }
             mins[idx] = locked;
@@ -31,7 +35,7 @@ pub(super) fn build_combat_constraints(
     }
     if mandatory_raise > free_points {
         return Err(format!(
-            "combat stat floors require {mandatory_raise} points, but the level budget has {free_points}"
+            "Your minimum and exact STR, DEX, INT, FAI and ARC need {mandatory_raise} level-ups, but this level leaves only {free_points} to spend. Raise the level or lower those stats."
         ));
     }
 
@@ -42,7 +46,9 @@ pub(super) fn build_combat_constraints(
         .map(|(max_v, min_v)| u16::from(*max_v - *min_v))
         .sum();
     if remaining_free > capacity {
-        return Err("locked combat stats cannot absorb remaining free points".to_string());
+        return Err(format!(
+            "The exact stats leave {remaining_free} level-ups with nowhere to go: every other stat of STR, DEX, INT, FAI and ARC is exact or at {MAX_STAT_VALUE}. Unlock a stat or lower the level."
+        ));
     }
 
     Ok(CombatConstraints {
@@ -54,30 +60,26 @@ pub(super) fn build_combat_constraints(
 
 pub(super) fn validate_stat_caps(request: &OptimizeRequest) -> Result<(), String> {
     let stats = [
-        ("vig", request.current_stats.vig),
-        ("mnd", request.current_stats.mnd),
-        ("end", request.current_stats.end),
-        ("str", request.current_stats.str),
-        ("dex", request.current_stats.dex),
-        ("int", request.current_stats.int),
-        ("fai", request.current_stats.fai),
-        ("arc", request.current_stats.arc),
+        ("VIG", request.current_stats.vig),
+        ("MND", request.current_stats.mnd),
+        ("END", request.current_stats.end),
+        ("STR", request.current_stats.str),
+        ("DEX", request.current_stats.dex),
+        ("INT", request.current_stats.int),
+        ("FAI", request.current_stats.fai),
+        ("ARC", request.current_stats.arc),
     ];
     for (name, value) in stats {
         if value > MAX_STAT_VALUE {
-            return Err(format!("{name} must be <= {MAX_STAT_VALUE}"));
+            return Err(format!("{name} must be at most {MAX_STAT_VALUE}"));
         }
     }
-    for idx in 0..COMBAT_STAT_COUNT {
+    for (idx, name) in COMBAT_STAT_LABELS.iter().enumerate() {
         if request.min_combat_stats[idx] > MAX_STAT_VALUE {
-            return Err(format!(
-                "minimum combat stat {idx} must be <= {MAX_STAT_VALUE}"
-            ));
+            return Err(format!("Minimum {name} must be at most {MAX_STAT_VALUE}"));
         }
         if request.locked_combat_stats[idx].is_some_and(|value| value > MAX_STAT_VALUE) {
-            return Err(format!(
-                "locked combat stat {idx} must be <= {MAX_STAT_VALUE}"
-            ));
+            return Err(format!("Exact {name} must be at most {MAX_STAT_VALUE}"));
         }
     }
     Ok(())

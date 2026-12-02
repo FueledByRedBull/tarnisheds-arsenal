@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CombatStateDto, PathPreviewDto, PathStepDto, SolvedBuildDto } from "../../lib/types";
-import { levelPlan, levelRange } from "./path-plan";
+import { solvedBuild } from "../../lib/test-fixtures";
+import { compareLaneFor, levelPlan, levelRange } from "./path-plan";
 
 const stats = (strStat: number, dex: number, intStat = 9, fai = 8, arc = 8): CombatStateDto => ({ strStat, dex, intStat, fai, arc });
 const step = (level: number, combat: CombatStateDto, metric: number | null, addedStat: string | null, requirementGap = 0): PathStepDto =>
@@ -64,5 +65,29 @@ describe("a level plan", () => {
 
   it("is empty without steps", () => {
     expect(levelPlan(path(stats(10, 20), []))).toBeNull();
+  });
+});
+
+describe("the compare lane", () => {
+  const [first, second, third] = ["Keen", "Blood", "Heavy"].map((affinity) => solvedBuild({ affinity }));
+  const rows = [first, second, third];
+
+  it("uses Compare's target first", () => {
+    expect(compareLaneFor(first, third, [second], rows)).toEqual({ row: third, source: "Compare target" });
+  });
+
+  it("falls back to the first pinned build ranked in these results", () => {
+    const earlierSearch = solvedBuild({ affinity: "Cold" });
+    expect(compareLaneFor(first, null, [first, earlierSearch, third], rows)).toEqual({ row: third, source: "Pinned build" });
+  });
+
+  it("falls back to the best-ranked other build without a usable pin", () => {
+    expect(compareLaneFor(first, null, [], rows)).toEqual({ row: second, source: "#2 in Rankings" });
+    expect(compareLaneFor(second, null, [second], rows)).toEqual({ row: first, source: "#1 in Rankings" });
+  });
+
+  it("is empty without a selection or another ranked build", () => {
+    expect(compareLaneFor(null, third, [], rows)).toBeNull();
+    expect(compareLaneFor(first, null, [], [first])).toBeNull();
   });
 });

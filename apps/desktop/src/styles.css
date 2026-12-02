@@ -561,7 +561,8 @@ textarea {
   color: var(--danger-ink);
 }
 
-.ribbon-error button {
+.ribbon-error button,
+.active-lock-warning .ribbon-clear {
   min-height: 24px;
   padding: 2px 8px;
   border: 1px solid var(--line-control);
@@ -1088,6 +1089,9 @@ textarea {
 }
 
 .notice-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   min-height: 30px;
   margin-bottom: 10px;
   padding: 7px 10px;
@@ -1095,6 +1099,28 @@ textarea {
   background: color-mix(in srgb, var(--info) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--info) 28%, transparent);
   border-radius: 4px;
+}
+
+.notice-strip > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.notice-dismiss {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+
+.notice-dismiss:hover {
+  border-color: currentColor;
 }
 
 .notice-strip.warning {
@@ -2972,7 +2998,15 @@ textarea:hover {
   max-width: 36ch;
 }
 
-.loadout-token .token-text {
+/* Requirements give up width after the loadout, also ending in an ellipsis. */
+.strip-query > .requirements-token {
+  flex: 0 2 auto;
+  min-width: 8ch;
+  max-width: 32ch;
+}
+
+.loadout-token .token-text,
+.requirements-token .token-text {
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -3470,8 +3504,30 @@ textarea:hover {
   font-weight: 700;
 }
 
-.limits-group .secondary-button {
+.limits-group .secondary-button,
+.editor-shortcut .secondary-button {
   justify-self: start;
+}
+
+.editor-shortcut {
+  display: grid;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.popover-panel.requirements-panel {
+  width: 380px;
+}
+
+.requirements-editor .editor-note {
+  margin: -6px 0 0;
+}
+
+.editor-error {
+  margin: 0;
+  color: var(--danger-ink);
+  font-size: var(--text-note);
 }
 
 .pinned-stats {
@@ -3717,6 +3773,44 @@ textarea:hover {
   grid-template-columns:
     28px minmax(150px, 1.6fr) minmax(112px, 0.9fr) minmax(112px, 0.9fr) 56px 72px 72px;
   min-width: 648px;
+}
+
+/* The optional stance column sits after skill damage and before the objective score. */
+.result-head.with-stance,
+.result-row.with-stance {
+  grid-template-columns:
+    28px minmax(150px, 1.6fr) minmax(112px, 0.9fr) minmax(112px, 0.9fr) 56px 84px 64px 72px;
+  min-width: 732px;
+}
+
+.result-head.with-score.with-stance,
+.result-row.with-score.with-stance {
+  grid-template-columns:
+    28px minmax(150px, 1.6fr) minmax(112px, 0.9fr) minmax(112px, 0.9fr) 56px 84px 64px 72px 72px;
+  min-width: 812px;
+}
+
+.result-head.no-skill.with-stance,
+.result-row.no-skill.with-stance {
+  grid-template-columns:
+    28px minmax(150px, 1.6fr) minmax(112px, 0.9fr) minmax(112px, 0.9fr) 56px 64px 72px;
+  min-width: 640px;
+}
+
+.result-head.with-score.no-skill.with-stance,
+.result-row.with-score.no-skill.with-stance {
+  grid-template-columns:
+    28px minmax(150px, 1.6fr) minmax(112px, 0.9fr) minmax(112px, 0.9fr) 56px 64px 72px 72px;
+  min-width: 720px;
+}
+
+.stance-column-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: var(--text-label);
+  white-space: nowrap;
 }
 
 .result-row {

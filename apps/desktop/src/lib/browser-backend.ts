@@ -327,7 +327,7 @@ async function mockCatalog(profileId = "vanilla"): Promise<CatalogDto> {
     somberFilters: ["all", "standard_only", "somber_only"],
     filterDimensions: [
       { id: "weapon_family", label: "Weapon Family", options: uniqueSorted(MOCK_WEAPONS.map((row) => row.name)).map((label, index) => ({ id: `weapon:${index}`, label, count: 1 })) },
-      { id: "weapon_type", label: "Weapon Type", options: weaponTypeOptions.map((entry, index) => ({ id: `weapon-type:${index}`, label: entry.label, count: MOCK_WEAPONS.filter((row) => row.weaponTypeName === entry.label).length })) },
+      { id: "weapon_type", label: "Weapon Type", options: weaponTypeOptions.map((entry, index) => ({ id: `weapon-type:${index}`, label: entry.label, count: new Set(MOCK_WEAPONS.filter((row) => row.weaponTypeName === entry.label).map((row) => row.name)).size })) },
       { id: "affinity", label: "Affinity", options: uniqueSorted(MOCK_WEAPONS.map((row) => row.affinity)).map((label, index) => ({ id: `affinity:${index}`, label, count: MOCK_WEAPONS.filter((row) => row.affinity === label).length })) },
       { id: "aow", label: "Ash of War", options: MOCK_AOW_NAMES.map((label, index) => ({ id: `aow:${index}`, label, count: MOCK_WEAPONS.length })) },
       { id: "reinforcement", label: "Reinforcement", options: [{ id: "reinforcement:standard", label: "Standard", count: MOCK_WEAPONS.filter((row) => !row.isSomber).length }, { id: "reinforcement:somber", label: "Somber", count: MOCK_WEAPONS.filter((row) => row.isSomber).length }] },
