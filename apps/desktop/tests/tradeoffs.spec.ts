@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openCompare, openSection } from "./editors";
+import { openCompare, openSection, setTwoHanding } from "./editors";
 
 async function searchAndCompare(page: import("@playwright/test").Page) {
   await page.goto("/");
@@ -260,7 +260,7 @@ test("an input change while Compare is hidden cancels a pending frontier", async
   await page.getByRole("button", { name: "Compute trade-offs", exact: true }).click();
   await expect(page.locator(".loadout-tradeoffs").getByRole("status")).toContainText("Calculating");
   await page.getByRole("navigation").getByRole("button", { name: "Rankings", exact: true }).click();
-  await page.getByRole("checkbox", { name: "Two-handing", exact: true }).check();
+  await setTwoHanding(page, true);
   await expect.poll(() => page.evaluate(() => (window as any).frontierProbe.aborted)).toBe(true);
 });
 

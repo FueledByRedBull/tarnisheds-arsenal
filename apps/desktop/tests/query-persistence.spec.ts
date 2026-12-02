@@ -1,6 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-
-const twoHanding = (page: Page) => page.getByRole("checkbox", { name: "Two-handing", exact: true });
+import { handednessToken, setTwoHanding } from "./editors";
 
 async function storedQuery(page: Page, profileId: string) {
   return page.evaluate((key) => {
@@ -12,14 +11,14 @@ async function storedQuery(page: Page, profileId: string) {
 test("each profile's query survives a reload without touching the other profile", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByText("Snapshot loaded", { exact: true })).toBeVisible();
-  await twoHanding(page).check();
+  await setTwoHanding(page, true);
   await page.reload();
   await expect(page.getByText("Restored your query for Vanilla. Search to rank it again.")).toBeVisible();
-  await expect(twoHanding(page)).toBeChecked();
+  await expect(handednessToken(page)).toHaveAccessibleName("Handedness: Two-handed");
 
   await page.getByRole("radio", { name: /Convergence/ }).click();
   await expect(page.getByText("Experimental model", { exact: true })).toBeVisible();
-  await twoHanding(page).setChecked(false);
+  await setTwoHanding(page, false);
   const str = page.getByRole("spinbutton", { name: "STR", exact: true });
   await str.fill("43");
   await str.press("Enter");
@@ -32,10 +31,10 @@ test("each profile's query survives a reload without touching the other profile"
   await expect(page.getByText("Restored your query for The Convergence. Search to rank it again.")).toBeVisible();
   await expect(page.getByText(/could not be read and was discarded/)).toHaveCount(0);
   await expect(str).toHaveValue("43");
-  await expect(twoHanding(page)).not.toBeChecked();
+  await expect(handednessToken(page)).toHaveAccessibleName("Handedness: One-handed");
   await page.getByRole("radio", { name: /Vanilla/ }).click();
   await expect(page.getByText("Snapshot loaded", { exact: true })).toBeVisible();
-  await expect(twoHanding(page)).toBeChecked();
+  await expect(handednessToken(page)).toHaveAccessibleName("Handedness: Two-handed");
 });
 
 test("an unreadable saved query is discarded with a notice", async ({ page }) => {
@@ -46,7 +45,7 @@ test("an unreadable saved query is discarded with a notice", async ({ page }) =>
   })));
   await page.reload();
   await expect(page.getByText("Your saved query for Vanilla could not be read and was discarded.")).toBeVisible();
-  await expect(twoHanding(page)).not.toBeChecked();
+  await expect(handednessToken(page)).toHaveAccessibleName("Handedness: One-handed");
 });
 
 test("a restored weapon's profile loads when the catalog arrives before it", async ({ page }) => {

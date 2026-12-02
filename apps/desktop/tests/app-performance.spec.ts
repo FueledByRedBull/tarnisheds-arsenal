@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { setTwoHanding } from "./editors";
 
 test("scrolling and progress updates leave unchanged controls alone", async ({ page }) => {
   await page.addInitScript(() => {
@@ -101,7 +102,7 @@ test("returning to an unchanged custom comparison reuses the completed search", 
     };
   });
   const initialUpgradeSeries = await page.evaluate(() => (window as any).comparisonUpgradeSeries);
-  await page.getByRole("checkbox", { name: "Two-handing", exact: true }).check();
+  await setTwoHanding(page, true);
   await expect(page.getByText("Update Rankings before comparing", { exact: true })).toBeVisible();
   await expect(page.locator(".compare-lane")).toHaveCount(0);
   await expect(page.locator(".compare-deltas")).toHaveCount(0);
@@ -109,7 +110,7 @@ test("returning to an unchanged custom comparison reuses the completed search", 
   expect(await page.evaluate(() => (window as any).comparisonSearches)).toBe(initialSearches);
   expect(await page.evaluate(() => (window as any).comparisonUpgradeSeries)).toBe(initialUpgradeSeries);
   await page.getByRole("button", { name: "Go to Rankings", exact: true }).click();
-  await page.getByRole("button", { name: "Update Results", exact: true }).click();
+  await page.getByRole("button", { name: "Update results", exact: true }).click();
   await expect(page.getByText("4 ranked rows")).toBeVisible();
   await nav.getByRole("button", { name: "Compare", exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).comparisonSearches)).toBeGreaterThan(initialSearches);

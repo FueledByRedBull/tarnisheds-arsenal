@@ -9,6 +9,9 @@ import { withoutHistory } from "./query-history";
 /** The option value that stands for "use the selected build's skill" (allowMatchSelected). */
 export const MATCH_SELECTED_AOW = "__match_selected__";
 
+/** The empty choice: Search picks the best skill the weapon can legally use. */
+export const AUTOMATIC_SKILL_LABEL = "Choose best legal skill";
+
 export function resolveAowSelection(
   profile: Pick<WeaponProfileDto, "canChangeAow" | "nativeSkillName" | "compatibleAows">,
   value: string | null,
@@ -70,12 +73,12 @@ export function AowSelect(props: {
       label={fixed ? `${props.label} (fixed)` : props.label}
       value={fixed ? nativeSkill : props.value}
       options={fixed ? [{ value: nativeSkill, label: nativeSkill ?? "Native skill" }] : [
-        ...(props.allowMatchSelected ? [{ value: MATCH_SELECTED_AOW, label: "<Match Selected>" }] : []),
-        openOption("Automatic (best legal skill)"),
+        ...(props.allowMatchSelected ? [{ value: MATCH_SELECTED_AOW, label: "Same skill as baseline" }] : []),
+        openOption(AUTOMATIC_SKILL_LABEL),
         ...(ready ? names : []).map((name) => ({ value: name, label: name })),
       ]}
       disabled={!ready || fixed}
-      placeholder={ready ? "Automatic (best legal skill)" : resource.error !== null ? "Skills unavailable" : "Loading skills…"}
+      placeholder={ready ? AUTOMATIC_SKILL_LABEL : resource.error !== null ? "Skills unavailable" : "Loading skills…"}
       onChange={props.onChange}
     />
     {resource.status === "error" ? (

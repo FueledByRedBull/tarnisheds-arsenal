@@ -132,7 +132,7 @@ test("manual comparison filters preserve pins and unpinning invalidates the Path
   await openCompare(page);
   await expect(page.getByRole("group", { name: "Pinned #1", exact: true })).toBeVisible();
   await openEditor(page, "Comparison filters");
-  await page.getByRole("checkbox", { name: "Smithing", exact: true }).uncheck();
+  await page.getByRole("group", { name: "Compare reinforcement", exact: true }).getByRole("button", { name: "Somber", exact: true }).click();
   await expect(page.getByRole("button", { name: "Use pinned targets", exact: true })).toBeVisible();
   expect(await page.evaluate(async () => (await import("/src/lib/state.ts")).useDesktopStore.getState().compareBench.length)).toBe(2);
   await page.getByRole("button", { name: "Use pinned targets", exact: true }).click();

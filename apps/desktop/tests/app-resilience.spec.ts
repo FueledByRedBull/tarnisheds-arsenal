@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openSection } from "./editors";
+import { openSection, setTwoHanding } from "./editors";
 
 test("saving waits for verified catalog readiness without writing partial presets", async ({ page }) => {
   let release!: () => void;
@@ -159,7 +159,7 @@ test("report preview freezes a redacted snapshot and explanations clear when res
   const report = page.getByRole("textbox", { name: "Reproduction report preview", exact: true });
   const captured = await report.inputValue();
   expect(JSON.parse(captured).results.selected).not.toBeNull();
-  await page.getByRole("checkbox", { name: "Two-handing", exact: true }).check();
+  await setTwoHanding(page, true);
   await expect(page.getByText("Why this build?", { exact: true })).toHaveCount(0);
   await expect(report).toHaveValue(captured);
   await page.getByRole("button", { name: "Preview reproduction report", exact: true }).click();
@@ -177,7 +177,7 @@ test("storage read denial after selection reports failure without unmounting the
   await openSection(page, "Saved Builds");
   await page.getByRole("button", { name: "Save new", exact: true }).click();
   await page.evaluate(() => { Storage.prototype.getItem = () => { throw new DOMException("denied", "SecurityError"); }; });
-  await page.getByRole("checkbox", { name: "Two-handing", exact: true }).check();
+  await setTwoHanding(page, true);
   // Records are read on selection, not on every render; reading one now reports the denial.
   const saved = page.getByRole("combobox", { name: "Saved", exact: true });
   const id = await saved.inputValue();

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { chooseClass, closeEditors, openEditor, openSection } from "./editors";
+import { chooseClass, closeEditors, openEditor, openSection, setTwoHanding } from "./editors";
 
 async function ready(page: Page) {
   await page.goto("/");
@@ -27,7 +27,7 @@ test("Vanilla marks Somber weapons; Convergence has no Somber split", async ({ p
   await page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true }).click();
   await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
   const filters = await openEditor(page, "Comparison filters");
-  await expect(filters.getByRole("group", { name: "Compare Reinforcement" })).toBeVisible();
+  await expect(filters.getByRole("group", { name: "Compare reinforcement" })).toBeVisible();
   await closeEditors(page);
 
   await openConvergence(page);
@@ -37,8 +37,9 @@ test("Vanilla marks Somber weapons; Convergence has no Somber split", async ({ p
   await page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true }).click();
   await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
   const convergenceFilters = await openEditor(page, "Comparison filters");
-  await expect(convergenceFilters.getByRole("group", { name: "Compare Reinforcement" })).toHaveCount(0);
+  await expect(convergenceFilters.getByRole("group", { name: "Compare reinforcement" })).toHaveCount(0);
   await expect(convergenceFilters.getByText("Smithing", { exact: true })).toHaveCount(0);
+  await expect(convergenceFilters.getByText("Standard (Smithing)", { exact: true })).toHaveCount(0);
   await expect(convergenceFilters.getByText("Somber", { exact: true })).toHaveCount(0);
   await closeEditors(page);
   // A stored toggle never becomes a hidden chip or a hidden filter there.
@@ -114,16 +115,20 @@ test("unavailable controls say why, in text a screen reader reads with them", as
   await expect(page.getByText("4 ranked rows")).toBeVisible();
 });
 
-test("stat-lock controls explain the empty lock list and Custom stats mode", async ({ page }) => {
+test("exact-stat controls explain the empty lock list and Custom stats mode", async ({ page }) => {
   await openConvergence(page);
   await openEditor(page, "Limits");
   const options = page.getByRole("dialog", { name: "More options", exact: true });
-  await expect(options.getByRole("button", { name: "Clear stat locks" })).toHaveAccessibleDescription(/None: every stat is free/);
+  const exact = options.getByRole("region", { name: "Exact stats", exact: true });
+  await expect(exact.getByText("No stats are pinned.", { exact: true })).toBeVisible();
+  // Clear locks appears only when there are locks to clear.
+  await expect(options.getByRole("button", { name: "Clear locks" })).toHaveCount(0);
   await closeEditors(page);
   await chooseClass(page, "Custom stats");
   await openEditor(page, "Limits");
   await expect(options.getByRole("checkbox", { name: "Use entered combat stats exactly" })).toHaveAccessibleDescription(/exactly/);
-  await expect(options.getByRole("button", { name: "Clear stat locks" })).toHaveAccessibleDescription(/exactly/);
+  await expect(exact.locator(".editor-readout")).toContainText("Entered stats");
+  await expect(options.getByRole("button", { name: "Clear locks" })).toHaveCount(0);
 });
 
 test("a stat typed past its range is marked, limited and announced", async ({ page }) => {
@@ -160,18 +165,19 @@ test("Levels ahead states its range and limits a longer horizon", async ({ page 
 test("the Convergence upgrade editor ties its note to the input", async ({ page }) => {
   await openConvergence(page);
   const upgrades = await openEditor(page, "Upgrades");
-  await expect(upgrades.getByRole("spinbutton", { name: "Weapon Upgrade", exact: true }))
+  await expect(upgrades.getByRole("spinbutton", { name: "Weapon upgrade", exact: true }))
     .toHaveAccessibleDescription(/one \+0 to \+15 reinforcement path/);
 });
 
-test("the blessing editor disables its level until DLC scaling is on and reads in plain language", async ({ page }) => {
+test("the blessing editor shows Off until DLC scaling is on and reads in plain language", async ({ page }) => {
   await ready(page);
   await openEditor(page, "Scaling");
   const options = page.getByRole("dialog", { name: "More options", exact: true });
-  const level = options.getByRole("spinbutton", { name: "Scadutree Level" });
-  await expect(level).toBeDisabled();
-  await expect(level).toHaveAccessibleDescription(/Turn on DLC Scaling/);
-  await options.getByRole("checkbox", { name: "DLC Scaling" }).check();
+  const level = options.getByRole("spinbutton", { name: "Scadutree Blessing level" });
+  await expect(level).toHaveCount(0);
+  await expect(options.locator(".editor-readout", { hasText: "Scadutree Blessing" })).toContainText("Off");
+  await expect(options.getByText("Turn on DLC scaling to set the blessing level.")).toBeVisible();
+  await options.getByRole("checkbox", { name: "DLC scaling" }).check();
   await expect(level).toBeEnabled();
   await level.fill("10");
   await level.press("Enter");
@@ -228,7 +234,7 @@ test("a gate tells the player the next step", async ({ page }) => {
   await ready(page);
   await search(page);
   await page.locator(".result-row").first().click();
-  await page.getByRole("checkbox", { name: "Two-handing", exact: true }).check();
+  await setTwoHanding(page, true);
   await page.evaluate(async () => {
     const { useDesktopStore } = await import("/src/lib/state.ts");
     useDesktopStore.setState({ activeWorkspace: "compare" });

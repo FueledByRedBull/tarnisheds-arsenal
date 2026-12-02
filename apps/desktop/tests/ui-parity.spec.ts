@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { chooseClass, openCompare, openEditor, openEditorFor, openSection } from "./editors";
+import { chooseClass, filterTrigger, leavePicker, openCompare, openEditor, openEditorFor, openSection, pickFilter } from "./editors";
 
 test("profile radios use one tab stop; arrows move focus and Enter switches", async ({ page }) => {
   await page.goto("/");
@@ -180,9 +180,9 @@ test("profile switch isolates results and explains Convergence coverage", async 
   await expect(page.getByText("4 ranked rows")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "AoW First Hit" })).toHaveCount(0);
   await openEditor(page, "Class");
-  await expect(page.getByRole("combobox", { name: "Class", exact: true })).toHaveValue("Retainer");
-  await expect(page.getByRole("dialog", { name: "Class" }).getByText("4 options", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Optimize class" })).toBeEnabled();
+  await expect(page.getByRole("combobox", { name: "Starting class", exact: true })).toHaveValue("Retainer");
+  await expect(page.getByRole("dialog", { name: "Starting class" }).getByText("4 options", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Find lowest-level starting class" })).toBeEnabled();
   await expect(page.getByRole("textbox", { name: "Level", exact: true })).toHaveValue("9");
   // Custom stats remains the exact-stat entry, with the analysis workspaces locked.
   await chooseClass(page, "Custom stats");
@@ -211,8 +211,8 @@ test("profile switch isolates results and explains Convergence coverage", async 
   await expect.poll(() => page.evaluate(() => localStorage.getItem("tarnisheds-arsenal.gameProfile.v1"))).toBe("convergence");
   await profiles.getByRole("radio", { name: /Vanilla/ }).click();
   await openEditor(page, "Class");
-  await expect(page.getByRole("combobox", { name: "Class", exact: true })).toHaveValue("Samurai");
-  await expect(page.getByRole("button", { name: "Optimize class" })).toBeEnabled();
+  await expect(page.getByRole("combobox", { name: "Starting class", exact: true })).toHaveValue("Samurai");
+  await expect(page.getByRole("button", { name: "Find lowest-level starting class" })).toBeEnabled();
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByText("4 ranked rows")).toBeVisible();
   const rawSkill = page.locator(".result-row").first().locator(".skill-cell");
@@ -226,19 +226,19 @@ test("profile switch isolates results and explains Convergence coverage", async 
 test("fixed skill controls use the same native selection in Rankings and Compare", async ({ page }) => {
   await page.goto("/");
   await chooseSearchableOption(page, "Weapon", "Ancient Meteoric Ore Greatsword");
-  const rankingSkill = page.getByRole("combobox", { name: "AoW (fixed)", exact: true });
+  const rankingSkill = page.getByRole("combobox", { name: "Ash of War (fixed)", exact: true });
   await expect(rankingSkill).toHaveValue("White Light Charge");
   await expect(rankingSkill).toBeDisabled();
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByText("1 ranked rows")).toBeVisible();
   await expect(page.getByRole("grid", { name: "Ranked builds" })).toContainText("White Light Charge");
   await chooseSearchableOption(page, "Weapon", "Any weapon");
-  await page.getByRole("button", { name: "Update Results", exact: true }).click();
+  await page.getByRole("button", { name: "Update results", exact: true }).click();
   await expect(page.getByText("4 ranked rows")).toBeVisible();
   await page.locator(".result-row").first().click();
   await page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true }).click();
-  await chooseSearchableOption(page, "Compare Weapon", "Ancient Meteoric Ore Greatsword");
-  const comparisonSkill = page.getByRole("combobox", { name: "Compare AoW (fixed)", exact: true });
+  await chooseSearchableOption(page, "Compare weapon", "Ancient Meteoric Ore Greatsword");
+  const comparisonSkill = page.getByRole("combobox", { name: "Compare Ash of War (fixed)", exact: true });
   await expect(comparisonSkill).toHaveValue("White Light Charge");
   await expect(comparisonSkill).toBeDisabled();
   await page.getByRole("navigation").getByRole("button", { name: "Rankings", exact: true }).click();
@@ -256,28 +256,29 @@ test("session-driven search, lock, compare, paths, and affinity watch", async ({
   await expect(page.getByRole("textbox", { name: "Level", exact: true })).toHaveValue("9");
   await expect(page.getByText("Respec points", { exact: true })).toBeVisible();
   await openEditor(page, "Class");
-  await page.getByRole("combobox", { name: "Class" }).click();
+  await page.getByRole("combobox", { name: "Starting class" }).click();
   await expect(page.getByRole("option", { name: "Wretch" })).toBeVisible();
   await page.keyboard.press("Escape");
   await page.getByRole("spinbutton", { name: "STR", exact: true }).fill("130");
   await expect(page.getByRole("spinbutton", { name: "STR", exact: true })).toHaveValue("130");
   await page.getByRole("spinbutton", { name: "STR", exact: true }).press("Enter");
   await expect(page.getByRole("spinbutton", { name: "STR", exact: true })).toHaveValue("99");
-  await page.getByRole("combobox", { name: "Class" }).click();
+  await page.getByRole("combobox", { name: "Starting class" }).click();
   await page.getByRole("option", { name: "Vagabond" }).click();
   await expect(page.getByRole("spinbutton", { name: "VIG" })).toHaveValue("15");
   await expect(page.getByRole("spinbutton", { name: "STR", exact: true })).toHaveValue("14");
   await expect(page.getByRole("spinbutton", { name: "DEX", exact: true })).toHaveValue("13");
   await expect(page.getByRole("textbox", { name: "Level", exact: true })).toHaveValue("9");
-  await toggleMultiSelectOption(page, "Weapon Type", "Great Katana");
-  await expect(page.getByRole("button", { name: "Weapon Type" })).toContainText("Great Katana");
-  await page.getByRole("button", { name: "Clear all" }).click();
+  await pickFilter(page, "Weapon type", "Great Katana");
+  await expect(page.getByRole("group", { name: "Weapon type", exact: true }).locator(".picker-summary")).toHaveText("Great Katana");
+  await page.getByRole("button", { name: "Clear selections" }).click();
+  await expect(page.getByRole("group", { name: "Weapon type", exact: true }).locator(".picker-summary")).toHaveText("Any weapon type");
   await chooseSearchableOption(page, "Weapon", "Zweihander");
   await expect(page.getByRole("combobox", { name: "Weapon", exact: true })).toHaveValue("Zweihander");
   await chooseSearchableOption(page, "Weapon", "Any weapon");
-  await chooseSearchableOption(page, "AoW", "Bloodhound's Step");
-  await expect(page.getByRole("combobox", { name: "AoW" })).toHaveValue("Bloodhound's Step");
-  await chooseSearchableOption(page, "AoW", "Automatic (best legal skill)");
+  await chooseSearchableOption(page, "Ash of War", "Bloodhound's Step");
+  await expect(page.getByRole("combobox", { name: "Ash of War" })).toHaveValue("Bloodhound's Step");
+  await chooseSearchableOption(page, "Ash of War", "Choose best legal skill");
 
   await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByText("4 ranked rows")).toBeVisible();
@@ -317,16 +318,19 @@ test("session-driven search, lock, compare, paths, and affinity watch", async ({
   await page.getByRole("spinbutton", { name: "STR", exact: true }).fill("15");
   await expect(page.getByText("4 ranked rows")).toBeVisible();
   await expect(page.getByText("Inputs changed")).toBeVisible();
-  await page.getByRole("button", { name: "Update Results" }).click();
+  await page.getByRole("button", { name: "Update results" }).click();
   await expect(page.getByText("4 ranked rows")).toBeVisible();
   await expect.poll(() => page.locator(".result-row").first().evaluate(
     (node) => node.getBoundingClientRect().height,
   )).toBeLessThan(145);
 
   await page.locator(".result-row").first().getByRole("button", { name: /^Lock / }).click();
-  await expect(page.locator(".active-lock-warning")).toContainText("Stat locks active: STR 13 / DEX 22");
-  await expect(page.locator(".active-lock-warning")).toHaveAttribute("title", /Changing class or loadout keeps these locks/);
-  await expect((await openEditor(page, "Limits")).getByText(/Changing class or loadout keeps these locks/)).toBeVisible();
+  await expect(page.locator(".active-lock-warning")).toContainText("Exact stats: STR 13 / DEX 22");
+  await expect(page.locator(".active-lock-warning")).toHaveAttribute("title", /Changing class or loadout keeps these exact stats/);
+  const limits = await openEditor(page, "Limits");
+  await expect(limits.getByText(/Changing class or loadout keeps these exact stats/)).toBeVisible();
+  await expect(limits.getByRole("list", { name: "Pinned stats" }).getByRole("listitem")).toHaveText(["STR 13", "DEX 22", "INT 9", "FAI 8", "ARC 60"]);
+  await expect(limits.getByRole("button", { name: "Clear locks", exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByText("Blood / Seppuku / +25").filter({ visible: true }).first()).toBeVisible();
 
@@ -339,8 +343,8 @@ test("session-driven search, lock, compare, paths, and affinity watch", async ({
   await expect(selectedScaling.getByRole("listitem", { name: "Strength scaling: C" })).toBeVisible();
   await expect(selectedScaling.getByRole("listitem", { name: "Dexterity scaling: B" })).toBeVisible();
   await expect(selectedScaling.getByRole("listitem", { name: "Arcane scaling: D" })).toBeVisible();
-  await chooseSearchableOption(page, "Compare Weapon", "Uchigatana");
-  await toggleMultiSelectOption(page, "Compare Affinity", "Occult");
+  await chooseSearchableOption(page, "Compare weapon", "Uchigatana");
+  await pickFilter(page, "Compare affinity", "Occult");
   const targetLane = page.locator(".compare-lane").nth(1);
   await expect(targetLane).toContainText("Occult / Seppuku");
   await expect(targetLane).toContainText("ARC 60");
@@ -414,7 +418,7 @@ test("somber-only exact search uses the somber upgrade cap", async ({ page }) =>
   await expect(page.getByRole("spinbutton", { name: "Somber Upgrade" })).toHaveValue("10");
   await page.getByRole("button", { name: "Use exact levels" }).click();
   await openEditor(page, "Loadout");
-  await page.getByRole("group", { name: "Reinforcement", exact: true }).getByRole("button", { name: "Somber Only", exact: true }).click();
+  await page.getByRole("group", { name: "Reinforcement", exact: true }).getByRole("button", { name: "Somber", exact: true }).click();
 
   await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByText("1 ranked row")).toBeVisible();
@@ -430,39 +434,79 @@ test("original weapon type and affinity selectors support multiple checks", asyn
   await expect(page.getByRole("combobox", { name: "Weapon", exact: true })).toHaveValue("Uchigatana");
   await expect(page.getByText(/Weapon types & affinities/)).toHaveCount(0);
 
-  await toggleMultiSelectOption(page, "Weapon Type", "Katana");
-  await expect(page.getByRole("combobox", { name: "Weapon", exact: true })).toHaveValue("Any weapon");
-  await toggleMultiSelectOption(page, "Weapon Type", "Colossal Sword");
-  await expect(page.getByRole("button", { name: "Weapon Type" })).toContainText("Katana");
-  await expect(page.getByRole("button", { name: "Weapon Type" })).toContainText("Colossal Sword");
-  await page.getByRole("button", { name: "Weapon Type" }).press("Escape");
+  // A type filter keeps the chosen weapon and skill and says how to clear them.
+  await pickFilter(page, "Weapon type", "Katana");
+  // Clicking a row's name includes it, and the picker stays open for more choices.
+  const typePicker = page.getByRole("group", { name: "Weapon type", exact: true });
+  await typePicker.locator("li", { hasText: "Colossal Sword" }).locator(".picker-option-name").click();
+  await expect(typePicker).toBeVisible();
+  await expect(typePicker.getByRole("button", { name: "Include Colossal Sword", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(typePicker.locator(".picker-summary")).toHaveText("Colossal Sword, Katana");
+  // Escape leaves the picker for the editor and returns focus to the field that opened it.
+  await page.keyboard.press("Escape");
+  await expect(typePicker).toBeHidden();
+  await expect(filterTrigger(page, "Weapon type")).toBeFocused();
+  await expect(filterTrigger(page, "Weapon type")).toContainText("Colossal Sword, Katana");
+  await expect(page.getByRole("dialog", { name: "Loadout", exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Weapon", exact: true })).toHaveValue("Uchigatana");
+  await expect(page.locator(".loadout-conflict")).toContainText("Uchigatana stays chosen");
 
-  await toggleMultiSelectOption(page, "Affinity", "Blood");
-  await toggleMultiSelectOption(page, "Affinity", "Keen");
-  await expect(page.locator(".checkbox-multi-trigger").and(page.getByRole("button", { name: /^Affinity\b/ }))).toContainText("Blood");
-  await expect(page.locator(".checkbox-multi-trigger").and(page.getByRole("button", { name: /^Affinity\b/ }))).toContainText("Keen");
-  await page.locator(".checkbox-multi-trigger").and(page.getByRole("button", { name: /^Affinity\b/ })).press("Escape");
+  await pickFilter(page, "Affinity", "Blood");
+  await pickFilter(page, "Affinity", "Keen");
+  await leavePicker(page, "Affinity");
+  await expect(filterTrigger(page, "Affinity")).toContainText("Blood");
+  await expect(filterTrigger(page, "Affinity")).toContainText("Keen");
+  await expect(filterTrigger(page, "Affinity")).toBeFocused();
+  await page.getByRole("button", { name: "Clear weapon and skill" }).click();
+  await expect(page.getByRole("combobox", { name: "Weapon", exact: true })).toHaveValue("Any weapon");
+  await expect(page.locator(".loadout-conflict")).toHaveCount(0);
   await page.getByRole("button", { name: "Reset weapon filters" }).click();
-  await expect(page.getByRole("button", { name: "Weapon Type" })).toContainText("All");
-  await expect(page.locator(".checkbox-multi-trigger").and(page.getByRole("button", { name: /^Affinity\b/ }))).toContainText("All");
+  await expect(filterTrigger(page, "Weapon type")).toContainText("Any weapon type");
+  await expect(filterTrigger(page, "Affinity")).toContainText("Any affinity");
   await expect(page.getByRole("button", { name: "Reset weapon filters" })).toBeDisabled();
 
   await chooseSearchableOption(page, "Weapon", "Uchigatana");
-  await expect(page.getByRole("button", { name: "Weapon Type" })).toContainText("All");
+  await expect(filterTrigger(page, "Weapon type")).toContainText("Any weapon type");
 });
 
-test("weapon filters cycle include, exclude, and neutral", async ({ page }) => {
+test("weapon filters include, exclude, and clear each row", async ({ page }) => {
   await page.goto("/");
 
-  await toggleMultiSelectOption(page, "Weapon Type", "Katana");
-  await expect(page.getByRole("button", { name: "Weapon Type" })).toContainText("Katana");
-  await toggleMultiSelectOption(page, "Weapon Type", "Katana");
-  await expect(page.getByRole("button", { name: "Weapon Type" })).toContainText("Not Katana");
+  await pickFilter(page, "Weapon type", "Katana");
+  const picker = page.getByRole("group", { name: "Weapon type", exact: true });
+  const summary = picker.locator(".picker-summary");
+  await expect(summary).toHaveText("Katana");
+  await pickFilter(page, "Weapon type", "Katana", "Exclude");
+  await expect(picker.getByRole("button", { name: "Include Katana", exact: true })).toHaveAttribute("aria-pressed", "false");
+  await expect(picker.getByRole("button", { name: "Exclude Katana", exact: true })).toHaveAttribute("aria-pressed", "true");
+  const katanaRow = picker.locator("li").filter({ has: page.getByRole("button", { name: "Exclude Katana", exact: true }) });
+  await expect(katanaRow.locator(".picker-option-state")).toHaveText("Excluded");
+  await expect(summary).toHaveText("Excluding Katana");
+  await leavePicker(page, "Weapon type");
+  await expect(filterTrigger(page, "Weapon type")).toContainText("Excluding Katana");
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByText("1 ranked row")).toBeVisible();
 
-  await toggleMultiSelectOption(page, "Weapon Type", "Katana");
-  await expect(page.getByRole("button", { name: "Weapon Type" })).toContainText("All");
+  // Pressing the active choice again clears the row.
+  await pickFilter(page, "Weapon type", "Katana", "Exclude");
+  await expect(summary).toHaveText("Any weapon type");
+  await expect(katanaRow.locator(".picker-option-state")).toHaveCount(0);
+});
+
+test("a type filter that leaves out the searched weapon names the conflict", async ({ page }) => {
+  await page.goto("/");
+  await chooseSearchableOption(page, "Weapon", "Uchigatana");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByText(/^\d+ ranked rows?$/)).toBeVisible();
+
+  await pickFilter(page, "Weapon type", "Katana", "Exclude");
+  await leavePicker(page, "Weapon type");
+  const conflict = page.locator(".loadout-conflict");
+  await expect(conflict).toHaveAttribute("role", "status");
+  await expect(conflict).toContainText("Uchigatana is a Katana, which the weapon type filter leaves out");
+  await pickFilter(page, "Weapon type", "Katana", "Exclude");
+  await leavePicker(page, "Weapon type");
+  await expect(conflict).toHaveCount(0);
 });
 
 test("starting class optimization and stat reset keep the level budget valid", async ({ page }) => {
@@ -471,14 +515,15 @@ test("starting class optimization and stat reset keep the level budget valid", a
   const stats = ["VIG", "MND", "END", "STR", "DEX", "INT", "FAI", "ARC"];
   const before = await Promise.all(stats.map((stat) => page.getByRole("spinbutton", { name: stat, exact: true }).inputValue()));
   await openEditor(page, "Class");
-  await page.getByRole("button", { name: "Optimize class" }).click();
-  await expect(page.getByRole("combobox", { name: "Class" })).toHaveValue("Samurai");
+  await page.getByRole("button", { name: "Find lowest-level starting class" }).click();
+  await expect(page.getByRole("combobox", { name: "Starting class" })).toHaveValue("Samurai");
   await expect(page.getByRole("textbox", { name: "Level", exact: true })).toHaveValue("9");
+  await expect(page.locator(".class-result")).toContainText("Samurai, level 9");
   for (const [index, stat] of stats.entries()) {
     await expect(page.getByRole("spinbutton", { name: stat, exact: true })).toHaveValue(before[index]);
   }
 
-  await chooseSearchableOption(page, "Class", "Wretch");
+  await chooseSearchableOption(page, "Starting class", "Wretch");
   await page.getByRole("button", { name: "Reset stats" }).click();
   await expect(page.getByRole("textbox", { name: "Level", exact: true })).toHaveValue("1");
   for (const stat of ["VIG", "MND", "END", "STR", "DEX", "INT", "FAI", "ARC"]) {
@@ -500,16 +545,17 @@ test("compare combines multiple types and affinities with Smithing and Somber to
   await expect(page.getByRole("list", { name: "Active comparison filters" })).toHaveCount(0);
   await expect(page.locator(".compare-toolbar")).toContainText("Current ranked rivals");
 
-  await toggleMultiSelectOption(page, "Compare Type", "Great Katana");
-  await toggleMultiSelectOption(page, "Compare Type", "Katana");
-  await toggleMultiSelectOption(page, "Compare Affinity", "Unique");
-  await toggleMultiSelectOption(page, "Compare Affinity", "Keen");
+  await pickFilter(page, "Compare weapon type", "Great Katana");
+  await pickFilter(page, "Compare weapon type", "Katana");
+  await pickFilter(page, "Compare affinity", "Unique");
+  await pickFilter(page, "Compare affinity", "Keen");
+  await leavePicker(page, "Compare affinity");
   const filtersPanel = page.getByRole("dialog", { name: "Comparison filters", exact: true });
   // Every filter control sits inside the open panel, which stays inside the window.
   await expect.poll(() => filtersPanel.evaluate((panel) => {
     const box = panel.getBoundingClientRect();
-    const controls = [...panel.querySelectorAll(".searchable-select > input, .checkbox-multi-trigger, .compare-reinforcement label")];
-    return controls.length === 6 && box.left >= 0 && box.right <= window.innerWidth && box.bottom <= window.innerHeight
+    const controls = [...panel.querySelectorAll(".searchable-select > input, .multi-select-trigger, .segmented button")];
+    return controls.length === 7 && box.left >= 0 && box.right <= window.innerWidth && box.bottom <= window.innerHeight
       && controls.every((control) => {
         const bounds = control.getBoundingClientRect();
         return bounds.width > 0 && bounds.left >= box.left && bounds.right <= box.right + 1;
@@ -526,17 +572,22 @@ test("compare combines multiple types and affinities with Smithing and Somber to
       return bounds.right <= box.right + 1 && bounds.height <= 34;
     });
   })).toBe(true);
-  const reinforcement = page.getByRole("group", { name: "Compare Reinforcement" });
-  await reinforcement.getByRole("checkbox", { name: "Smithing" }).uncheck();
+  const reinforcement = page.getByRole("group", { name: "Compare reinforcement" });
+  await expect(reinforcement.getByRole("button", { name: "All", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await reinforcement.getByRole("button", { name: "Somber", exact: true }).click();
 
   const targetLane = page.locator(".compare-lane").nth(1);
   await expect(targetLane).toContainText("Ancient Meteoric Ore Greatsword");
   await expect(targetLane).toContainText("Unique");
   await expect(chips.getByRole("listitem").last()).toHaveText(/Reinforcement\s*Somber only/);
 
-  await reinforcement.getByRole("checkbox", { name: "Somber" }).uncheck();
+  // A comparison saved with neither reinforcement still explains itself.
+  await page.evaluate(async () => {
+    const { useDesktopStore } = await import("/src/lib/state.ts");
+    useDesktopStore.getState().patchCompareControls({ includeSmithing: false, includeSomber: false });
+  });
   await expect(targetLane).toContainText("Select Smithing, Somber, or both");
-  await reinforcement.getByRole("checkbox", { name: "Smithing" }).check();
+  await reinforcement.getByRole("button", { name: "Standard (Smithing)", exact: true }).click();
   await expect(targetLane).toContainText("Uchigatana");
   await expect(targetLane).toContainText("Keen");
   await expect(chips.getByRole("listitem").last()).toHaveText(/Reinforcement\s*Smithing only/);
@@ -575,18 +626,19 @@ test("comparison pins survive custom filters and navigation until explicitly cle
   await expect(page.getByText(/pinned target is already the selected baseline/i)).toBeVisible();
   const savedPins = await page.evaluate(() => localStorage.getItem("tarnisheds-arsenal.compareBench.v1.vanilla"));
 
-  await toggleMultiSelectOption(page, "Compare Type", "Great Katana");
+  await pickFilter(page, "Compare weapon type", "Great Katana");
   await expect(page.getByRole("button", { name: "Clear 1 pinned target" })).toBeVisible();
-  await expect(page.getByRole("combobox", { name: "Compare Weapon" })).toHaveValue("Best Great Katana");
+  await leavePicker(page, "Compare weapon type");
+  await expect(page.getByRole("combobox", { name: "Compare weapon" })).toHaveValue("Best Great Katana");
   const bestType = page.locator(".compare-lane", { hasText: "Best Great Katana" });
   await expect(bestType).toContainText("Ancient Meteoric Ore Greatsword");
 
-  await toggleMultiSelectOption(page, "Compare Type", "Great Katana");
-  await toggleMultiSelectOption(page, "Compare Type", "Katana");
+  await pickFilter(page, "Compare weapon type", "Great Katana", "Exclude");
+  await pickFilter(page, "Compare weapon type", "Katana");
   await expect(page.locator(".compare-lane", { hasText: "Best Katana" })).toContainText("Uchigatana");
-  await toggleMultiSelectOption(page, "Compare Type", "Katana");
-  await toggleMultiSelectOption(page, "Compare Type", "Great Katana");
-  await toggleMultiSelectOption(page, "Compare Type", "Great Katana");
+  await pickFilter(page, "Compare weapon type", "Katana", "Exclude");
+  await pickFilter(page, "Compare weapon type", "Great Katana", "Exclude");
+  await pickFilter(page, "Compare weapon type", "Great Katana");
   await expect(bestType).toContainText("Ancient Meteoric Ore Greatsword");
 
   await page.getByRole("navigation").getByRole("button", { name: "Rankings" }).click();
@@ -595,14 +647,14 @@ test("comparison pins survive custom filters and navigation until explicitly cle
   expect(await page.evaluate(() => localStorage.getItem("tarnisheds-arsenal.compareBench.v1.vanilla"))).toBe(savedPins);
   await page.getByRole("button", { name: "Use pinned targets", exact: true }).click();
   await openEditor(page, "Comparison filters");
-  await expect(page.getByRole("button", { name: "Compare Type" })).toContainText("All");
+  await expect(filterTrigger(page, "Compare weapon type")).toContainText("Any weapon type");
   await expect(page.getByText(/pinned target is already the selected baseline/i)).toBeVisible();
 
   await page.getByRole("navigation").getByRole("button", { name: "Rankings" }).click();
   await keen.getByRole("button", { name: /^Compare / }).click();
   await openCompare(page);
   await openEditor(page, "Comparison filters");
-  await expect(page.getByRole("button", { name: "Compare Type" })).toContainText("All");
+  await expect(filterTrigger(page, "Compare weapon type")).toContainText("Any weapon type");
   await expect(page.locator(".compare-default")).toHaveText("2 pinned targets");
   await expect(page.locator(".compare-lane", { hasText: "Pinned #2" })).toContainText("Keen");
   await expect(page.locator(".compare-lane", { hasText: "Selected" })).toContainText("Occult");
@@ -763,14 +815,14 @@ for (const reducedMotion of ["reduce", "no-preference"] as const) {
 test("searchable selects expose keyboard and screen-reader state", async ({ page }) => {
   await page.goto("/");
   await openEditor(page, "Class");
-  const classField = page.getByRole("combobox", { name: "Class" });
+  const classField = page.getByRole("combobox", { name: "Starting class" });
   await expect(classField).not.toHaveAttribute("aria-controls");
 
   await classField.focus();
   await classField.press("ArrowDown");
   await expect(classField).toHaveAttribute("aria-expanded", "true");
   await expect(classField).toHaveAttribute("aria-activedescendant", /option-/);
-  const listbox = page.getByRole("listbox", { name: "Class" });
+  const listbox = page.getByRole("listbox", { name: "Starting class" });
   await expect(classField).toHaveAttribute("aria-controls", (await listbox.getAttribute("id"))!);
   // The popup sits outside the label, and the listbox holds only unfocusable options.
   expect(await listbox.evaluate((node) => node.closest("label") === null && node.children.length > 0
@@ -902,14 +954,6 @@ test("analysis controls align inputs with buttons and the level plan lists every
   await expect(page.locator(".level-plan")).toHaveCount(0);
 });
 
-async function toggleMultiSelectOption(page: import("@playwright/test").Page, label: string, option: string) {
-  await openEditorFor(page, label);
-  const group = page.getByRole("group", { name: label, exact: true });
-  if (!await group.isVisible()) await page.locator(".checkbox-multi-trigger").and(page.getByRole("button", { name: new RegExp(`^${label}\\b`) })).click();
-  const checkbox = group.getByRole("checkbox", { name: new RegExp(`^${option.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`) });
-  await checkbox.click();
-}
-
 async function expectRankingsBoardToFit(page: import("@playwright/test").Page) {
   const board = page.getByRole("grid", { name: "Ranked builds" });
   await expect.poll(() => board.evaluate((node) => node.scrollWidth <= node.clientWidth + 2)).toBe(true);
@@ -963,7 +1007,7 @@ test("ranking actions stay reachable at minimum width with either column layout"
   for (const objective of ["Max AR", "Bleed, then AR"]) {
     await openEditor(page, "Objective");
     await page.getByRole("button", { name: objective, exact: true }).click();
-    await page.getByRole("button", { name: /^(Search|Update Results)$/ }).click();
+    await page.getByRole("button", { name: /^(Search|Update results)$/ }).click();
     await expect(page.getByText("4 ranked rows")).toBeVisible();
     const board = page.locator(".result-board");
     const row = board.locator(".result-row").first();
@@ -1021,9 +1065,10 @@ for (const [width, height] of [[1200, 720], [1366, 768], [1650, 950]]) {
     // Search keeps its place on every workspace.
     await expect(page.getByRole("button", { name: "Search", exact: true })).toBeVisible();
     await openEditor(page, "Comparison filters");
-    await expect.poll(() => page.locator(".compare-reinforcement").evaluate((group) => {
+    await expect.poll(() => page.getByRole("group", { name: "Compare reinforcement", exact: true }).evaluate((group) => {
       const box = group.getBoundingClientRect();
-      return [...group.querySelectorAll("label")].every(label => label.getBoundingClientRect().right <= box.right + 1);
+      const choices = [...group.querySelectorAll("button")];
+      return choices.length === 3 && choices.every(choice => choice.getBoundingClientRect().right <= box.right + 1 && choice.scrollWidth <= choice.clientWidth + 1);
     })).toBe(true);
     await page.keyboard.press("Escape");
     await expect.poll(() => page.locator(".compare-deltas").evaluate((table) => {
