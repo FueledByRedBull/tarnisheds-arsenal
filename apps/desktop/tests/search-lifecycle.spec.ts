@@ -192,19 +192,19 @@ test("Compare optional upgrade failure preserves verified lanes and independent 
   await expect(page.locator('.error-strip[role="alert"]')).toContainText("comparison upgrade failed");
   await expect.poll(() => page.evaluate(() => (window as any).compareUpgradeProbe.calls.length)).toBe(4);
   await expect(page.locator(".compare-lanes").getByRole("group")).toHaveCount(4);
-  await expect(page.getByRole("table", { name: "Primary deltas versus baseline" }).getByRole("row")).toHaveCount(4);
+  await expect(page.getByRole("table", { name: "AR and bleed vs. baseline" }).getByRole("row")).toHaveCount(4);
   await expect(page.getByText("Upgrade chart unavailable: comparison upgrade failed", { exact: true })).toBeVisible();
   await expect(page.getByText("Upgrade chart loading…", { exact: true })).toHaveCount(3);
   expect(await page.evaluate(() => (window as any).compareUpgradeProbe.calls.map((call: any) => call.aborted))).toEqual([false, false, false, false]);
 
   await page.evaluate(() => (window as any).compareUpgradeProbe.calls[1].finish());
   const charts = page.locator(".matrix-row:not(.matrix-header)");
-  await expect(charts.nth(1).getByRole("cell").first()).toHaveText("101.0");
+  await expect(charts.nth(1).getByRole("cell").first()).toHaveText("101");
   await expect(page.getByText("Upgrade chart loading…", { exact: true })).toHaveCount(2);
   await page.evaluate(() => (window as any).compareUpgradeProbe.calls.slice(2).forEach((call: any) => call.finish()));
   await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
-  await expect(charts.nth(2).getByRole("cell").first()).toHaveText("102.0");
-  await expect(charts.nth(3).getByRole("cell").first()).toHaveText("103.0");
+  await expect(charts.nth(2).getByRole("cell").first()).toHaveText("102");
+  await expect(charts.nth(3).getByRole("cell").first()).toHaveText("103");
   await expect(page.getByText("Upgrade chart unavailable: comparison upgrade failed", { exact: true })).toBeVisible();
   expect(await page.evaluate(async () => {
     const { useDesktopStore } = await import("/src/lib/state.ts");

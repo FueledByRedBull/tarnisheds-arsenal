@@ -8,11 +8,19 @@ export function compactNumber(value: number | null | undefined): string {
   return wholeNumber.format(value);
 }
 
+/**
+ * One decimal place, kept only when it is a real fraction: 700 and 699.96 read "700", 84.5
+ * reads "84.5". The tenth is enough to tell close ranks and gains apart; callers that need
+ * finer precision say so in words (as "less than 0.05").
+ */
 export function fixed1(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) {
     return "-";
   }
-  return value.toFixed(1);
+  const rounded = Number(value.toFixed(1));
+  // -0.04 rounds to -0; a value that rounds to zero carries no sign.
+  if (rounded === 0) return "0";
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
 }
 
 export function errorMessage(error: unknown): string {

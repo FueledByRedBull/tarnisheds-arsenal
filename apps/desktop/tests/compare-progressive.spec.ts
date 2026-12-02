@@ -28,7 +28,7 @@ test("publishes multiple verified pins and scaling before any optional chart fin
   const names = await prepare(page, true);
   await openCompare(page);
   await expect(page.getByRole("group", { name: "Pinned #1", exact: true })).toContainText(names[1]);
-  await expect(page.getByRole("table", { name: "Primary deltas versus baseline" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "AR and bleed vs. baseline" })).toBeVisible();
   await expect(page.getByRole("group", { name: "Selected baseline", exact: true }).getByRole("listitem", { name: "Strength scaling: C", exact: true })).toBeVisible();
   // The verified comparison above is on screen while every chart is still held.
   await expect(page.getByText("Upgrade chart loading…", { exact: true })).toHaveCount(3);
@@ -45,7 +45,7 @@ test("a failed optional chart preserves verified deltas and other charts", async
   await page.evaluate(() => (window as any).comparisonProbe.calls.forEach((call: any, i: number) => i === 1 ? call.reject() : call.resolve()));
   await expect(page.getByText("Upgrade chart unavailable: controlled chart failure", { exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Top #2", exact: true })).toContainText(names[1]);
-  await expect(page.getByRole("table", { name: "Primary deltas versus baseline" }).getByRole("row")).toHaveCount(4);
+  await expect(page.getByRole("table", { name: "AR and bleed vs. baseline" }).getByRole("row")).toHaveCount(4);
   expect(await page.evaluate(async () => (await import("/src/lib/state.ts")).useDesktopStore.getState().compareTarget?.weaponName)).toBe(names[1]);
   await expect(page.locator(".matrix-row").filter({ hasText: "Selected" }).getByRole("cell").first()).not.toHaveText("—");
 });
@@ -79,8 +79,8 @@ test("stamina desirability reverses cost direction without changing arithmetic s
   });
   await openCompare(page);
   await page.getByText("Full metric breakdown", { exact: true }).click();
-  const rows = page.getByRole("table", { name: "All candidate deltas versus baseline" }).getByRole("row");
-  for (const [index, text, staminaClass, damageClass] of [[1, "+5.0", "negative", "positive"], [2, "-5.0", "positive", "negative"], [3, "0.0", "", ""]] as const) {
+  const rows = page.getByRole("table", { name: "Every metric vs. baseline" }).getByRole("row");
+  for (const [index, text, staminaClass, damageClass] of [[1, "5 more stamina", "negative", "positive"], [2, "5 less stamina", "positive", "negative"], [3, "No change", "", ""]] as const) {
     await expect(rows.nth(index).getByRole("cell").last()).toHaveText(text);
     await expect(rows.nth(index).getByRole("cell").last()).toHaveAttribute("class", staminaClass);
     await expect(rows.nth(index).getByRole("cell").first()).toHaveAttribute("class", damageClass);
@@ -206,7 +206,7 @@ test("a delta that rounds to 0.0 reads as no change", async ({ page }) => {
   });
   await page.locator(".result-row").first().click();
   await page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true }).click();
-  const arDelta = page.getByRole("table", { name: "Primary deltas versus baseline" }).getByRole("row").nth(1).getByRole("cell").first();
-  await expect(arDelta).toHaveText("0.0");
+  const arDelta = page.getByRole("table", { name: "AR and bleed vs. baseline" }).getByRole("row").nth(1).getByRole("cell").first();
+  await expect(arDelta).toHaveText("No change");
   await expect(arDelta).not.toHaveClass(/positive|negative/);
 });

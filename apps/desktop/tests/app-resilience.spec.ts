@@ -11,7 +11,7 @@ test("saving waits for verified catalog readiness without writing partial preset
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await openSection(page, "Saved Builds");
   const save = page.getByRole("button", { name: "Save new", exact: true });
-  const update = page.getByRole("button", { name: "Update selected", exact: true });
+  const update = page.getByRole("button", { name: "Replace Build Preset with current setup", exact: true });
   try {
     await expect(save).toBeDisabled();
     await save.evaluate(button => (button as HTMLButtonElement).click());
@@ -38,7 +38,9 @@ test("saving waits for verified catalog readiness without writing partial preset
   await page.evaluate(() => { (window as any).finishSavingCatalog(); });
   await expect(page.getByText("Experimental model", { exact: true })).toBeVisible();
   await expect(save).toBeEnabled();
-  await expect(update).toBeEnabled();
+  // The selected build was saved under Vanilla, so Convergence can save new builds but not replace it.
+  await expect(update).toBeDisabled();
+  await expect(update).toHaveAccessibleDescription("Saved under Vanilla. Switch profile to Vanilla to load or update it.");
   await expect(page.locator(".error-strip")).toHaveCount(0);
 });
 

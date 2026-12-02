@@ -81,7 +81,7 @@ export function SavedBuildRecovery({ onChanged, revision }: { onChanged: () => v
   function restore() {
     try {
       const restored = restoreBuildBackup(backup);
-      setMessage(`Restored ${restored.length} builds as new copies. Existing builds were preserved; load them through Saved Builds to check their profile and data version.`);
+      setMessage(`Restored ${restored.length} builds as new copies. Existing builds were preserved; load them through Saved builds to check their profile and data version.`);
       setPreview(null);
       setBackup("");
       scan();
@@ -89,7 +89,7 @@ export function SavedBuildRecovery({ onChanged, revision }: { onChanged: () => v
     } catch (caught) { setError(errorMessage(caught)); }
   }
 
-  return <details className="saved-build-recovery" open={inspection?.needsRecovery || undefined}>
+  return <details className="saved-build-recovery disclosure" open={inspection?.needsRecovery || undefined}>
     <summary>Backup and recovery{inspection?.needsRecovery ? ": attention needed" : ""}</summary>
     <p>Back up every readable build across profiles. Restoring keeps existing builds and gives each imported build a new ID.</p>
     {checking ? <p role="status">Checking saved builds...</p> : null}

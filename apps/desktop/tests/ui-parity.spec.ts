@@ -65,7 +65,7 @@ test("long Paths curves retain all points, mark only respecs and support keyboar
   const inspect = page.getByRole("slider", { name: "Inspect path level" });
   await inspect.focus();
   await page.keyboard.press("End");
-  await expect(inspect).toHaveAttribute("aria-valuetext", /Level 257.*Selected 900.0 AR.*Compare 1000.0 AR/);
+  await expect(inspect).toHaveAttribute("aria-valuetext", /Level 257.*Selected 900 AR.*Compare 1000 AR/);
   await page.keyboard.press("Home");
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("ArrowRight");
@@ -284,7 +284,7 @@ test("session-driven search, lock, compare, paths, and affinity watch", async ({
   const firstRankedRow = page.locator(".result-row").first();
   await expect(firstRankedRow).toContainText("Uchigatana");
   await expect(firstRankedRow.getByRole("list", { name: "Attack rating split" })).toHaveCount(0);
-  await expect(firstRankedRow.locator(".ar-cell")).toHaveText("700.0");
+  await expect(firstRankedRow.locator(".ar-cell")).toHaveText("700");
   expect(await firstRankedRow.getByRole("list", { name: "Combat stats" }).getByRole("listitem")
     .evaluateAll(items => items.map(item => item.getAttribute("aria-label"))))
     .toEqual(["Strength 13", "Dexterity 22", "Intelligence 9", "Faith 8", "Arcane 60"]);
@@ -306,9 +306,9 @@ test("session-driven search, lock, compare, paths, and affinity watch", async ({
   await expect.poll(() => page.locator(".result-row").first().locator("[role=gridcell]").nth(1).evaluate(
     (node) => getComputedStyle(node).position,
   )).toBe("sticky");
-  await page.getByRole("row", { name: "Select Uchigatana, Occult, rank 2, AR 670.0", exact: true }).click();
+  await page.getByRole("row", { name: "Select Uchigatana, Occult, rank 2, AR 670", exact: true }).click();
   await expect(page.locator(".selected-build")).toContainText("Occult / Seppuku / +25");
-  await expect(page.locator(".inspector .weapon-poise-detail")).toContainText("Weight 7.0 · 5 mapped poise moves · 1H");
+  await expect(page.locator(".inspector .weapon-poise-detail")).toContainText("Weight 7 · 5 mapped poise moves · 1H");
   await expect(page.locator(".inspector .weapon-poise-detail")).toContainText("PvE stance / poise damage");
   await expect(page.locator(".inspector .weapon-poise-detail")).toContainText("R15");
   await expect(page.locator(".inspector .weapon-poise-detail")).toContainText("Jumping R17.5");
@@ -868,7 +868,7 @@ test("analysis controls align inputs with buttons and the level plan lists every
   await expect(page.getByRole("button", { name: "Next levels" })).toHaveCount(0);
   const summary = page.locator(".plan-summary");
   await expect(summary).toContainText("Lv 9 \u2192 49");
-  await expect(summary).toContainText("500.0 \u2192 580.0 AR +80.0");
+  await expect(summary).toContainText("500 \u2192 580 AR +80");
   await expect(summary).toContainText("Starting stats");
   await expect(summary).toContainText("Final stats");
   await expect(summary).toContainText("Never levelled");
@@ -876,27 +876,27 @@ test("analysis controls align inputs with buttons and the level plan lists every
   await expect(steps).toHaveCount(5);
   await expect(steps.nth(0)).toContainText("Lv 10");
   await expect(steps.nth(0)).toContainText("DEX +1");
-  await expect(steps.nth(0)).toContainText("+0.0 AR");
+  await expect(steps.nth(0)).toContainText("+0 AR");
   await expect(steps.nth(0)).not.toContainText("\u2212");
   await expect(steps.nth(1)).toContainText("Lv 11");
   await expect(steps.nth(1)).toContainText("No stat changes");
   await expect(steps.nth(1)).toContainText("Gain unavailable");
   await expect(steps.nth(2)).toContainText("Gain unavailable");
-  await expect(steps.nth(3)).toContainText(/Lv 13.*Respec: STR \d+\u2192\d+, DEX \d+\u2192\d+.*\+2\.0 AR/);
+  await expect(steps.nth(3)).toContainText(/Lv 13.*Respec: STR \d+\u2192\d+, DEX \d+\u2192\d+.*\+2 AR/);
   await expect(page.locator(".plan-steps")).not.toContainText("RESPEC");
-  await expect(steps.nth(4)).toContainText(/Lv 14-49.*DEX \+36.*\+72\.0 AR total.*\+2\.0 per level/);
+  await expect(steps.nth(4)).toContainText(/Lv 14-49.*DEX \+36.*\+72 AR total.*\+2 per level/);
   // Each step opens to its exact levels, gaps and requirement shortfalls included.
   await steps.nth(1).getByRole("button").click();
   await expect(steps.nth(1).getByRole("button")).toHaveAttribute("aria-expanded", "true");
   await expect(steps.nth(1).getByRole("row").nth(1)).toContainText(/11.*Requirement gap 3.*Unavailable.*Gain unavailable/);
   await page.getByRole("button", { name: "Expand all", exact: true }).click();
   await expect(page.locator(".plan-levels-table tbody tr")).toHaveCount(40);
-  await expect(steps.nth(4).getByRole("row").nth(1)).toContainText(/14.*510\.0.*\+2\.0/);
+  await expect(steps.nth(4).getByRole("row").nth(1)).toContainText(/14.*510(?![\d.]).*\+2(?![\d.])/);
   await expect(page.locator(".level-plan")).not.toContainText("\uFFFD");
   // The respec is the one allocation change the chart marks, once per lane.
   await expect(page.locator(".path-chart .path-change-marker")).toHaveCount(2);
   await page.getByRole("group", { name: "Plan for" }).getByRole("button", { name: "Compare", exact: true }).click();
-  await expect(summary).toContainText("600.0 \u2192 680.0 AR +80.0");
+  await expect(summary).toContainText("600 \u2192 680 AR +80");
   await expect.poll(() => page.locator(".level-plan").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   await page.getByRole("button", { name: "Best per level", exact: true }).click();
   await expect(page.locator(".level-plan")).toHaveCount(0);

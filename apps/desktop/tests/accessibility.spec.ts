@@ -124,7 +124,7 @@ test("trade-offs, Paths, Affinity Watch, Saved Builds, the problem report and er
   const navigation = page.getByRole("navigation");
 
   await navigation.getByRole("button", { name: "Compare", exact: true }).click();
-  const tradeoffs = page.getByRole("region", { name: "AR / Bleed trade-offs" });
+  const tradeoffs = page.getByRole("region", { name: "AR and bleed trade-offs" });
   await tradeoffs.getByRole("button", { name: "Compute trade-offs", exact: true }).click();
   await expect(tradeoffs.getByRole("table", { name: "Trade-off options", exact: true })).toBeVisible();
   expect(await violations(page), "Compare with trade-offs").toEqual([]);
