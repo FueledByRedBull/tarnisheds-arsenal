@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::Hash;
 
 use er_optimizer_core::{
     GameData, OptimizeObjective, SomberFilter, Weapon, normalize_weapon_type_display,
@@ -31,19 +32,48 @@ pub struct CatalogIndex {
     disables_two_hand_bonus_by_weapon_affinity: HashMap<(String, String), bool>,
     forces_two_handing_by_weapon: HashMap<String, bool>,
     filter_dimensions: Vec<FilterDimensionDto>,
+    known_aow_names_lower: HashSet<String>,
+    known_weapon_families_lower: HashSet<String>,
+    weapon_index_by_id: HashMap<u32, usize>,
+    weapons_by_name_lower: HashMap<String, Vec<usize>>,
 }
 
 impl CatalogIndex {
     pub fn build(data: &GameData) -> Self {
-        let mut weapon_names = BTreeSet::new();
-        let mut aow_names = BTreeSet::new();
-        let mut affinity_names = BTreeSet::new();
+        #[cfg(test)]
+        {
+            Self::build_with_predicate_count(data).0
+        }
+        #[cfg(not(test))]
+        {
+            Self::build_inner(data).0
+        }
+    }
+
+    #[cfg(test)]
+    fn build_with_predicate_count(data: &GameData) -> (Self, usize) {
+        Self::build_inner(data)
+    }
+
+    fn build_inner(data: &GameData) -> (Self, usize) {
+        struct CompatCacheEntry {
+            indices: Vec<usize>,
+            mask: Vec<u64>,
+        }
+        #[cfg(test)]
+        let mut predicate_calls = 0_usize;
+
+        let mut weapon_names = BTreeSet::<&str>::new();
+        let mut aow_names = BTreeSet::<&str>::new();
+        let mut affinity_names = BTreeSet::<&str>::new();
         let mut weapon_type_options = BTreeSet::<(String, String)>::new();
-        let mut affinities_by_weapon = HashMap::<String, BTreeSet<String>>::new();
-        let mut compatible_aows_by_weapon = HashMap::<String, BTreeSet<String>>::new();
-        let mut compatible_aows_by_affinity = HashMap::<String, BTreeSet<String>>::new();
-        let mut compatible_aows_by_weapon_affinity =
-            HashMap::<(String, String), BTreeSet<String>>::new();
+        let mut affinities_by_weapon = HashMap::<String, BTreeSet<&str>>::new();
+        let mut compat_masks_by_weapon = HashMap::<String, Vec<u64>>::new();
+        let mut compat_masks_by_affinity = HashMap::<String, Vec<u64>>::new();
+        let mut compat_masks_by_weapon_affinity = HashMap::<(String, String), Vec<u64>>::new();
+        let mut native_aows_by_weapon = HashMap::<String, BTreeSet<&str>>::new();
+        let mut native_aows_by_affinity = HashMap::<String, BTreeSet<&str>>::new();
+        let mut native_aows_by_weapon_affinity = HashMap::<(String, String), BTreeSet<&str>>::new();
         let mut upgrade_cap_by_weapon = HashMap::<String, u8>::new();
         let mut upgrade_cap_by_weapon_affinity = HashMap::<(String, String), u8>::new();
         let mut requirements_by_weapon = HashMap::<String, [u8; 5]>::new();
@@ -59,70 +89,87 @@ impl CatalogIndex {
         let mut reinforcement_facets = BTreeMap::<String, (String, usize)>::new();
         let mut aow_facets = BTreeMap::<String, (String, usize)>::new();
         let mut aow_counts = vec![0; data.aows.len()];
-        let aow_ids = data
-            .aows
-            .iter()
-            .map(|aow| aow.aow_id)
-            .collect::<BTreeSet<_>>();
+        let mut aow_index_by_id = HashMap::<u16, usize>::with_capacity(data.aows.len());
+        let mut known_aow_names_lower = HashSet::<String>::with_capacity(data.aows.len());
+        let mut known_weapon_families_lower = HashSet::<String>::new();
+        let mut weapon_index_by_id = HashMap::<u32, usize>::with_capacity(data.weapons.len());
+        let mut weapons_by_name_lower = HashMap::<String, Vec<usize>>::new();
+        let compat_words = data.aows.len().div_ceil(64);
+        let mut aow_compat_cache = HashMap::<(bool, &str, &str), CompatCacheEntry>::new();
 
-        for aow in &data.aows {
-            aow_names.insert(aow.name.clone());
+        for (aow_index, aow) in data.aows.iter().enumerate() {
+            aow_names.insert(aow.name.as_str());
+            aow_index_by_id.entry(aow.aow_id).or_insert(aow_index);
+            known_aow_names_lower.insert(aow.name.to_ascii_lowercase());
         }
 
-        for weapon in &data.weapons {
+        for (weapon_index, weapon) in data.weapons.iter().enumerate() {
+            weapon_index_by_id
+                .entry(weapon.weapon_id)
+                .or_insert(weapon_index);
+            let name_lower = weapon.name.to_ascii_lowercase();
+            if let Some(indices) = weapons_by_name_lower.get_mut(&name_lower) {
+                indices.push(weapon_index);
+            } else {
+                weapons_by_name_lower.insert(name_lower, vec![weapon_index]);
+            }
+            let family_id = weapon.family_filter_id();
+            let family_lower = family_id.to_ascii_lowercase();
+            known_weapon_families_lower.insert(family_lower);
+            let native_compatible = data.native_skill_compatible_with_weapon(weapon);
+            if native_compatible
+                && let Some(skill) = weapon.native_skill_name.as_deref().or_else(|| {
+                    data.native_skill_attack_rows(weapon.weapon_id)
+                        .first()
+                        .or_else(|| {
+                            weapon
+                                .native_skill_id
+                                .and_then(|id| data.aow_attack_rows(id).first())
+                        })
+                        .map(|row| row.aow_name.as_str())
+                })
+            {
+                known_aow_names_lower.insert(skill.to_ascii_lowercase());
+            }
+
             if !data.weapon_ar_supported(weapon) {
                 continue;
             }
             let weapon_key = index_key(&weapon.name);
             let affinity_key = index_key(&weapon.affinity);
             let weapon_affinity_key = (weapon_key.clone(), affinity_key.clone());
-            weapon_names.insert(weapon.name.clone());
-            affinity_names.insert(weapon.affinity.clone());
-            increment_facet(
-                &mut weapon_family_facets,
-                weapon.family_filter_id(),
-                weapon.name.clone(),
-            );
+            weapon_names.insert(weapon.name.as_str());
+            affinity_names.insert(weapon.affinity.as_str());
+            increment_facet(&mut weapon_family_facets, family_id, weapon.name.as_str());
             // A type counts each weapon once, not once per affinity variant.
             let type_id = weapon.type_filter_id();
             if typed_weapons.insert((type_id.clone(), weapon_key.clone())) {
-                increment_facet(
-                    &mut weapon_type_facets,
-                    type_id,
-                    normalize_weapon_type_display(&weapon.weapon_type_name).to_string(),
-                );
+                let type_label = normalize_weapon_type_display(&weapon.weapon_type_name);
+                increment_facet(&mut weapon_type_facets, type_id, type_label);
             }
             increment_facet(
                 &mut affinity_facets,
                 weapon.affinity_filter_id(),
-                weapon.affinity.clone(),
+                weapon.affinity.as_str(),
             );
-            increment_facet(
-                &mut reinforcement_facets,
-                if weapon.is_somber {
-                    "reinforcement:somber".to_string()
-                } else {
-                    "reinforcement:standard".to_string()
-                },
-                if weapon.is_somber {
-                    "Somber".to_string()
-                } else {
-                    "Standard".to_string()
-                },
+            let (reinf_id, reinf_label) = if weapon.is_somber {
+                ("reinforcement:somber", "Somber")
+            } else {
+                ("reinforcement:standard", "Standard")
+            };
+            increment_facet_ref(&mut reinforcement_facets, reinf_id, reinf_label);
+            insert_ref_into_map(
+                &mut affinities_by_weapon,
+                &weapon_key,
+                weapon.affinity.as_str(),
             );
-            affinities_by_weapon
-                .entry(weapon_key.clone())
-                .or_default()
-                .insert(weapon.affinity.clone());
 
-            let label = normalize_weapon_type_display(&weapon.weapon_type_name)
-                .trim()
-                .to_string();
+            let label = normalize_weapon_type_display(&weapon.weapon_type_name).trim();
             if !label.is_empty() {
                 let key = weapon
                     .weapon_type_keys
                     .split('|')
-                    .find(|raw| !raw.trim().is_empty() && raw.trim().eq_ignore_ascii_case(&label))
+                    .find(|raw| !raw.trim().is_empty() && raw.trim().eq_ignore_ascii_case(label))
                     .or_else(|| {
                         weapon
                             .weapon_type_keys
@@ -130,83 +177,122 @@ impl CatalogIndex {
                             .find(|raw| !raw.trim().is_empty())
                     })
                     .map(str::trim)
-                    .unwrap_or(label.as_str())
-                    .to_string();
-                weapon_type_options.insert((label.clone(), key.clone()));
+                    .unwrap_or(label);
+                let exists = weapon_type_options
+                    .iter()
+                    .any(|(existing_label, existing_key)| {
+                        existing_label == label && existing_key == key
+                    });
+                if !exists {
+                    weapon_type_options.insert((label.to_string(), key.to_string()));
+                }
             }
 
             if let Some(cap) = weapon_row_upgrade_cap(data, weapon) {
-                upgrade_cap_by_weapon
-                    .entry(weapon_key.clone())
-                    .and_modify(|current| *current = (*current).max(cap))
-                    .or_insert(cap);
-                upgrade_cap_by_weapon_affinity
-                    .entry(weapon_affinity_key.clone())
-                    .and_modify(|current| *current = (*current).max(cap))
-                    .or_insert(cap);
+                if let Some(current) = upgrade_cap_by_weapon.get_mut(&weapon_key) {
+                    *current = (*current).max(cap);
+                } else {
+                    upgrade_cap_by_weapon.insert(weapon_key.clone(), cap);
+                }
+                if let Some(current) = upgrade_cap_by_weapon_affinity.get_mut(&weapon_affinity_key)
+                {
+                    *current = (*current).max(cap);
+                } else {
+                    upgrade_cap_by_weapon_affinity.insert(weapon_affinity_key.clone(), cap);
+                }
             }
 
-            requirements_by_weapon
-                .entry(weapon_key.clone())
-                .and_modify(|current| merge_requirements(current, weapon.requirements))
-                .or_insert(weapon.requirements);
-            requirements_by_weapon_affinity
-                .entry(weapon_affinity_key.clone())
-                .and_modify(|current| merge_requirements(current, weapon.requirements))
-                .or_insert(weapon.requirements);
+            if let Some(current) = requirements_by_weapon.get_mut(&weapon_key) {
+                merge_requirements(current, weapon.requirements);
+            } else {
+                requirements_by_weapon.insert(weapon_key.clone(), weapon.requirements);
+            }
+            if let Some(current) = requirements_by_weapon_affinity.get_mut(&weapon_affinity_key) {
+                merge_requirements(current, weapon.requirements);
+            } else {
+                requirements_by_weapon_affinity
+                    .insert(weapon_affinity_key.clone(), weapon.requirements);
+            }
 
-            disables_two_hand_bonus_by_weapon
-                .entry(weapon_key.clone())
-                .and_modify(|current| *current |= weapon.disable_two_hand_bonus)
-                .or_insert(weapon.disable_two_hand_bonus);
-            disables_two_hand_bonus_by_weapon_affinity
-                .entry(weapon_affinity_key.clone())
-                .and_modify(|current| *current |= weapon.disable_two_hand_bonus)
-                .or_insert(weapon.disable_two_hand_bonus);
-            forces_two_handing_by_weapon
-                .entry(weapon_key.clone())
-                .and_modify(|current| *current |= weapon.forces_two_handing())
-                .or_insert_with(|| weapon.forces_two_handing());
+            if let Some(current) = disables_two_hand_bonus_by_weapon.get_mut(&weapon_key) {
+                *current |= weapon.disable_two_hand_bonus;
+            } else {
+                disables_two_hand_bonus_by_weapon
+                    .insert(weapon_key.clone(), weapon.disable_two_hand_bonus);
+            }
+            if let Some(current) =
+                disables_two_hand_bonus_by_weapon_affinity.get_mut(&weapon_affinity_key)
+            {
+                *current |= weapon.disable_two_hand_bonus;
+            } else {
+                disables_two_hand_bonus_by_weapon_affinity
+                    .insert(weapon_affinity_key.clone(), weapon.disable_two_hand_bonus);
+            }
+            if let Some(current) = forces_two_handing_by_weapon.get_mut(&weapon_key) {
+                *current |= weapon.forces_two_handing();
+            } else {
+                forces_two_handing_by_weapon
+                    .insert(weapon_key.clone(), weapon.forces_two_handing());
+            }
 
-            let native_compatible = data.native_skill_compatible_with_weapon(weapon);
-            if let Some(skill_name) = native_skill_name_for_weapon(data, weapon) {
-                aow_names.insert(skill_name.to_string());
-                insert_compatible_name(
-                    &mut compatible_aows_by_weapon,
-                    &mut compatible_aows_by_affinity,
-                    &mut compatible_aows_by_weapon_affinity,
-                    &weapon_key,
-                    &affinity_key,
+            if let Some(skill_name) =
+                native_skill_name_for_weapon_checked(data, weapon, native_compatible)
+            {
+                aow_names.insert(skill_name);
+                insert_ref_into_map(&mut native_aows_by_weapon, &weapon_key, skill_name);
+                insert_ref_into_map(&mut native_aows_by_affinity, &affinity_key, skill_name);
+                insert_ref_into_pair_map(
+                    &mut native_aows_by_weapon_affinity,
+                    &weapon_affinity_key,
                     skill_name,
                 );
                 if let Some(skill_id) = weapon.native_skill_id
-                    && !aow_ids.contains(&skill_id)
+                    && !aow_index_by_id.contains_key(&skill_id)
                 {
-                    increment_facet(
-                        &mut aow_facets,
-                        format!("aow:{skill_id}"),
-                        skill_name.to_string(),
-                    );
+                    increment_facet(&mut aow_facets, format!("aow:{skill_id}"), skill_name);
                 }
             }
-            for (aow_index, aow) in data.aows.iter().enumerate() {
-                #[cfg(test)]
-                compatibility_tests::COMPATIBILITY_CALLS
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let compatible = data.aow_compatible_with_weapon(aow, weapon);
-                if compatible || (native_compatible && weapon.native_skill_id == Some(aow.aow_id)) {
-                    aow_counts[aow_index] += 1;
-                }
-                if compatible {
-                    insert_compatible_name(
-                        &mut compatible_aows_by_weapon,
-                        &mut compatible_aows_by_affinity,
-                        &mut compatible_aows_by_weapon_affinity,
-                        &weapon_key,
-                        &affinity_key,
-                        &aow.name,
-                    );
-                }
+            let entry = aow_compat_cache
+                .entry((
+                    weapon.can_change_aow,
+                    weapon.affinity.as_str(),
+                    weapon.weapon_type_keys.as_str(),
+                ))
+                .or_insert_with(|| {
+                    let mut indices = Vec::new();
+                    let mut mask = vec![0_u64; compat_words];
+                    for (aow_index, aow) in data.aows.iter().enumerate() {
+                        #[cfg(test)]
+                        {
+                            predicate_calls += 1;
+                            compatibility_tests::COMPATIBILITY_CALLS
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        if data.aow_compatible_with_weapon(aow, weapon) {
+                            indices.push(aow_index);
+                            mask[aow_index / 64] |= 1_u64 << (aow_index % 64);
+                        }
+                    }
+                    CompatCacheEntry { indices, mask }
+                });
+            for &aow_index in &entry.indices {
+                aow_counts[aow_index] += 1;
+            }
+            if native_compatible
+                && let Some(skill_id) = weapon.native_skill_id
+                && let Some(&native_idx) = aow_index_by_id.get(&skill_id)
+                && entry.indices.binary_search(&native_idx).is_err()
+            {
+                aow_counts[native_idx] += 1;
+            }
+            if !entry.indices.is_empty() {
+                or_mask(&mut compat_masks_by_weapon, &weapon_key, &entry.mask);
+                or_mask(&mut compat_masks_by_affinity, &affinity_key, &entry.mask);
+                or_pair_mask(
+                    &mut compat_masks_by_weapon_affinity,
+                    &weapon_affinity_key,
+                    &entry.mask,
+                );
             }
         }
 
@@ -227,29 +313,71 @@ impl CatalogIndex {
             facet_dimension("reinforcement", "Reinforcement", reinforcement_facets),
         ];
 
-        Self {
-            weapon_names: weapon_names.into_iter().collect(),
-            aow_names: aow_names.into_iter().collect(),
-            affinity_names: affinity_names.into_iter().collect(),
-            weapon_type_options: weapon_type_options
-                .into_iter()
-                .map(|(label, key)| WeaponTypeOptionDto { key, label })
-                .collect(),
-            affinities_by_weapon: finalize_set_map(affinities_by_weapon),
-            compatible_aows_by_weapon: finalize_set_map(compatible_aows_by_weapon),
-            compatible_aows_by_affinity: finalize_set_map(compatible_aows_by_affinity),
-            compatible_aows_by_weapon_affinity: finalize_pair_set_map(
-                compatible_aows_by_weapon_affinity,
-            ),
-            upgrade_cap_by_weapon,
-            upgrade_cap_by_weapon_affinity,
-            requirements_by_weapon,
-            requirements_by_weapon_affinity,
-            disables_two_hand_bonus_by_weapon,
-            disables_two_hand_bonus_by_weapon_affinity,
-            forces_two_handing_by_weapon,
-            filter_dimensions,
-        }
+        #[cfg(not(test))]
+        let predicate_calls = 0_usize;
+        (
+            Self {
+                weapon_names: weapon_names.into_iter().map(str::to_string).collect(),
+                aow_names: aow_names.into_iter().map(str::to_string).collect(),
+                affinity_names: affinity_names.into_iter().map(str::to_string).collect(),
+                weapon_type_options: weapon_type_options
+                    .into_iter()
+                    .map(|(label, key)| WeaponTypeOptionDto { key, label })
+                    .collect(),
+                affinities_by_weapon: finalize_ref_set_map(affinities_by_weapon),
+                compatible_aows_by_weapon: finalize_compat_map(
+                    compat_masks_by_weapon,
+                    native_aows_by_weapon,
+                    &data.aows,
+                ),
+                compatible_aows_by_affinity: finalize_compat_map(
+                    compat_masks_by_affinity,
+                    native_aows_by_affinity,
+                    &data.aows,
+                ),
+                compatible_aows_by_weapon_affinity: finalize_compat_map(
+                    compat_masks_by_weapon_affinity,
+                    native_aows_by_weapon_affinity,
+                    &data.aows,
+                ),
+                upgrade_cap_by_weapon,
+                upgrade_cap_by_weapon_affinity,
+                requirements_by_weapon,
+                requirements_by_weapon_affinity,
+                disables_two_hand_bonus_by_weapon,
+                disables_two_hand_bonus_by_weapon_affinity,
+                forces_two_handing_by_weapon,
+                filter_dimensions,
+                known_aow_names_lower,
+                known_weapon_families_lower,
+                weapon_index_by_id,
+                weapons_by_name_lower,
+            },
+            predicate_calls,
+        )
+    }
+
+    pub fn is_known_aow(&self, name: &str) -> bool {
+        self.known_aow_names_lower
+            .contains(&name.to_ascii_lowercase())
+    }
+
+    pub fn is_known_weapon_family(&self, id: &str) -> bool {
+        self.known_weapon_families_lower
+            .contains(&id.to_ascii_lowercase())
+    }
+
+    pub fn weapon_by_id<'a>(&self, data: &'a GameData, weapon_id: u32) -> Option<&'a Weapon> {
+        self.weapon_index_by_id
+            .get(&weapon_id)
+            .and_then(|&index| data.weapons.get(index))
+    }
+
+    pub fn weapon_indices_by_name(&self, weapon_name: &str) -> &[usize] {
+        self.weapons_by_name_lower
+            .get(&weapon_name.to_ascii_lowercase())
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 }
 
@@ -313,11 +441,20 @@ fn get_catalog_objectives(data: &GameData) -> Vec<String> {
         .collect()
 }
 
-fn increment_facet(facets: &mut BTreeMap<String, (String, usize)>, id: String, label: String) {
-    facets
-        .entry(id)
-        .and_modify(|entry| entry.1 += 1)
-        .or_insert((label, 1));
+fn increment_facet(facets: &mut BTreeMap<String, (String, usize)>, id: String, label: &str) {
+    if let Some(entry) = facets.get_mut(&id) {
+        entry.1 += 1;
+    } else {
+        facets.insert(id, (label.to_string(), 1));
+    }
+}
+
+fn increment_facet_ref(facets: &mut BTreeMap<String, (String, usize)>, id: &str, label: &str) {
+    if let Some(entry) = facets.get_mut(id) {
+        entry.1 += 1;
+    } else {
+        facets.insert(id.to_string(), (label.to_string(), 1));
+    }
 }
 
 fn facet_dimension(
@@ -681,7 +818,19 @@ fn merge_requirements(current: &mut [u8; 5], next: [u8; 5]) {
 }
 
 fn native_skill_name_for_weapon<'a>(data: &'a GameData, weapon: &'a Weapon) -> Option<&'a str> {
-    if !data.native_skill_compatible_with_weapon(weapon) {
+    native_skill_name_for_weapon_checked(
+        data,
+        weapon,
+        data.native_skill_compatible_with_weapon(weapon),
+    )
+}
+
+fn native_skill_name_for_weapon_checked<'a>(
+    data: &'a GameData,
+    weapon: &'a Weapon,
+    native_compatible: bool,
+) -> Option<&'a str> {
+    if !native_compatible {
         return None;
     }
     let native_rows = data.native_skill_attack_rows(weapon.weapon_id);
@@ -692,40 +841,90 @@ fn native_skill_name_for_weapon<'a>(data: &'a GameData, weapon: &'a Weapon) -> O
         .filter(|name| !name.is_empty())
 }
 
-fn insert_compatible_name(
-    by_weapon: &mut HashMap<String, BTreeSet<String>>,
-    by_affinity: &mut HashMap<String, BTreeSet<String>>,
-    by_weapon_affinity: &mut HashMap<(String, String), BTreeSet<String>>,
-    weapon_key: &str,
-    affinity_key: &str,
-    name: &str,
+fn insert_ref_into_map<'a>(
+    map: &mut HashMap<String, BTreeSet<&'a str>>,
+    key: &str,
+    value: &'a str,
 ) {
-    by_weapon
-        .entry(weapon_key.to_string())
-        .or_default()
-        .insert(name.to_string());
-    by_affinity
-        .entry(affinity_key.to_string())
-        .or_default()
-        .insert(name.to_string());
-    by_weapon_affinity
-        .entry((weapon_key.to_string(), affinity_key.to_string()))
-        .or_default()
-        .insert(name.to_string());
+    if let Some(values) = map.get_mut(key) {
+        values.insert(value);
+    } else {
+        let mut values = BTreeSet::new();
+        values.insert(value);
+        map.insert(key.to_string(), values);
+    }
 }
 
-fn finalize_set_map(map: HashMap<String, BTreeSet<String>>) -> HashMap<String, Vec<String>> {
+fn insert_ref_into_pair_map<'a>(
+    map: &mut HashMap<(String, String), BTreeSet<&'a str>>,
+    key: &(String, String),
+    value: &'a str,
+) {
+    if let Some(values) = map.get_mut(key) {
+        values.insert(value);
+    } else {
+        let mut values = BTreeSet::new();
+        values.insert(value);
+        map.insert(key.clone(), values);
+    }
+}
+
+fn or_mask(map: &mut HashMap<String, Vec<u64>>, key: &str, mask: &[u64]) {
+    if let Some(target) = map.get_mut(key) {
+        for (dst, src) in target.iter_mut().zip(mask) {
+            *dst |= *src;
+        }
+    } else {
+        map.insert(key.to_string(), mask.to_vec());
+    }
+}
+
+fn or_pair_mask(
+    map: &mut HashMap<(String, String), Vec<u64>>,
+    key: &(String, String),
+    mask: &[u64],
+) {
+    if let Some(target) = map.get_mut(key) {
+        for (dst, src) in target.iter_mut().zip(mask) {
+            *dst |= *src;
+        }
+    } else {
+        map.insert(key.clone(), mask.to_vec());
+    }
+}
+
+fn finalize_ref_set_map(map: HashMap<String, BTreeSet<&str>>) -> HashMap<String, Vec<String>> {
     map.into_iter()
-        .map(|(key, values)| (key, values.into_iter().collect()))
+        .map(|(key, values)| (key, values.into_iter().map(str::to_string).collect()))
         .collect()
 }
 
-fn finalize_pair_set_map(
-    map: HashMap<(String, String), BTreeSet<String>>,
-) -> HashMap<(String, String), Vec<String>> {
-    map.into_iter()
-        .map(|(key, values)| (key, values.into_iter().collect()))
-        .collect()
+fn finalize_compat_map<'a, K: Eq + Hash>(
+    masks: HashMap<K, Vec<u64>>,
+    mut extras: HashMap<K, BTreeSet<&'a str>>,
+    aows: &'a [er_optimizer_core::Aow],
+) -> HashMap<K, Vec<String>> {
+    let mut result = HashMap::with_capacity(masks.len().max(extras.len()));
+    for (key, mask) in masks {
+        let mut names = extras.remove(&key).unwrap_or_default();
+        for (word_idx, &word) in mask.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                names.insert(aows[word_idx * 64 + bit].name.as_str());
+                bits &= bits - 1;
+            }
+        }
+        if !names.is_empty() {
+            result.insert(key, names.into_iter().map(str::to_string).collect());
+        }
+    }
+    for (key, names) in extras {
+        if !names.is_empty() {
+            result.insert(key, names.into_iter().map(str::to_string).collect());
+        }
+    }
+    result
 }
 
 #[cfg(test)]
@@ -785,7 +984,7 @@ mod compatibility_tests {
                     && let Some(id) = weapon.native_skill_id
                     && !data.aows.iter().any(|aow| aow.aow_id == id)
                 {
-                    increment_facet(&mut expected, format!("aow:{id}"), name.to_string());
+                    increment_facet(&mut expected, format!("aow:{id}"), name);
                 }
             }
             assert!(
@@ -843,6 +1042,365 @@ mod compatibility_tests {
                     option.id
                 );
             }
+        }
+    }
+
+    #[test]
+    fn optimized_catalog_build_matches_brute_force_reference_and_reduces_predicate_calls() {
+        fn brute_force_snapshot(data: &GameData) -> serde_json::Value {
+            let mut weapon_names = BTreeSet::new();
+            let mut aow_names = BTreeSet::new();
+            let mut affinity_names = BTreeSet::new();
+            let mut weapon_type_options = BTreeSet::<(String, String)>::new();
+            let mut affinities_by_weapon = HashMap::<String, BTreeSet<String>>::new();
+            let mut compatible_aows_by_weapon = HashMap::<String, BTreeSet<String>>::new();
+            let mut compatible_aows_by_affinity = HashMap::<String, BTreeSet<String>>::new();
+            let mut compatible_aows_by_weapon_affinity =
+                HashMap::<(String, String), BTreeSet<String>>::new();
+            let mut upgrade_cap_by_weapon = HashMap::<String, u8>::new();
+            let mut upgrade_cap_by_weapon_affinity = HashMap::<(String, String), u8>::new();
+            let mut requirements_by_weapon = HashMap::<String, [u8; 5]>::new();
+            let mut requirements_by_weapon_affinity = HashMap::<(String, String), [u8; 5]>::new();
+            let mut disables_two_hand_bonus_by_weapon = HashMap::<String, bool>::new();
+            let mut disables_two_hand_bonus_by_weapon_affinity =
+                HashMap::<(String, String), bool>::new();
+            let mut forces_two_handing_by_weapon = HashMap::<String, bool>::new();
+            let mut weapon_family_facets = BTreeMap::<String, (String, usize)>::new();
+            let mut weapon_type_facets = BTreeMap::<String, (String, usize)>::new();
+            let mut typed_weapons = BTreeSet::<(String, String)>::new();
+            let mut affinity_facets = BTreeMap::<String, (String, usize)>::new();
+            let mut reinforcement_facets = BTreeMap::<String, (String, usize)>::new();
+            let mut aow_facets = BTreeMap::<String, (String, usize)>::new();
+            let mut aow_counts = vec![0; data.aows.len()];
+            let aow_ids = data
+                .aows
+                .iter()
+                .map(|aow| aow.aow_id)
+                .collect::<BTreeSet<_>>();
+            for aow in &data.aows {
+                aow_names.insert(aow.name.clone());
+            }
+            let insert_name = |by_w: &mut HashMap<String, BTreeSet<String>>,
+                               by_a: &mut HashMap<String, BTreeSet<String>>,
+                               by_wa: &mut HashMap<(String, String), BTreeSet<String>>,
+                               wk: &str,
+                               ak: &str,
+                               name: &str| {
+                by_w.entry(wk.to_string())
+                    .or_default()
+                    .insert(name.to_string());
+                by_a.entry(ak.to_string())
+                    .or_default()
+                    .insert(name.to_string());
+                by_wa
+                    .entry((wk.to_string(), ak.to_string()))
+                    .or_default()
+                    .insert(name.to_string());
+            };
+            let mut brute_calls = 0usize;
+            for weapon in &data.weapons {
+                if !data.weapon_ar_supported(weapon) {
+                    continue;
+                }
+                let wk = index_key(&weapon.name);
+                let ak = index_key(&weapon.affinity);
+                let wak = (wk.clone(), ak.clone());
+                weapon_names.insert(weapon.name.clone());
+                affinity_names.insert(weapon.affinity.clone());
+                increment_facet(
+                    &mut weapon_family_facets,
+                    weapon.family_filter_id(),
+                    &weapon.name,
+                );
+                let type_id = weapon.type_filter_id();
+                if typed_weapons.insert((type_id.clone(), wk.clone())) {
+                    increment_facet(
+                        &mut weapon_type_facets,
+                        type_id,
+                        normalize_weapon_type_display(&weapon.weapon_type_name),
+                    );
+                }
+                increment_facet(
+                    &mut affinity_facets,
+                    weapon.affinity_filter_id(),
+                    &weapon.affinity,
+                );
+                increment_facet_ref(
+                    &mut reinforcement_facets,
+                    if weapon.is_somber {
+                        "reinforcement:somber"
+                    } else {
+                        "reinforcement:standard"
+                    },
+                    if weapon.is_somber {
+                        "Somber"
+                    } else {
+                        "Standard"
+                    },
+                );
+                affinities_by_weapon
+                    .entry(wk.clone())
+                    .or_default()
+                    .insert(weapon.affinity.clone());
+                let label = normalize_weapon_type_display(&weapon.weapon_type_name)
+                    .trim()
+                    .to_string();
+                if !label.is_empty() {
+                    let key = weapon
+                        .weapon_type_keys
+                        .split('|')
+                        .find(|raw| {
+                            !raw.trim().is_empty() && raw.trim().eq_ignore_ascii_case(&label)
+                        })
+                        .or_else(|| {
+                            weapon
+                                .weapon_type_keys
+                                .split('|')
+                                .find(|raw| !raw.trim().is_empty())
+                        })
+                        .map(str::trim)
+                        .unwrap_or(label.as_str())
+                        .to_string();
+                    weapon_type_options.insert((label, key));
+                }
+                if let Some(cap) = weapon_row_upgrade_cap(data, weapon) {
+                    upgrade_cap_by_weapon
+                        .entry(wk.clone())
+                        .and_modify(|c| *c = (*c).max(cap))
+                        .or_insert(cap);
+                    upgrade_cap_by_weapon_affinity
+                        .entry(wak.clone())
+                        .and_modify(|c| *c = (*c).max(cap))
+                        .or_insert(cap);
+                }
+                requirements_by_weapon
+                    .entry(wk.clone())
+                    .and_modify(|c| merge_requirements(c, weapon.requirements))
+                    .or_insert(weapon.requirements);
+                requirements_by_weapon_affinity
+                    .entry(wak.clone())
+                    .and_modify(|c| merge_requirements(c, weapon.requirements))
+                    .or_insert(weapon.requirements);
+                disables_two_hand_bonus_by_weapon
+                    .entry(wk.clone())
+                    .and_modify(|c| *c |= weapon.disable_two_hand_bonus)
+                    .or_insert(weapon.disable_two_hand_bonus);
+                disables_two_hand_bonus_by_weapon_affinity
+                    .entry(wak.clone())
+                    .and_modify(|c| *c |= weapon.disable_two_hand_bonus)
+                    .or_insert(weapon.disable_two_hand_bonus);
+                forces_two_handing_by_weapon
+                    .entry(wk.clone())
+                    .and_modify(|c| *c |= weapon.forces_two_handing())
+                    .or_insert_with(|| weapon.forces_two_handing());
+                let native_compatible = data.native_skill_compatible_with_weapon(weapon);
+                if let Some(skill_name) = native_skill_name_for_weapon(data, weapon) {
+                    aow_names.insert(skill_name.to_string());
+                    insert_name(
+                        &mut compatible_aows_by_weapon,
+                        &mut compatible_aows_by_affinity,
+                        &mut compatible_aows_by_weapon_affinity,
+                        &wk,
+                        &ak,
+                        skill_name,
+                    );
+                    if let Some(skill_id) = weapon.native_skill_id
+                        && !aow_ids.contains(&skill_id)
+                    {
+                        increment_facet(&mut aow_facets, format!("aow:{skill_id}"), skill_name);
+                    }
+                }
+                for (aow_index, aow) in data.aows.iter().enumerate() {
+                    brute_calls += 1;
+                    let compatible = data.aow_compatible_with_weapon(aow, weapon);
+                    if compatible
+                        || (native_compatible && weapon.native_skill_id == Some(aow.aow_id))
+                    {
+                        aow_counts[aow_index] += 1;
+                    }
+                    if compatible {
+                        insert_name(
+                            &mut compatible_aows_by_weapon,
+                            &mut compatible_aows_by_affinity,
+                            &mut compatible_aows_by_weapon_affinity,
+                            &wk,
+                            &ak,
+                            &aow.name,
+                        );
+                    }
+                }
+            }
+            assert!(brute_calls > 0);
+            for (aow, count) in data.aows.iter().zip(aow_counts) {
+                if count > 0 {
+                    aow_facets.insert(format!("aow:{}", aow.aow_id), (aow.name.clone(), count));
+                }
+            }
+            aow_facets.insert(
+                "aow:none".to_string(),
+                ("No applied Ash".to_string(), weapon_names.len()),
+            );
+            let finalize =
+                |map: HashMap<String, BTreeSet<String>>| -> HashMap<String, Vec<String>> {
+                    map.into_iter()
+                        .map(|(k, v)| (k, v.into_iter().collect()))
+                        .collect()
+                };
+            let finalize_pairs =
+                |map: HashMap<(String, String), BTreeSet<String>>| -> serde_json::Value {
+                    let mut entries = map
+                        .into_iter()
+                        .map(|(k, v)| (k, v.into_iter().collect::<Vec<_>>()))
+                        .collect::<Vec<_>>();
+                    entries.sort_by(|l, r| l.0.cmp(&r.0));
+                    serde_json::to_value(entries).unwrap()
+                };
+            fn pairs<V: serde::Serialize>(
+                values: &HashMap<(String, String), V>,
+            ) -> serde_json::Value {
+                let mut entries = values.iter().collect::<Vec<_>>();
+                entries.sort_by(|left, right| left.0.cmp(right.0));
+                serde_json::to_value(entries).unwrap()
+            }
+            let filter_dimensions = vec![
+                facet_dimension("weapon_family", "Weapon family", weapon_family_facets),
+                facet_dimension("weapon_type", "Weapon type", weapon_type_facets),
+                facet_dimension("affinity", "Affinity", affinity_facets),
+                facet_dimension("aow", "Ash of War", aow_facets),
+                facet_dimension("reinforcement", "Reinforcement", reinforcement_facets),
+            ];
+            serde_json::json!({
+                "weapon_names": weapon_names.into_iter().collect::<Vec<_>>(),
+                "aow_names": aow_names.into_iter().collect::<Vec<_>>(),
+                "affinity_names": affinity_names.into_iter().collect::<Vec<_>>(),
+                "weapon_type_options": weapon_type_options
+                    .into_iter()
+                    .map(|(label, key)| WeaponTypeOptionDto { key, label })
+                    .collect::<Vec<_>>(),
+                "affinities_by_weapon": finalize(affinities_by_weapon),
+                "compatible_aows_by_weapon": finalize(compatible_aows_by_weapon),
+                "compatible_aows_by_affinity": finalize(compatible_aows_by_affinity),
+                "compatible_aows_by_weapon_affinity": finalize_pairs(compatible_aows_by_weapon_affinity),
+                "upgrade_cap_by_weapon": upgrade_cap_by_weapon,
+                "upgrade_cap_by_weapon_affinity": pairs(&upgrade_cap_by_weapon_affinity),
+                "requirements_by_weapon": requirements_by_weapon,
+                "requirements_by_weapon_affinity": pairs(&requirements_by_weapon_affinity),
+                "disables_two_hand_bonus_by_weapon": disables_two_hand_bonus_by_weapon,
+                "disables_two_hand_bonus_by_weapon_affinity": pairs(&disables_two_hand_bonus_by_weapon_affinity),
+                "forces_two_handing_by_weapon": forces_two_handing_by_weapon,
+                "filter_dimensions": filter_dimensions,
+            })
+        }
+
+        for profile in ["vanilla", "convergence"] {
+            let data = er_optimizer_core::load_embedded_game_profile(profile).unwrap();
+            let supported_count = data
+                .weapons
+                .iter()
+                .filter(|weapon| data.weapon_ar_supported(weapon))
+                .count();
+            let (index, cached_calls) = CatalogIndex::build_with_predicate_count(&data);
+            assert!(
+                cached_calls < supported_count * data.aows.len(),
+                "{profile}: cache must reduce compatibility calls ({cached_calls} vs {})",
+                supported_count * data.aows.len()
+            );
+            assert_eq!(
+                catalog_snapshot(&index),
+                brute_force_snapshot(&data),
+                "{profile}: optimized catalog snapshot must match brute force"
+            );
+        }
+    }
+
+    #[test]
+    fn o1_lookup_indices_match_brute_force_for_both_profiles() {
+        let state = crate::test_app_state();
+        for profile_id in ["vanilla", "convergence"] {
+            let profile = state.profile(profile_id).unwrap();
+            let data = &profile.data;
+            let index = &profile.catalog_index;
+
+            // Every weapon ID resolves to the first matching row.
+            let mut seen_ids = BTreeSet::new();
+            for weapon in &data.weapons {
+                if seen_ids.insert(weapon.weapon_id) {
+                    let expected = data
+                        .weapons
+                        .iter()
+                        .find(|w| w.weapon_id == weapon.weapon_id);
+                    assert_eq!(
+                        index
+                            .weapon_by_id(data, weapon.weapon_id)
+                            .map(|w| w.weapon_id),
+                        expected.map(|w| w.weapon_id),
+                        "{profile_id}: weapon_by_id {}",
+                        weapon.weapon_id
+                    );
+                }
+            }
+            assert!(index.weapon_by_id(data, u32::MAX).is_none());
+
+            // Every weapon name resolves to the exact matching row indices in order.
+            let mut seen_names = BTreeSet::new();
+            for weapon in &data.weapons {
+                let key = weapon.name.to_ascii_lowercase();
+                if seen_names.insert(key) {
+                    let expected: Vec<usize> = data
+                        .weapons
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, w)| w.name.eq_ignore_ascii_case(&weapon.name))
+                        .map(|(idx, _)| idx)
+                        .collect();
+                    assert_eq!(
+                        index.weapon_indices_by_name(&weapon.name.to_ascii_uppercase()),
+                        expected.as_slice(),
+                        "{profile_id}: weapon_indices_by_name {}",
+                        weapon.name
+                    );
+                }
+            }
+            assert!(index.weapon_indices_by_name("No Such Weapon").is_empty());
+
+            // Every known family passes, unknown fails.
+            for weapon in &data.weapons {
+                let family = weapon.family_filter_id();
+                assert!(
+                    index.is_known_weapon_family(&family.to_ascii_uppercase()),
+                    "{profile_id}: {family}"
+                );
+            }
+            assert!(!index.is_known_weapon_family("family:does-not-exist"));
+
+            // Every Ash and compatible native skill (including fallback rows across ALL weapons) passes.
+            for aow in &data.aows {
+                assert!(
+                    index.is_known_aow(&aow.name.to_ascii_uppercase()),
+                    "{profile_id}: {}",
+                    aow.name
+                );
+            }
+            for weapon in &data.weapons {
+                if data.native_skill_compatible_with_weapon(weapon)
+                    && let Some(skill) = weapon.native_skill_name.as_deref().or_else(|| {
+                        data.native_skill_attack_rows(weapon.weapon_id)
+                            .first()
+                            .or_else(|| {
+                                weapon
+                                    .native_skill_id
+                                    .and_then(|id| data.aow_attack_rows(id).first())
+                            })
+                            .map(|row| row.aow_name.as_str())
+                    })
+                {
+                    assert!(
+                        index.is_known_aow(&skill.to_ascii_uppercase()),
+                        "{profile_id}: native {skill}"
+                    );
+                }
+            }
+            assert!(!index.is_known_aow("No Such Ash of War"));
         }
     }
 

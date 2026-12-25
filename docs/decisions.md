@@ -47,3 +47,35 @@ below a minimum.
 **Reason.** Those views explain a build the player already picked. Clearing at the pin
 keeps their results identical to before, and rejecting in the evaluators means a
 missed pin fails loudly instead of being silently ignored.
+
+## Browser edition runs client-side WebAssembly on an isolated origin
+
+**Decision.** `core/er_optimizer_wasm` compiles `er_optimizer_core` to `wasm32` and
+reuses the desktop DTO and error types directly, running inside dedicated Web Workers
+with terminate-and-respawn cancellation. The static bundle deploys to its own Cloudflare
+Pages project (`tarnisheds-arsenal.pages.dev`) with `COOP`, `COEP`, `CORP`, and a strict
+CSP. Desktop builds, CI, and release packaging stay isolated and never require `wasm-pkg`
+or WebAssembly build tools.
+
+**Alternatives.** Hosting on GitHub Pages, which shares the `github.io` origin and local
+storage across repositories and cannot set custom isolation or CSP headers; running a
+server API, which adds hosting cost and sends player builds off-device; or wiring WASM
+packaging into the Tauri release workflow, which couples desktop releases to extra web
+toolchains.
+
+**Reason.** Keeping computation client-side on a dedicated origin preserves zero-backend
+privacy, exact parity with the desktop engine, and independent desktop release
+reproducibility.
+
+## Status commands wake on completion with a Condvar instead of Tauri events
+
+**Decision.** Native job handles pair their mutex with a `Condvar` so `get_*_status`
+wakes immediately when a job progresses or finishes (bounded at 45 ms), and the analysis
+registry allows up to four concurrent jobs.
+
+**Alternatives.** Pushing completion events through Tauri's event system, which requires
+adding `core:event:allow-listen` to the app capability and widening the command/ACL
+contract.
+
+**Reason.** Waiting on a condition variable eliminates polling backoff latency on fast
+searches without expanding desktop permissions or breaking the wire contract.

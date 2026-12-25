@@ -1,8 +1,12 @@
 use std::cmp::Ordering;
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tauri::State;
+
+/// The shortest time between published Affinity Watch progress snapshots.
+const AFFINITY_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 use crate::commands::data::{affinities_for_weapon_inner, compatible_aow_names_inner};
 use crate::commands::optimize::validate_solved_loadout;
@@ -154,27 +158,45 @@ fn build_affinity_watch_inner(
             Ok(row_request)
         })
         .collect::<Result<Vec<_>, AppError>>()?;
-    // Affinities run concurrently; one lock keeps published progress counts increasing.
-    let progress = Mutex::new((0_u64, progress_cb));
+    // Affinities run concurrently; one lock keeps published progress counts increasing
+    // and throttles snapshots while cancellation is still checked on every callback.
+    let progress = Mutex::new((0_u64, Option::<Instant>::None, false, progress_cb));
     let mut ranges = optimize_level_ranges_with_progress(
         &row_requests,
         &levels,
         &profile.data,
         |index, level| {
+            if !should_continue() {
+                return false;
+            }
             // Poisoned only by a panicking progress callback; that panic reaches the job as
             // an error once the siblings stop here.
             let Ok(mut progress) = progress.lock() else {
                 return false;
             };
+            if progress.2 {
+                return false;
+            }
             progress.0 = progress.0.saturating_add(1);
             let checked = progress.0;
-            (progress.1)(AffinityWatchProgressDto {
+            if progress
+                .1
+                .is_some_and(|at| at.elapsed() < AFFINITY_PROGRESS_INTERVAL)
+            {
+                return true;
+            }
+            progress.1 = Some(Instant::now());
+            let keep_going = (progress.3)(AffinityWatchProgressDto {
                 job_id: job_id.to_owned(),
                 checked,
                 total,
                 affinity: affinities[index].clone(),
                 level,
-            })
+            });
+            if !keep_going {
+                progress.2 = true;
+            }
+            keep_going
         },
         &should_continue,
     );
@@ -573,6 +595,45 @@ mod integration_tests {
         let error = build_affinity_watch_inner(request(&state), profile, "", |_| false, || true)
             .expect_err("cancelled affinity watch must fail closed");
         assert_eq!(error, SearchError::Cancelled);
+    }
+
+    #[test]
+    fn affinity_watch_throttles_progress_and_keeps_checked_monotonic() {
+        let state = crate::test_app_state();
+        let profile = state
+            .profile(er_optimizer_core::VANILLA_PROFILE_ID)
+            .expect("Vanilla profile exists");
+        let mut watch = request(&state);
+        watch.levels_ahead = 20;
+        let affinities = affinity_watch_affinities_for_profile(&watch.solved, profile);
+        let expected_total = (affinities.len() as u64) * 21;
+        let mut snapshots = Vec::new();
+        let payload = build_affinity_watch_inner(
+            watch,
+            profile,
+            "affinity-throttle",
+            |snapshot| {
+                snapshots.push(snapshot);
+                true
+            },
+            || true,
+        )
+        .expect("affinity watch succeeds");
+        assert!(!payload.lines.is_empty());
+        assert!(!snapshots.is_empty(), "initial snapshot must be published");
+        assert_eq!(snapshots[0].checked, 1);
+        assert_eq!(snapshots[0].total, expected_total);
+        assert!(
+            snapshots.len() < expected_total as usize,
+            "expected throttling ({} snapshots for {expected_total} callbacks)",
+            snapshots.len()
+        );
+        assert!(
+            snapshots
+                .windows(2)
+                .all(|pair| pair[0].checked < pair[1].checked),
+            "published checked counts must be strictly increasing"
+        );
     }
 
     #[test]

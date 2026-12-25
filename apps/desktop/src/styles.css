@@ -3114,13 +3114,13 @@ textarea:hover {
   font-size: var(--text-label);
 }
 
-.ribbon-level input:focus {
+.ribbon-level input:read-only:focus {
   border-color: transparent;
   box-shadow: none;
 }
 
-/* Level is derived from the stats, so it reads as a readout: no text cursor, no caret. */
-.ribbon-level input {
+/* The fixed-stats total is derived, so it reads as a readout: no text cursor, no caret. */
+.ribbon-level input:read-only {
   width: 5ch;
   min-height: 26px;
   padding: 2px 4px;
@@ -3132,6 +3132,37 @@ textarea:hover {
   font-variant-numeric: tabular-nums;
   cursor: default;
   caret-color: transparent;
+}
+
+/* A typed level is an input like the stats, wide enough for three digits. */
+.ribbon-level input:read-write {
+  width: 5ch;
+  min-height: 26px;
+  padding: 2px 3px;
+  color: var(--text-strong);
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: var(--text-body);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.ribbon-level input::-webkit-inner-spin-button,
+.ribbon-level input::-webkit-outer-spin-button {
+  margin: 0;
+  -webkit-appearance: none;
+}
+
+.ribbon-level input:read-write:hover {
+  border-color: var(--line-control);
+}
+
+.ribbon-level input:read-write:focus {
+  border-color: var(--accent);
 }
 
 .ribbon-readout {
@@ -3193,6 +3224,8 @@ textarea:hover {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   text-align: center;
+  appearance: textfield;
+  -moz-appearance: textfield;
 }
 
 /* Typing and arrow keys edit a stat; spin buttons would cost width the ribbon needs. */
@@ -3484,6 +3517,19 @@ textarea:hover {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
+}
+
+.editor-body .editor-floors label > input:not([type="checkbox"]) {
+  padding: 6px 4px;
+  text-align: center;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.editor-body .editor-floors label > input::-webkit-inner-spin-button,
+.editor-body .editor-floors label > input::-webkit-outer-spin-button {
+  margin: 0;
+  -webkit-appearance: none;
 }
 
 .limits-group {
@@ -4736,6 +4782,17 @@ summary:focus-visible {
 .analysis-workspace-header .header-controls label,
 .analysis-workspace-header .header-controls input {
   text-align: center;
+}
+
+.analysis-workspace-header .header-controls input {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.analysis-workspace-header .header-controls input::-webkit-inner-spin-button,
+.analysis-workspace-header .header-controls input::-webkit-outer-spin-button {
+  margin: 0;
+  -webkit-appearance: none;
 }
 
 /* Build Detail reads as rows: a named header, the numbers that matter set large, then

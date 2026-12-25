@@ -24,7 +24,10 @@ test-results/
 # Build/release output
 /dist/
 /.codex-tmp/
+/.wrangler/
 /apps/desktop/dist/
+/apps/desktop/dist-web/
+/apps/desktop/src/wasm-pkg/
 dist_release/
 build/
 build_release/

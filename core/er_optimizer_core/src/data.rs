@@ -7,14 +7,15 @@ use crate::math::{CUSTOM_STATS_CLASS_NAME, STARTING_CLASSES, StartingClass, effe
 use crate::model::Stats;
 use crate::model::{
     Aow, AowAttackRow, AowEffect, AowEffectRole, AowRouteAssignment, AttackElementCorrect,
-    AttackElementCorrectExt, COMBAT_STAT_COUNT, DAMAGE_TYPE_COUNT, DataCapabilities, DataRules,
-    DisplayPoiseDamage, GameData, MAX_STAT_VALUE, PhysicalAttackAttribute, ReinforceLevel,
-    STANCE_MOVE_COUNT, StaminaCostMode, StanceDamage, StanceMove, StatusBuildup,
+    AttackElementCorrectExt, COMBAT_STAT_COUNT, CalcCurveMeta, DAMAGE_TYPE_COUNT, DataCapabilities,
+    DataRules, DisplayPoiseDamage, GameData, MAX_STAT_VALUE, PhysicalAttackAttribute,
+    ReinforceLevel, STANCE_MOVE_COUNT, StaminaCostMode, StanceDamage, StanceMove, StatusBuildup,
     StatusCorrectionFlags, StatusCurveIds, StatusEffectSource, Weapon,
 };
 use crate::snapshot::{
     CLASS_CATALOG_FILE, CLASS_LEVEL_OFFSET, EMBEDDED_MANIFESTS, EMBEDDED_TABLES, SnapshotManifest,
-    requires_class_catalog, validate_embedded_snapshot, validate_external_snapshot,
+    parse_and_validate_manifest, requires_class_catalog, validate_embedded_snapshot,
+    validate_external_snapshot,
 };
 
 pub const VANILLA_PROFILE_ID: &str = "vanilla";
@@ -46,31 +47,45 @@ impl CsvTable {
 
     fn from_content(source: String, content: &str) -> Result<Self, String> {
         let mut reader = csv::ReaderBuilder::new()
-            .trim(csv::Trim::All)
+            .trim(csv::Trim::None)
             .flexible(false)
             .from_reader(Cursor::new(content));
-        let headers = reader
+        let raw_headers = reader
             .headers()
-            .map_err(|err| format!("{source} has invalid csv headers: {err}"))?
-            .iter()
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        if headers.is_empty() {
+            .map_err(|err| format!("{source} has invalid csv headers: {err}"))?;
+        if raw_headers.is_empty() {
             return Err(format!("{source} has no headers"));
         }
-        let mut indexed_headers = HashMap::with_capacity(headers.len());
-        for (index, header) in headers.into_iter().enumerate() {
-            if indexed_headers.insert(header.clone(), index).is_some() {
+        let mut indexed_headers = HashMap::with_capacity(raw_headers.len());
+        for (index, raw_header) in raw_headers.iter().enumerate() {
+            let header = raw_header.trim();
+            if indexed_headers.contains_key(header) {
                 return Err(format!(
                     "{source} has duplicate csv column header: {header}"
                 ));
             }
+            indexed_headers.insert(header.to_string(), index);
         }
 
-        let mut rows = Vec::new();
-        for record in reader.records() {
-            let record = record.map_err(|err| format!("{source} has invalid csv row: {err}"))?;
-            rows.push(record);
+        let estimated_rows = content
+            .as_bytes()
+            .iter()
+            .filter(|&&byte| byte == b'\n')
+            .count()
+            .saturating_sub(1);
+        let mut rows = Vec::with_capacity(estimated_rows);
+        let mut scratch = csv::StringRecord::new();
+        while reader
+            .read_record(&mut scratch)
+            .map_err(|err| format!("{source} has invalid csv row: {err}"))?
+        {
+            if scratch.iter().any(field_needs_trim) {
+                scratch.trim();
+            }
+            let mut owned =
+                csv::StringRecord::with_capacity(scratch.as_slice().len(), scratch.len());
+            owned.extend(scratch.iter());
+            rows.push(owned);
         }
         Ok(Self {
             headers: indexed_headers,
@@ -469,6 +484,10 @@ fn load_validated_game_data<'a>(
     let weapon_passive_overlays = weapon_passive_overlays?;
     let starting_classes = starting_classes?;
 
+    let calc_curve_meta = calc_correct
+        .iter()
+        .map(|curve| curve.as_deref().map(CalcCurveMeta::from_curve))
+        .collect();
     let data = GameData {
         dataset_version: manifest.dataset_version.clone(),
         model_version: crate::runtime_model_version(&manifest.model_version),
@@ -498,6 +517,7 @@ fn load_validated_game_data<'a>(
         weapons,
         reinforce,
         calc_correct,
+        calc_curve_meta,
         attack_element_correct,
         attack_element_correct_ext,
         aows,
@@ -522,6 +542,20 @@ fn reachable_curve_end(weapon: &Weapon) -> u16 {
 
 /// The smallest key `is_known` rejects, so a snapshot with several dangling rows always
 /// reports the same one.
+fn field_needs_trim(field: &str) -> bool {
+    let bytes = field.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let first = bytes[0];
+    let last = bytes[bytes.len() - 1];
+    if first <= b' ' || last <= b' ' || first >= 0x80 || last >= 0x80 {
+        field.trim().len() != field.len()
+    } else {
+        false
+    }
+}
+
 fn first_unknown<K: Ord + Copy>(
     keys: impl Iterator<Item = K>,
     is_known: impl Fn(K) -> bool,
@@ -702,6 +736,19 @@ fn validate_cross_table_references(data: &GameData) -> Result<(), String> {
 
 pub fn load_embedded_game_profile(profile_id: &str) -> Result<GameData, String> {
     load_embedded_game_profile_with_manifest(profile_id).map(|(data, _)| data)
+}
+
+pub fn load_embedded_game_profile_manifest(profile_id: &str) -> Result<SnapshotManifest, String> {
+    let manifest_bytes = embedded_manifest(profile_id)
+        .ok_or_else(|| format!("unknown embedded game profile: {profile_id}"))?;
+    let manifest = parse_and_validate_manifest(manifest_bytes)?;
+    if manifest.profile.id != profile_id {
+        return Err(format!(
+            "embedded profile id mismatch: requested {profile_id}, manifest contains {}",
+            manifest.profile.id
+        ));
+    }
+    Ok(manifest)
 }
 
 pub fn load_embedded_game_profile_with_manifest(
@@ -2645,7 +2692,7 @@ mod tests {
         let curve_id = weapon.damage_curve_ids[0];
         for stat_value in [0, 99, 148] {
             let mut data = base.clone();
-            data.calc_correct[curve_id].as_mut().unwrap()[stat_value] = None;
+            data.calc_curve_mut(curve_id).unwrap()[stat_value] = None;
             let error = validate_cross_table_references(&data).unwrap_err();
             assert!(
                 error.contains(&format!("curve_id {curve_id} has no entry for stat value")),
@@ -2983,5 +3030,29 @@ mod tests {
             .expect("Ghostflame R2");
         assert_eq!(ghostflame_r1.status_buildup.frost, 20.0);
         assert_eq!(ghostflame_r2.status_buildup.frost, 80.0);
+    }
+
+    #[test]
+    fn csv_table_trims_only_needed_fields_and_matches_trim_all() {
+        let csv = " id , name , note \n\
+                   1,Plain,ASCII\n\
+                   2,  leading , trailing\t\n\
+                   3,\" quoted \",\u{00A0}nbsp\u{00A0}\n\
+                   4,,empty\n";
+        let table = CsvTable::from_content("trim.csv".into(), csv).expect("valid csv");
+        assert_eq!(table.idx("id").unwrap(), 0);
+        assert_eq!(table.idx("name").unwrap(), 1);
+        assert_eq!(table.idx("note").unwrap(), 2);
+        assert_eq!(table.rows.len(), 4);
+        assert_eq!(&table.rows[0][1], "Plain");
+        assert_eq!(&table.rows[1][1], "leading");
+        assert_eq!(&table.rows[1][2], "trailing");
+        assert_eq!(&table.rows[2][1], "quoted");
+        assert_eq!(&table.rows[2][2], "nbsp");
+        assert_eq!(&table.rows[3][1], "");
+        assert_eq!(&table.rows[3][2], "empty");
+
+        let dup = CsvTable::from_content("dup.csv".into(), " a ,a\n1,2\n");
+        assert!(dup.is_err());
     }
 }

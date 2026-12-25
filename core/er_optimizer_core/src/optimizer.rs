@@ -2,7 +2,9 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::clock::Instant;
 
 use crate::math::exact::{RouteBoundCache, project, project_damage, sum_components};
 use crate::math::exact_value::ExactRational;
@@ -831,6 +833,8 @@ enum ResultGroupMode {
 const PARALLEL_SEARCH_MIN_COMBINATIONS: u64 = 1_000_000;
 const PARALLEL_SEARCH_MIN_WORK_UNITS: usize = 64;
 const PARALLEL_AOW_CHUNK_SIZE: usize = 8;
+const PARALLEL_SKILL_AOW_CHUNK_SIZE: usize = 3;
+const PARALLEL_MATERIALIZE_MIN_CANDIDATES: usize = 16;
 
 pub fn prepare_search<'a>(
     request: &OptimizeRequest,
@@ -1102,8 +1106,15 @@ fn build_prepared_plan<'a>(
                 // choices sharing them join that group without rebuilding the search.
                 let mut groups: Vec<(RelevantStatSearch, Vec<usize>)> = Vec::new();
                 let mut infeasible: Vec<[bool; COMBAT_STAT_COUNT]> = Vec::new();
+                let (base_active, weapon_bleed) = weapon_base_active_stats(prepared, data);
                 for (aow_idx, aow_choice) in prepared.aow_choices.iter().enumerate() {
-                    let active = active_stats_for_choice(prepared, aow_choice, data);
+                    let active = active_stats_for_choice_with_base(
+                        prepared,
+                        aow_choice,
+                        data,
+                        base_active,
+                        weapon_bleed,
+                    );
                     if let Some((_, aow_indices)) = groups
                         .iter_mut()
                         .find(|(search, _)| search.active == active)
@@ -1213,9 +1224,13 @@ fn assemble_prepared_plan<'a>(
         estimate,
         route_bounds: RangeRouteBounds::Off,
     };
-    plan.fine_work_units = build_search_work_units(&plan, true, should_continue)?;
-    plan.serial_work_units = if request.objective.scores_skill() {
-        build_search_work_units(&plan, false, should_continue)?
+    let split_ar_aows = rayon::current_num_threads() > 1
+        && matches!(result_group_mode(request), ResultGroupMode::Loadout);
+    let estimates = compute_work_unit_estimates(&plan, should_continue)?;
+    plan.fine_work_units =
+        build_search_work_units_with_estimates(&plan, true, estimates.as_deref());
+    plan.serial_work_units = if request.objective.scores_skill() || split_ar_aows {
+        build_search_work_units_with_estimates(&plan, false, estimates.as_deref())
     } else {
         plan.fine_work_units.clone()
     };
@@ -1506,17 +1521,30 @@ where
     )?;
     // Hydration does not score more candidates. Keep the final counts while
     // allowing the same callback to cancel after the scoring workers join.
-    materialize_scored_candidates_with_cancel(
-        &plan.request,
-        plan.data,
-        &plan.weapons,
-        candidates,
-        &mut || {
-            last_snapshot.elapsed_ms = started.elapsed().as_millis() as u64;
-            progress_cb(last_snapshot);
-            should_continue()
-        },
-    )
+    if rayon::current_num_threads() > 1 && candidates.len() >= PARALLEL_MATERIALIZE_MIN_CANDIDATES {
+        let state = Mutex::new((progress_cb, last_snapshot));
+        materialize_scored_candidates_parallel(
+            &plan.request,
+            plan.data,
+            &plan.weapons,
+            candidates,
+            should_continue,
+            Some(&state),
+            started,
+        )
+    } else {
+        materialize_scored_candidates_with_cancel(
+            &plan.request,
+            plan.data,
+            &plan.weapons,
+            candidates,
+            &mut || {
+                last_snapshot.elapsed_ms = started.elapsed().as_millis() as u64;
+                progress_cb(last_snapshot);
+                should_continue()
+            },
+        )
+    }
 }
 
 pub fn optimize_profiled(
@@ -1626,19 +1654,106 @@ fn should_use_parallel_search(total: u64, work_unit_count: usize) -> bool {
             || work_unit_count >= PARALLEL_SEARCH_MIN_WORK_UNITS)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_search_work_units(
     plan: &PreparedSearchPlan<'_>,
     split_aows: bool,
     should_continue: &mut impl FnMut() -> bool,
 ) -> Result<Vec<SearchWorkUnit>, SearchError> {
+    let estimates = compute_work_unit_estimates(plan, should_continue)?;
+    Ok(build_search_work_units_with_estimates(
+        plan,
+        split_aows,
+        estimates.as_deref(),
+    ))
+}
+
+fn compute_work_unit_estimates(
+    plan: &PreparedSearchPlan<'_>,
+    should_continue: &mut impl FnMut() -> bool,
+) -> Result<Option<Vec<(f32, f32)>>, SearchError> {
+    let want_estimates = plan.groups.len() > 1
+        && (plan.request.objective.scores_ar()
+            || (plan.request.objective.scores_skill() && plan.weapons.len() > 1));
+    if !want_estimates {
+        return Ok(None);
+    }
+    // Float estimates only schedule work; every pruning decision uses exact bounds.
+    let estimates = plan
+        .groups
+        .iter()
+        .map(|group| {
+            if !should_continue() {
+                return Err(SearchError::Cancelled);
+            }
+            let prepared = &plan.weapons[group.prepared_idx];
+            let weapon = prepared.weapon;
+            let upgrade = *prepared
+                .upgrades
+                .last()
+                .ok_or("weapon has no eligible upgrades")?;
+            let mut best = 0.0_f32;
+            for stat in 0..COMBAT_STAT_COUNT {
+                let mut combat = group.search.mins;
+                combat[stat] += u16::from(group.search.maxs[stat] - combat[stat])
+                    .min(group.search.remaining_free) as u8;
+                let stats = stats_with_combat(plan.request.current_stats, combat);
+                let ar = crate::math::estimate_ar(
+                    weapon,
+                    upgrade,
+                    &stats,
+                    effective_str_for_weapon(&plan.request, weapon, stats.str),
+                    plan.data,
+                )?;
+                let score = if matches!(plan.request.objective, OptimizeObjective::MaxPhysicalAr) {
+                    ar.physical
+                } else {
+                    ar.total()
+                };
+                best = best.max(score);
+            }
+            let bleed = if plan.request.objective == OptimizeObjective::BleedThenAr {
+                let choices = group
+                    .aow_indices
+                    .iter()
+                    .map(|&aow_idx| &prepared.aow_choices[aow_idx]);
+                max_bleed(
+                    &group.search,
+                    &plan.request,
+                    prepared,
+                    choices,
+                    upgrade,
+                    plan.data,
+                )?
+                .map_or(Ok(0.0), |bleed| project(&bleed))?
+            } else {
+                0.0
+            };
+            Ok((bleed, best))
+        })
+        .collect::<Result<Vec<_>, SearchError>>()?;
+    Ok(Some(estimates))
+}
+
+fn build_search_work_units_with_estimates(
+    plan: &PreparedSearchPlan<'_>,
+    split_aows: bool,
+    estimates: Option<&[(f32, f32)]>,
+) -> Vec<SearchWorkUnit> {
+    let multi_thread = rayon::current_num_threads() > 1;
+    let split_ar_aows = split_aows
+        && multi_thread
+        && matches!(result_group_mode(&plan.request), ResultGroupMode::Loadout);
     let mut units = Vec::new();
     for (group_idx, group) in plan.groups.iter().enumerate() {
         let chunk_size = if plan.request.objective.scores_skill() {
             if split_aows {
-                1
+                PARALLEL_SKILL_AOW_CHUNK_SIZE
             } else {
                 PARALLEL_AOW_CHUNK_SIZE
             }
+        } else if split_ar_aows && group.aow_indices.len() > PARALLEL_AOW_CHUNK_SIZE {
+            PARALLEL_AOW_CHUNK_SIZE
         } else {
             group.aow_indices.len().max(1)
         };
@@ -1658,68 +1773,53 @@ fn build_search_work_units(
             });
         }
     }
-    if plan.request.objective.scores_ar() {
-        // Float estimates only schedule work; every pruning decision uses exact bounds.
-        let estimates = plan
-            .groups
-            .iter()
-            .map(|group| {
-                if !should_continue() {
-                    return Err(SearchError::Cancelled);
-                }
-                let prepared = &plan.weapons[group.prepared_idx];
-                let weapon = prepared.weapon;
-                let upgrade = *prepared
-                    .upgrades
-                    .last()
-                    .ok_or("weapon has no eligible upgrades")?;
-                let mut best = 0.0_f32;
-                for stat in 0..COMBAT_STAT_COUNT {
-                    let mut combat = group.search.mins;
-                    combat[stat] += u16::from(group.search.maxs[stat] - combat[stat])
-                        .min(group.search.remaining_free) as u8;
-                    let stats = stats_with_combat(plan.request.current_stats, combat);
-                    let ar = crate::math::estimate_ar(
-                        weapon,
-                        upgrade,
-                        &stats,
-                        effective_str_for_weapon(&plan.request, weapon, stats.str),
-                        plan.data,
-                    )?;
-                    let score =
-                        if matches!(plan.request.objective, OptimizeObjective::MaxPhysicalAr) {
-                            ar.physical
-                        } else {
-                            ar.total()
-                        };
-                    best = best.max(score);
-                }
-                let bleed = if plan.request.objective == OptimizeObjective::BleedThenAr {
-                    let choices = group
-                        .aow_indices
-                        .iter()
-                        .map(|&aow_idx| &prepared.aow_choices[aow_idx]);
-                    max_bleed(
-                        &group.search,
-                        &plan.request,
-                        prepared,
-                        choices,
-                        upgrade,
-                        plan.data,
-                    )?
-                    .map_or(Ok(0.0), |bleed| project(&bleed))?
-                } else {
-                    0.0
-                };
-                Ok((bleed, best))
-            })
-            .collect::<Result<Vec<_>, SearchError>>()?;
-        units.sort_by(|left, right| {
-            let (left, right) = (estimates[left.group_idx], estimates[right.group_idx]);
-            right.0.total_cmp(&left.0).then(right.1.total_cmp(&left.1))
-        });
+    if let Some(estimates) = estimates {
+        if plan.request.objective.scores_skill() {
+            let full_sequence = plan.request.objective == OptimizeObjective::AowFullSequence;
+            let mut keyed_units: Vec<((f32, f32), SearchWorkUnit)> = units
+                .into_iter()
+                .map(|unit| {
+                    let group = &plan.groups[unit.group_idx];
+                    let prepared = &plan.weapons[group.prepared_idx];
+                    let (_, best_ar) = estimates[unit.group_idx];
+                    let mut rough_skill = 0.0_f32;
+                    for &aow_idx in &group.aow_indices[unit.aow_start..unit.aow_end] {
+                        let choice = &prepared.aow_choices[aow_idx];
+                        let mut choice_estimate = 0.0_f32;
+                        for row in choice.attack_rows.iter() {
+                            if row.is_lacking_fp {
+                                continue;
+                            }
+                            let mv_sum: f32 = row.motion_values.iter().sum::<f32>() / 100.0;
+                            let fixed_sum: f32 = if row.uses_fixed_attack_base() {
+                                row.attack_base.iter().sum()
+                            } else {
+                                0.0
+                            };
+                            let row_est = best_ar * mv_sum + fixed_sum;
+                            if full_sequence {
+                                choice_estimate += row_est;
+                            } else {
+                                choice_estimate = choice_estimate.max(row_est);
+                            }
+                        }
+                        rough_skill = rough_skill.max(choice_estimate);
+                    }
+                    ((rough_skill, best_ar), unit)
+                })
+                .collect();
+            keyed_units.sort_by(|(left, _), (right, _)| {
+                right.0.total_cmp(&left.0).then(right.1.total_cmp(&left.1))
+            });
+            units = keyed_units.into_iter().map(|(_, unit)| unit).collect();
+        } else {
+            units.sort_by(|left, right| {
+                let (left, right) = (estimates[left.group_idx], estimates[right.group_idx]);
+                right.0.total_cmp(&left.0).then(right.1.total_cmp(&left.1))
+            });
+        }
     }
-    Ok(units)
+    units
 }
 
 fn score_cutoff<'a>(
@@ -1826,6 +1926,9 @@ where
             (Ok(results), Ok(())) => results,
             (Err(error), _) | (_, Err(error)) => return Err(error),
         };
+        if results.is_empty() {
+            return Ok(());
+        }
         let mut shared = shared_candidates
             .lock()
             .map_err(|_| "failed to lock parallel top-K candidates".to_string())?;
@@ -2011,18 +2114,7 @@ where
     }
     let mut candidates: Vec<ScoredCandidate> =
         Vec::with_capacity(request.top_k.min(aow_indices.len()));
-    let mut route_sets = Vec::with_capacity(aow_indices.len());
-    for &aow_idx in aow_indices {
-        progress.poll()?;
-        // Choices with unmodeled per-hit attack power are dropped during preparation.
-        let routes = scalar_route_set(
-            &prepared.aow_choices[aow_idx],
-            plan.data,
-            weapon_uses_two_handing(request, prepared.weapon),
-        )?
-        .ok_or_else(|| "supported per-hit attack-power effect is not implemented".to_string())?;
-        route_sets.push((aow_idx, routes));
-    }
+    let mut retained_aow_indices: Vec<usize> = aow_indices.to_vec();
 
     if matches!(group_mode, ResultGroupMode::WeaponOnly)
         && request.damage_multiplier() > 0.0
@@ -2030,9 +2122,9 @@ where
     {
         // With the same bleed effect, flat buffs order the shared primary pair independently of stats.
         let mut best_buffs = HashMap::new();
-        let mut keys = Vec::with_capacity(route_sets.len());
-        for (index, _) in &route_sets {
-            let choice = &prepared.aow_choices[*index];
+        let mut keys = Vec::with_capacity(retained_aow_indices.len());
+        for &index in &retained_aow_indices {
+            let choice = &prepared.aow_choices[index];
             let bleed_effect: [u32; 4] =
                 if matches!(request.objective, OptimizeObjective::BleedThenAr) {
                     primary_effect_key(choice)[5..]
@@ -2066,17 +2158,29 @@ where
             keys.push((bleed_effect, key));
         }
         let mut keys = keys.iter();
-        let original_count = route_sets.len();
-        route_sets.retain(|_| {
-            let (effect, key) = keys.next().expect("one key per route set");
+        let original_count = retained_aow_indices.len();
+        retained_aow_indices.retain(|_| {
+            let (effect, key) = keys.next().expect("one key per choice");
             best_buffs.get(effect) == Some(key)
         });
         let skipped = group
             .search
             .candidate_count
-            .saturating_mul((original_count - route_sets.len()) as u64)
+            .saturating_mul((original_count - retained_aow_indices.len()) as u64)
             .saturating_mul(prepared.upgrades.len() as u64);
         progress.advance(skipped, skipped, None)?;
+    }
+
+    let two_handing = weapon_uses_two_handing(request, prepared.weapon);
+    let mut route_sets = Vec::with_capacity(retained_aow_indices.len());
+    for aow_idx in retained_aow_indices {
+        progress.poll()?;
+        // Choices with unmodeled per-hit attack power are dropped during preparation.
+        let routes = scalar_route_set(&prepared.aow_choices[aow_idx], plan.data, two_handing)?
+            .ok_or_else(|| {
+                "supported per-hit attack-power effect is not implemented".to_string()
+            })?;
+        route_sets.push((aow_idx, routes));
     }
 
     let share_primary = group.search.remaining_free > 0 && request.objective.scores_ar();
@@ -3889,7 +3993,98 @@ fn materialize_scored_candidates(
     weapons: &[PreparedWeapon<'_>],
     candidates: Vec<ScoredCandidate>,
 ) -> Result<Vec<OptimizeResult>, SearchError> {
-    materialize_scored_candidates_with_cancel(request, data, weapons, candidates, &mut || true)
+    if rayon::current_num_threads() > 1 && candidates.len() >= PARALLEL_MATERIALIZE_MIN_CANDIDATES {
+        materialize_scored_candidates_parallel::<fn(ProgressSnapshot)>(
+            request,
+            data,
+            weapons,
+            candidates,
+            &|| true,
+            None,
+            Instant::now(),
+        )
+    } else {
+        materialize_scored_candidates_with_cancel(request, data, weapons, candidates, &mut || true)
+    }
+}
+
+fn materialize_scored_candidates_parallel<F>(
+    request: &OptimizeRequest,
+    data: &GameData,
+    weapons: &[PreparedWeapon<'_>],
+    candidates: Vec<ScoredCandidate>,
+    should_continue: &(impl Fn() -> bool + Sync),
+    progress: Option<&Mutex<(F, ProgressSnapshot)>>,
+    started: Instant,
+) -> Result<Vec<OptimizeResult>, SearchError>
+where
+    F: FnMut(ProgressSnapshot) + Send,
+{
+    // Scoring has already grouped, bounded and ordered this batch. Collecting
+    // per-candidate results in index order preserves exact rank and error order.
+    debug_assert!(candidates.len() <= request.top_k);
+    let damage_multiplier = request.damage_multiplier();
+    let cancelled = AtomicBool::new(false);
+    let progress_poisoned = AtomicBool::new(false);
+    let results: Vec<Result<OptimizeResult, SearchError>> = candidates
+        .into_par_iter()
+        .map(|candidate| {
+            let mut local_continue = || {
+                if let Some(progress) = progress {
+                    let Ok(mut guard) = progress.lock() else {
+                        progress_poisoned.store(true, Ordering::Relaxed);
+                        cancelled.store(true, Ordering::Relaxed);
+                        return false;
+                    };
+                    if cancelled.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    let (callback, snapshot) = &mut *guard;
+                    snapshot.elapsed_ms = started.elapsed().as_millis() as u64;
+                    callback(*snapshot);
+                    if !should_continue() {
+                        cancelled.store(true, Ordering::Relaxed);
+                        return false;
+                    }
+                    true
+                } else {
+                    if cancelled.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    if !should_continue() {
+                        cancelled.store(true, Ordering::Relaxed);
+                        return false;
+                    }
+                    true
+                }
+            };
+            materialize_scored_candidate(
+                candidate,
+                request,
+                data,
+                weapons,
+                damage_multiplier,
+                &mut local_continue,
+            )
+        })
+        .collect();
+    if progress_poisoned.load(Ordering::Relaxed) {
+        return Err(SearchError::Failed(
+            "failed to lock materialization progress".to_string(),
+        ));
+    }
+    let mut materialized = Vec::with_capacity(results.len());
+    for result in results {
+        match result {
+            Ok(row) => materialized.push(row),
+            Err(error @ SearchError::Failed(_)) => return Err(error),
+            Err(SearchError::Cancelled) => return Err(SearchError::Cancelled),
+        }
+    }
+    if cancelled.load(Ordering::Relaxed) || !should_continue() {
+        return Err(SearchError::Cancelled);
+    }
+    Ok(materialized)
 }
 
 fn materialize_scored_candidates_with_cancel(

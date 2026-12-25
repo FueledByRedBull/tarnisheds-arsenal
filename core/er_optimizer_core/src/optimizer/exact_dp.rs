@@ -50,6 +50,7 @@ pub fn solve<const N: usize>(
             active,
             budget,
             primary_only,
+            primary_only,
             allowed,
             should_continue,
         )
@@ -60,6 +61,7 @@ pub fn solve<const N: usize>(
             mins,
             active,
             budget,
+            primary_only,
             primary_only,
             allowed,
             should_continue,
@@ -110,6 +112,7 @@ pub fn solve_exact<const N: usize>(
         mins,
         active,
         budget,
+        primary_only,
         primary_only,
         allowed,
         should_continue,
@@ -577,6 +580,35 @@ struct State<I, const N: usize> {
     combat: Combat,
 }
 
+enum AddSink<'a> {
+    None,
+    Mask(&'a mut u128),
+    Vec(&'a mut Vec<u8>),
+}
+
+impl AddSink<'_> {
+    #[inline]
+    fn set_single(&mut self, add: u8) {
+        match self {
+            Self::None => {}
+            Self::Mask(mask) => **mask = 1_u128 << add,
+            Self::Vec(vec) => {
+                vec.clear();
+                vec.push(add);
+            }
+        }
+    }
+
+    #[inline]
+    fn add_tie(&mut self, add: u8) {
+        match self {
+            Self::None => {}
+            Self::Mask(mask) => **mask |= 1_u128 << add,
+            Self::Vec(vec) => vec.push(add),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_dp<I, const N: usize>(
     base: Key<I, N>,
@@ -585,6 +617,7 @@ fn run_dp<I, const N: usize>(
     active: [bool; COMBAT_STAT_COUNT],
     budget: usize,
     primary_only: bool,
+    track_additions: bool,
     allowed: Option<&Additions>,
     should_continue: &mut impl FnMut() -> bool,
 ) -> Result<DpResult, SearchError>
@@ -593,11 +626,13 @@ where
 {
     let slots = budget + 1;
     let mut states: Vec<Option<State<I, N>>> = vec![None; slots];
+    let mut next: Vec<Option<State<I, N>>> = vec![None; slots];
     states[0] = Some(State {
         key: base,
         combat: mins,
     });
     let mut additions: Additions = std::array::from_fn(|_| Vec::new());
+    let mut masks: Vec<u128> = Vec::new();
     let mut max_reachable = 0;
 
     for stat in 0..COMBAT_STAT_COUNT {
@@ -605,14 +640,25 @@ where
             continue;
         }
         check_continue(should_continue)?;
-        additions[stat] = vec![Vec::new(); slots];
-        let mut next: Vec<Option<State<I, N>>> = vec![None; slots];
+        next[..=max_reachable].fill(None);
         let cap = deltas[stat].len() - 1;
         let next_max = budget.min(max_reachable + cap);
-        for (destination, destination_additions) in
-            additions[stat].iter_mut().enumerate().take(next_max + 1)
-        {
+        let use_mask = track_additions && deltas[stat].len() <= 128;
+        if use_mask {
+            masks.clear();
+            masks.resize(next_max + 1, 0);
+        } else if track_additions {
+            additions[stat] = vec![Vec::new(); slots];
+        }
+        for destination in 0..=next_max {
             check_continue(should_continue)?;
+            let mut sink = if use_mask {
+                AddSink::Mask(&mut masks[destination])
+            } else if track_additions {
+                AddSink::Vec(&mut additions[stat][destination])
+            } else {
+                AddSink::None
+            };
             if let Some(allowed_stat) = allowed.map(|entries| &entries[stat]) {
                 if let Some(adds) = allowed_stat.get(destination) {
                     for &add in adds {
@@ -625,7 +671,7 @@ where
                             destination,
                             usize::from(add),
                             primary_only,
-                            destination_additions,
+                            &mut sink,
                         )?;
                     }
                 }
@@ -642,12 +688,28 @@ where
                         destination,
                         add,
                         primary_only,
-                        destination_additions,
+                        &mut sink,
                     )?;
                 }
             }
         }
-        states = next;
+        if use_mask {
+            let mut stat_additions = vec![Vec::new(); slots];
+            for (destination, mut mask) in masks.iter().copied().enumerate() {
+                if mask == 0 {
+                    continue;
+                }
+                let mut entry = Vec::with_capacity(mask.count_ones() as usize);
+                while mask != 0 {
+                    let add = mask.trailing_zeros() as u8;
+                    mask &= mask - 1;
+                    entry.push(add);
+                }
+                stat_additions[destination] = entry;
+            }
+            additions[stat] = stat_additions;
+        }
+        std::mem::swap(&mut states, &mut next);
         max_reachable = next_max;
     }
 
@@ -708,7 +770,7 @@ fn consider<I, const N: usize>(
     destination: usize,
     add: usize,
     primary_only: bool,
-    additions: &mut Vec<u8>,
+    additions: &mut AddSink<'_>,
 ) -> Result<(), SearchError>
 where
     I: Clone + Ord + Add<Output = I>,
@@ -747,21 +809,19 @@ where
 
     let Some(current) = next[destination].as_ref() else {
         next[destination] = Some(candidate);
-        additions.clear();
-        additions.push(add);
+        additions.set_single(add);
         return Ok(());
     };
     let better = ordering == Ordering::Greater
         || (ordering == Ordering::Equal && !primary_only && candidate.combat < current.combat);
     if better {
         next[destination] = Some(candidate);
-        additions.clear();
-        additions.push(add);
+        additions.set_single(add);
     } else if primary_only && ordering == Ordering::Equal {
         if candidate.combat < current.combat {
             next[destination] = Some(candidate);
         }
-        additions.push(add);
+        additions.add_tie(add);
     }
     Ok(())
 }
@@ -1071,6 +1131,7 @@ mod tests {
                 active,
                 2,
                 primary_only,
+                primary_only,
                 None,
                 &mut small_continue,
             )
@@ -1082,6 +1143,7 @@ mod tests {
                 mins,
                 active,
                 2,
+                primary_only,
                 primary_only,
                 None,
                 &mut big_continue,
@@ -1113,6 +1175,7 @@ mod tests {
             [true, true, false, false, false],
             8,
             false,
+            true,
             Some(&allowed),
             &mut || true,
         )
@@ -1424,5 +1487,79 @@ mod tests {
         .expect_err("normalization cancellation should stop the DP");
         assert_eq!(error, SearchError::Cancelled);
         assert_eq!(periodic_calls, 5);
+    }
+
+    #[test]
+    fn bitmask_and_vec_fallback_and_untracked_additions_agree() {
+        // Exercise > 128 deltas (Vec<u8> fallback) and verify untracked mode matches combat/ranks.
+        let big_stat: Vec<[i128; 1]> = (0..135)
+            .map(|i| [if i % 10 == 0 { i } else { 0 }])
+            .collect();
+        let deltas = [big_stat, vec![[0]; 1], vec![], vec![], vec![]];
+        let tracked = run_dp(
+            [0_i128],
+            deltas.clone(),
+            [0; 5],
+            [true, false, false, false, false],
+            134,
+            true,
+            true,
+            None,
+            &mut || true,
+        )
+        .unwrap();
+        let untracked = run_dp(
+            [0_i128],
+            deltas,
+            [0; 5],
+            [true, false, false, false, false],
+            134,
+            true,
+            false,
+            None,
+            &mut || true,
+        )
+        .unwrap();
+        assert_eq!(tracked.combat, untracked.combat);
+        assert_eq!(tracked.ranks, untracked.ranks);
+        assert!(untracked.additions.iter().all(Vec::is_empty));
+        assert_eq!(tracked.additions[0][130], vec![130]);
+
+        // Exercise u128 bitmask tracking with ties.
+        let small_deltas = [
+            vec![[0_i128], [1], [2]],
+            vec![[0], [1], [2]],
+            vec![],
+            vec![],
+            vec![],
+        ];
+        let masked = run_dp(
+            [0_i128],
+            small_deltas.clone(),
+            [0; 5],
+            [true, true, false, false, false],
+            4,
+            true,
+            true,
+            None,
+            &mut || true,
+        )
+        .unwrap();
+        let untracked_small = run_dp(
+            [0_i128],
+            small_deltas,
+            [0; 5],
+            [true, true, false, false, false],
+            4,
+            true,
+            false,
+            None,
+            &mut || true,
+        )
+        .unwrap();
+        assert_eq!(masked.combat, untracked_small.combat);
+        assert_eq!(masked.ranks, untracked_small.ranks);
+        assert!(untracked_small.additions.iter().all(Vec::is_empty));
+        assert_eq!(masked.additions[1][2], vec![0, 1, 2]);
     }
 }

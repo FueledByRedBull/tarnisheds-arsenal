@@ -1580,6 +1580,9 @@ fn max_curve_value(
     max_stat_value: u16,
     stat_idx: usize,
 ) -> Result<ExactRational, String> {
+    if let Some(maximum) = data.calc_curve_monotone_max(curve_id, min_stat_value, max_stat_value) {
+        return Ok(maximum.clone());
+    }
     let mut maximum = None;
     for stat_value in min_stat_value..=max_stat_value {
         let value = data.calc_curve_value(curve_id, stat_value).ok_or_else(|| {
@@ -1847,7 +1850,7 @@ mod tests {
     #[test]
     fn nonreduced_compiled_table_entry_matches_direct_formula() {
         let mut data = data();
-        let curve = data.calc_correct[0].as_mut().expect("curve fixture");
+        let curve = data.calc_curve_mut(0).expect("curve fixture");
         curve[0] = Some(0.5);
         let actual_base = ExactRational::from_integer(BigInt::from(2));
         let coefficient = ExactRational::new_raw(BigInt::from(2), BigInt::from(6));
@@ -2576,8 +2579,8 @@ mod tests {
             .position(|weapon| weapon.name == "Uchigatana" && weapon.affinity == "Keen")
             .expect("weapon fixture");
         let weapon = data.weapons[weapon_idx].clone();
-        let curve = data.calc_correct[weapon.damage_curve_ids[0]]
-            .as_mut()
+        let curve = data
+            .calc_curve_mut(weapon.damage_curve_ids[0])
             .expect("damage curve fixture");
         curve[10] = Some(1.0);
         curve[11] = Some(9.0);
@@ -3153,9 +3156,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .scaling_mult[STAT_ARC] = 1.0;
-        data.calc_correct[weapon.status_curve_ids.blood]
-            .as_mut()
-            .unwrap()[99] = Some(1.0);
+        data.calc_curve_mut(weapon.status_curve_ids.blood).unwrap()[99] = Some(1.0);
         let stats = Stats {
             vig: 10,
             mnd: 10,
@@ -3194,9 +3195,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .scaling_mult[STAT_ARC] = 1.0;
-        data.calc_correct[weapon.status_curve_ids.blood]
-            .as_mut()
-            .unwrap()[99] = Some(1.0);
+        data.calc_curve_mut(weapon.status_curve_ids.blood).unwrap()[99] = Some(1.0);
         let mut ash = data
             .aows
             .iter()
@@ -3220,5 +3219,55 @@ mod tests {
             let actual = exact_bleed(&weapon, 0, &stats, &data, Some(&ash)).unwrap();
             assert_eq!(actual, ExactRational::from_integer(BigInt::from(7)));
         }
+    }
+
+    #[test]
+    fn calc_curve_monotone_max_matches_scan_and_fails_closed() {
+        let mut data = data();
+        let curve = vec![
+            Some(0.0),
+            Some(0.25),
+            Some(0.25),
+            Some(1.0),
+            Some(0.5),
+            Some(2.0),
+            None,
+            Some(3.0),
+            Some(-0.1),
+            Some(f32::NAN),
+        ];
+        data.calc_correct.push(Some(curve.clone()));
+        data.calc_curve_meta
+            .push(Some(crate::model::CalcCurveMeta::from_curve(&curve)));
+        let id = data.calc_correct.len() - 1;
+
+        assert_eq!(
+            max_curve_value(&data, id, 0, 3, 0).unwrap(),
+            rational(1.0, "calc-correct curve").unwrap()
+        );
+        assert_eq!(
+            max_curve_value(&data, id, 1, 2, 0).unwrap(),
+            rational(0.25, "calc-correct curve").unwrap()
+        );
+        // Nonmonotonic segment falls back to scan and still returns exact peak.
+        assert_eq!(
+            max_curve_value(&data, id, 2, 5, 0).unwrap(),
+            rational(2.0, "calc-correct curve").unwrap()
+        );
+        assert_eq!(
+            max_curve_value(&data, id, 3, 4, 0).unwrap(),
+            rational(1.0, "calc-correct curve").unwrap()
+        );
+        // Holes, negatives, non-finite, and empty ranges fail closed.
+        assert!(max_curve_value(&data, id, 5, 7, 0).is_err());
+        assert!(max_curve_value(&data, id, 7, 8, 0).is_err());
+        assert!(max_curve_value(&data, id, 8, 9, 0).is_err());
+        assert!(max_curve_value(&data, id, 3, 2, 0).is_err());
+        // Direct invalidation through calc_curve_mut clears cached metadata.
+        data.calc_curve_mut(id).unwrap()[2] = Some(9.0);
+        assert_eq!(
+            max_curve_value(&data, id, 0, 3, 0).unwrap(),
+            rational(9.0, "calc-correct curve").unwrap()
+        );
     }
 }

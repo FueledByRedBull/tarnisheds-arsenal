@@ -1,4 +1,6 @@
+import { getAnalysisCacheGeneration, getCachedRankingsSearch, setCachedRankingsSearch } from "./analysis-cache";
 import { api } from "./api";
+import { catalogVersion } from "./preset-activation";
 import { buildOptimizeRequest, stableSignature } from "./session";
 import { progressSignature } from "./polling";
 import { createNativeJobQueue, isCancelled } from "./native-jobs";
@@ -69,13 +71,34 @@ export async function runSearchFromStore(requestOverride?: OptimizeRequestDto): 
   }
   const request = requestOverride ?? buildOptimizeRequest(state.catalog, state.request, state.lockedStatMode);
   const signature = stableSignature(request);
+  const cacheVersion = state.catalog !== null ? catalogVersion(state.catalog) : null;
+  const cacheGeneration = getAnalysisCacheGeneration();
+  // An explicit rerun of already-current results must go through the shared search queue.
+  const explicitRerun = !state.isSearching && !state.resultsStale && state.rowsSignature === signature;
+  const cached = !explicitRerun && cacheVersion !== null
+    ? getCachedRankingsSearch(request, cacheVersion)
+    : null;
   const token = searchSlot.begin(signature);
   state.setError(null);
+  if (cached !== null) {
+    // Abort any running or queued Rankings search immediately so it cannot overwrite the cached hit.
+    searchSlot.cancel();
+    if (!searchSlot.owns(useDesktopStore.getState(), token)) {
+      searchSlot.end(token);
+      return false;
+    }
+    useDesktopStore.getState().setRows(cached.rows, cached.setups);
+    searchSlot.end(token);
+    return true;
+  }
   try {
     const { rows, setups, jobId } = await searchSlot.run(token, () => api.startSearch(request), (status) => {
       useDesktopStore.getState().setProgress(status.progress);
     });
     if (!searchSlot.accepts(useDesktopStore.getState(), token, jobId)) return false;
+    if (cacheVersion !== null) {
+      setCachedRankingsSearch(request, { rows, setups }, cacheGeneration, cacheVersion);
+    }
     useDesktopStore.getState().setRows(rows, setups);
     return true;
   } catch (error) {

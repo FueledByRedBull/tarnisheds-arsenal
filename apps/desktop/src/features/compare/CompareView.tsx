@@ -9,6 +9,7 @@ import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel, ob
 import { PickerViews, SearchableSelect, openOption } from "../../lib/SearchableSelect";
 import { clearTypeAndAffinityFilters, compareUpgradeHorizon, replaceFilterEntries, rowFingerprint, stableSignature, upgradeCapForRow, upgradeCapPatch, usesFixedStats } from "../../lib/session";
 import { REINFORCEMENT_VALUES, ReinforcementChoices, selectedFilterIds } from "../query-strip/QueryEditors";
+import { catalogVersion } from "../../lib/preset-activation";
 import { LatestRequest } from "../../lib/request-generation";
 import { useBuiltRequest } from "../../lib/hooks";
 import { reducedMotion } from "../../lib/motion";
@@ -144,16 +145,40 @@ export function CompareView() {
       : []),
   ];
 
+  const dataVersion = catalogVersion(catalog);
+
   useEffect(() => {
+    const selectedFp = rowFingerprint(selected);
+    const restoredFp = !customCompare && restoredTarget && rowFingerprint(restoredTarget) !== selectedFp
+      ? rowFingerprint(restoredTarget) : null;
+    // CompareView only reads up to the first 3 non-selected/non-restored rivals from `rows`;
+    // serializing those few row objects stays lossless without walking all 500 ranked rows.
+    let rivalRows: Array<{ index: number; row: SolvedBuildDto }> | null = null;
+    if (selected && !resultsStale && !isExporting && !customCompare && compareBench.length === 0) {
+      rivalRows = [];
+      for (let index = 0; index < rows.length && rivalRows.length < 3; index += 1) {
+        const row = rows[index];
+        const fp = rowFingerprint(row);
+        if (fp !== selectedFp && (!restoredFp || fp !== restoredFp)) {
+          rivalRows.push({ index, row });
+        }
+      }
+    }
     const signature = stableSignature({
+      dataVersion,
       baseRequest,
       compareControls,
+      compareTargetLabel,
+      customCompare,
+      includeSmithing,
+      includeSomber,
+      separateUpgradeCaps,
       resultsStale,
       request,
-      rows,
       selected,
-      compareBench,
       restoredTarget,
+      compareBench,
+      rivalRows,
       isExporting,
     });
     if (finishedComparison.current === signature) return;
@@ -293,7 +318,7 @@ export function CompareView() {
       controller.abort();
       currentRequest.invalidate(token);
     };
-  }, [baseRequest, compareBench, compareControls, compareTargetLabel, customCompare, includeSmithing, includeSomber, isExporting, request, restoredTarget, resultsStale, rows, selected, separateUpgradeCaps, setCompareTarget, setError]);
+  }, [baseRequest, compareBench, compareControls, compareTargetLabel, customCompare, dataVersion, includeSmithing, includeSomber, isExporting, request, restoredTarget, resultsStale, rows, selected, separateUpgradeCaps, setCompareTarget, setError]);
 
   const matrixHorizon = compareUpgradeHorizon(request, separateUpgradeCaps);
   const chartsLoading = series.some(lane => lane.chartStatus === "loading");

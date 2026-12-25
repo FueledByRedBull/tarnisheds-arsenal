@@ -3,7 +3,7 @@
 //! locked stats, clamped upgrade caps) derives from that validated request in this module.
 //! Errors name a field, never the client's value.
 
-use std::collections::HashSet;
+use std::time::Duration;
 
 use er_optimizer_core::model::COMBAT_STAT_COUNT;
 use er_optimizer_core::{
@@ -16,6 +16,7 @@ use crate::errors::AppError;
 use crate::{JobRegistry, ProfileData};
 
 pub const STAT_LABELS: [&str; COMBAT_STAT_COUNT] = ["str", "dex", "int", "fai", "arc"];
+const JOB_STATUS_WAIT: Duration = Duration::from_millis(45);
 
 /// The client's request, validated against the profile it names. A cap the client left
 /// out is the profile's own maximum.
@@ -101,29 +102,7 @@ fn check_custom_stats(profile_id: &str, request: &OptimizeRequest) -> Result<(),
 /// is named as the core names it: the weapon's own name, else its rows' first name, else
 /// the first name in the skill's shared rows.
 pub fn check_aow_known(profile: &ProfileData, name: &str) -> Result<(), AppError> {
-    let data = &profile.data;
-    let known = data
-        .aows
-        .iter()
-        .any(|aow| aow.name.eq_ignore_ascii_case(name))
-        || data.weapons.iter().any(|weapon| {
-            data.native_skill_compatible_with_weapon(weapon)
-                && weapon
-                    .native_skill_name
-                    .as_deref()
-                    .or_else(|| {
-                        data.native_skill_attack_rows(weapon.weapon_id)
-                            .first()
-                            .or_else(|| {
-                                weapon
-                                    .native_skill_id
-                                    .and_then(|id| data.aow_attack_rows(id).first())
-                            })
-                            .map(|row| row.aow_name.as_str())
-                    })
-                    .is_some_and(|skill| skill.eq_ignore_ascii_case(name))
-        });
-    if known {
+    if profile.catalog_index.is_known_aow(name) {
         Ok(())
     } else {
         Err(AppError::new(
@@ -135,20 +114,11 @@ pub fn check_aow_known(profile: &ProfileData, name: &str) -> Result<(), AppError
 /// Rejects a weapon family filter the profile no longer has, as the core would, without
 /// echoing it.
 fn check_weapon_families(profile: &ProfileData, filters: &[StableFilter]) -> Result<(), AppError> {
-    let mut families: Option<HashSet<String>> = None;
     for filter in filters
         .iter()
         .filter(|filter| filter.dimension == FilterDimension::WeaponFamily)
     {
-        let families = families.get_or_insert_with(|| {
-            profile
-                .data
-                .weapons
-                .iter()
-                .map(|weapon| weapon.family_filter_id().to_ascii_lowercase())
-                .collect()
-        });
-        if !families.contains(&filter.id.to_ascii_lowercase()) {
+        if !profile.catalog_index.is_known_weapon_family(&filter.id) {
             return Err(AppError::new(
                 "A weapon family filter is no longer valid for this profile; remove it and reselect the weapon family",
             ));
@@ -231,19 +201,22 @@ pub fn settle_upgrade_caps(
             return Ok(());
         };
         let requested = request.upgrade_cap(is_somber, &profile.data.rules);
-        let available = profile.data.weapons.iter().any(|weapon| {
-            request
-                .weapon_name
-                .as_deref()
-                .is_some_and(|name| weapon.name.eq_ignore_ascii_case(name))
-                && request
-                    .affinity
-                    .as_deref()
-                    .is_none_or(|affinity| weapon.affinity.eq_ignore_ascii_case(affinity))
-                && profile
-                    .data
-                    .reinforce_level(weapon.reinforce_type, requested)
-                    .is_some()
+        let available = request.weapon_name.as_deref().is_some_and(|name| {
+            profile
+                .catalog_index
+                .weapon_indices_by_name(name)
+                .iter()
+                .map(|&index| &profile.data.weapons[index])
+                .any(|weapon| {
+                    request
+                        .affinity
+                        .as_deref()
+                        .is_none_or(|affinity| weapon.affinity.eq_ignore_ascii_case(affinity))
+                        && profile
+                            .data
+                            .reinforce_level(weapon.reinforce_type, requested)
+                            .is_some()
+                })
         });
         if !available {
             return Err(AppError::new(format!(
@@ -272,10 +245,12 @@ fn weapon_reinforcement_info(
     weapon_name: &str,
     affinity: Option<&str>,
 ) -> Result<(bool, u8), AppError> {
-    let mut matches = profile.data.weapons.iter().filter(|weapon| {
-        weapon.name.eq_ignore_ascii_case(weapon_name)
-            && affinity.is_none_or(|value| weapon.affinity.eq_ignore_ascii_case(value))
-    });
+    let mut matches = profile
+        .catalog_index
+        .weapon_indices_by_name(weapon_name)
+        .iter()
+        .map(|&index| &profile.data.weapons[index])
+        .filter(|weapon| affinity.is_none_or(|value| weapon.affinity.eq_ignore_ascii_case(value)));
     let Some(first) = matches.next() else {
         return Err(AppError::new("weapon not found in profile data"));
     };
@@ -298,13 +273,13 @@ pub fn cancel_job<T: Clone + Send + 'static>(
     jobs.cancel(job_id)
 }
 
-/// Reads a job's status after checking the client's ID.
+/// Reads a job's status after checking the client's ID, waiting briefly for completion.
 pub fn job_status<T: Clone + Send + 'static>(
     jobs: &JobRegistry<T>,
     job_id: &str,
 ) -> Result<Option<T>, AppError> {
     check_len("jobId", job_id)?;
-    jobs.status(job_id)
+    jobs.wait_status(job_id, JOB_STATUS_WAIT)
 }
 
 #[cfg(test)]
@@ -386,5 +361,133 @@ mod tests {
         request.exact_upgrade = false;
         settle_upgrade_caps(&mut request, convergence).unwrap();
         assert_eq!(caps(&request), (3, 3));
+    }
+
+    #[test]
+    fn o1_request_checks_match_brute_force_for_both_profiles() {
+        let state = crate::test_app_state();
+        for profile_id in ["vanilla", "convergence"] {
+            let profile = state.profile(profile_id).unwrap();
+            let data = &profile.data;
+
+            // check_aow_known parity across all ashes, all native skills (including fallback rows), and unknown.
+            for aow in &data.aows {
+                assert!(
+                    check_aow_known(profile, &aow.name).is_ok(),
+                    "{profile_id}: {}",
+                    aow.name
+                );
+            }
+            for weapon in &data.weapons {
+                if data.native_skill_compatible_with_weapon(weapon)
+                    && let Some(skill) = weapon.native_skill_name.as_deref().or_else(|| {
+                        data.native_skill_attack_rows(weapon.weapon_id)
+                            .first()
+                            .or_else(|| {
+                                weapon
+                                    .native_skill_id
+                                    .and_then(|id| data.aow_attack_rows(id).first())
+                            })
+                            .map(|row| row.aow_name.as_str())
+                    })
+                {
+                    assert!(
+                        check_aow_known(profile, &skill.to_ascii_lowercase()).is_ok(),
+                        "{profile_id}: native {skill}"
+                    );
+                }
+            }
+            assert!(check_aow_known(profile, "nonexistent-ash-of-war").is_err());
+
+            // check_weapon_families parity.
+            for weapon in &data.weapons {
+                let filter = StableFilter {
+                    dimension: FilterDimension::WeaponFamily,
+                    mode: er_optimizer_core::FilterMode::Include,
+                    id: weapon.family_filter_id().to_ascii_uppercase(),
+                };
+                assert!(
+                    check_weapon_families(profile, &[filter]).is_ok(),
+                    "{profile_id}: {}",
+                    weapon.family_filter_id()
+                );
+            }
+            let invalid_family = StableFilter {
+                dimension: FilterDimension::WeaponFamily,
+                mode: er_optimizer_core::FilterMode::Include,
+                id: "family:nonexistent".to_string(),
+            };
+            assert!(check_weapon_families(profile, &[invalid_family]).is_err());
+
+            // settle_upgrade_caps parity against brute-force scan across supported weapons.
+            let mut seen = std::collections::HashSet::new();
+            for weapon in data.weapons.iter().filter(|w| data.weapon_ar_supported(w)) {
+                let key = (
+                    weapon.name.to_ascii_lowercase(),
+                    weapon.affinity.to_ascii_lowercase(),
+                );
+                if !seen.insert(key) {
+                    continue;
+                }
+                for exact in [true, false] {
+                    let level = if weapon.is_somber {
+                        data.rules.somber_max_upgrade
+                    } else {
+                        data.rules.standard_max_upgrade
+                    };
+                    let mut fast = request_for(profile, level, level);
+                    fast.weapon_name = Some(weapon.name.clone());
+                    fast.affinity = Some(weapon.affinity.clone());
+                    fast.exact_upgrade = exact;
+                    let fast_res = settle_upgrade_caps(&mut fast, profile).map(|_| caps(&fast));
+
+                    let brute_res = {
+                        let mut matches = data.weapons.iter().filter(|w| {
+                            w.name.eq_ignore_ascii_case(&weapon.name)
+                                && w.affinity.eq_ignore_ascii_case(&weapon.affinity)
+                        });
+                        let first = matches.next().unwrap();
+                        let is_somber = first.is_somber;
+                        assert!(matches.all(|w| w.is_somber == is_somber));
+                        if exact {
+                            let available = data.weapons.iter().any(|w| {
+                                w.name.eq_ignore_ascii_case(&weapon.name)
+                                    && w.affinity.eq_ignore_ascii_case(&weapon.affinity)
+                                    && data.reinforce_level(w.reinforce_type, level).is_some()
+                            });
+                            if available {
+                                Ok((level, level))
+                            } else {
+                                Err(())
+                            }
+                        } else {
+                            let cap = weapon_upgrade_cap(
+                                &profile.catalog_index,
+                                &weapon.name,
+                                Some(&weapon.affinity),
+                            )
+                            .unwrap();
+                            let mut expected = request_for(profile, level, level);
+                            expected.standard_max_upgrade = expected
+                                .standard_max_upgrade
+                                .min(data.rules.standard_max_upgrade);
+                            expected.somber_max_upgrade = expected
+                                .somber_max_upgrade
+                                .min(data.rules.somber_max_upgrade);
+                            let clamped = expected.upgrade_cap(is_somber, &data.rules).min(cap);
+                            expected.set_upgrade_cap(is_somber, clamped, &data.rules);
+                            Ok(caps(&expected))
+                        }
+                    };
+                    assert_eq!(
+                        fast_res.map_err(|_| ()),
+                        brute_res,
+                        "{profile_id}: {} / {} (exact={exact})",
+                        weapon.name,
+                        weapon.affinity
+                    );
+                }
+            }
+        }
     }
 }

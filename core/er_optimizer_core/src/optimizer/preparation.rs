@@ -1124,15 +1124,52 @@ pub(super) fn weapon_requirement_mins(
     })
 }
 
-pub(super) fn active_stats_for_choice(
+pub(super) fn weapon_base_active_stats(
+    prepared: &PreparedWeapon<'_>,
+    data: &GameData,
+) -> ([bool; COMBAT_STAT_COUNT], bool) {
+    let weapon_bleed = weapon_can_scale_bleed(prepared, data);
+    let active = std::array::from_fn(|idx| {
+        weapon_stat_can_increase_ar(prepared.weapon, data, idx) || (idx == STAT_ARC && weapon_bleed)
+    });
+    (active, weapon_bleed)
+}
+
+pub(super) fn weapon_can_scale_bleed(prepared: &PreparedWeapon<'_>, data: &GameData) -> bool {
+    let arc_scaling = prepared.weapon.scaling[STAT_ARC];
+    if !data.rules.status_buildup_scales || arc_scaling <= 0.0 || arc_scaling.is_nan() {
+        return false;
+    }
+    prepared.upgrades.iter().any(|upgrade| {
+        let mut source = data.weapon_passive(prepared.weapon.weapon_id);
+        if let Some(overlay) = data.weapon_passive_overlay(prepared.weapon.weapon_id, *upgrade) {
+            crate::math::merge_status_value(
+                &mut source.buildup.bleed,
+                &mut source.correction_flags.bleed,
+                overlay.buildup.bleed,
+                overlay.correction_flags.bleed,
+            );
+        }
+        bleed_source_stat_can_scale(source, prepared.weapon, STAT_ARC)
+    })
+}
+
+pub(super) fn active_stats_for_choice_with_base(
     prepared: &PreparedWeapon<'_>,
     aow_choice: &AowChoice<'_>,
     data: &GameData,
+    mut active: [bool; COMBAT_STAT_COUNT],
+    weapon_bleed: bool,
 ) -> [bool; COMBAT_STAT_COUNT] {
-    let mut active = std::array::from_fn(|idx| {
-        weapon_stat_can_increase_ar(prepared.weapon, data, idx)
-            || stat_can_increase_bleed_for_choice(prepared, aow_choice, data, idx)
-    });
+    if !active[STAT_ARC]
+        && !weapon_bleed
+        && data.rules.status_buildup_scales
+        && prepared.weapon.scaling[STAT_ARC] > 0.0
+    {
+        active[STAT_ARC] = aow_choice.aow.is_some_and(|aow| {
+            bleed_source_stat_can_scale(aow_status_source(aow), prepared.weapon, STAT_ARC)
+        });
+    }
     if active.iter().all(|stat| *stat) {
         return active;
     }
@@ -1153,6 +1190,16 @@ pub(super) fn active_stats_for_choice(
             });
     }
     active
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn active_stats_for_choice(
+    prepared: &PreparedWeapon<'_>,
+    aow_choice: &AowChoice<'_>,
+    data: &GameData,
+) -> [bool; COMBAT_STAT_COUNT] {
+    let (base_active, weapon_bleed) = weapon_base_active_stats(prepared, data);
+    active_stats_for_choice_with_base(prepared, aow_choice, data, base_active, weapon_bleed)
 }
 
 #[cfg(test)]
@@ -1185,30 +1232,26 @@ fn attack_row_damage_pairs<'r>(
         .map(move |damage_type| (row.overwrite_attack_element_correct_id, *damage_type))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn stat_can_increase_bleed_for_choice(
     prepared: &PreparedWeapon<'_>,
     aow_choice: &AowChoice<'_>,
     data: &GameData,
     stat_idx: usize,
 ) -> bool {
-    if !data.rules.status_buildup_scales {
+    let arc_scaling = prepared.weapon.scaling[STAT_ARC];
+    if stat_idx != STAT_ARC
+        || !data.rules.status_buildup_scales
+        || arc_scaling <= 0.0
+        || arc_scaling.is_nan()
+    {
         return false;
     }
 
-    prepared.upgrades.iter().any(|upgrade| {
-        let mut source = data.weapon_passive(prepared.weapon.weapon_id);
-        if let Some(overlay) = data.weapon_passive_overlay(prepared.weapon.weapon_id, *upgrade) {
-            crate::math::merge_status_value(
-                &mut source.buildup.bleed,
-                &mut source.correction_flags.bleed,
-                overlay.buildup.bleed,
-                overlay.correction_flags.bleed,
-            );
-        }
-        bleed_source_stat_can_scale(source, prepared.weapon, stat_idx)
-    }) || aow_choice.aow.is_some_and(|aow| {
-        bleed_source_stat_can_scale(aow_status_source(aow), prepared.weapon, stat_idx)
-    })
+    weapon_can_scale_bleed(prepared, data)
+        || aow_choice.aow.is_some_and(|aow| {
+            bleed_source_stat_can_scale(aow_status_source(aow), prepared.weapon, stat_idx)
+        })
 }
 
 pub(super) fn aow_status_source(aow: &Aow) -> StatusEffectSource {
