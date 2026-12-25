@@ -1,0 +1,241 @@
+/* Responsive web layout overrides (loaded only when VITE_WASM_BACKEND === "1").
+   Desktop viewports >= 1200px remain untouched. */
+
+@media (max-width: 1199px) {
+  html,
+  body {
+    min-width: 0;
+    max-width: 100%;
+    min-height: 100dvh;
+    overflow-x: clip;
+    overflow-y: auto;
+  }
+
+  .desktop-shell {
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    min-height: 100dvh;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+    overflow: visible;
+  }
+
+  .query-strip,
+  .center-workspace,
+  .workspace-panel,
+  .inspector {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .query-strip {
+    padding: 10px 12px 8px;
+    gap: 8px;
+  }
+
+  .strip-line {
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .strip-brand {
+    padding-right: 10px;
+  }
+
+  .strip-query {
+    order: 3;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .strip-actions {
+    margin-left: auto;
+    flex-wrap: wrap;
+  }
+
+  .strip-ribbon {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .ribbon-divider {
+    display: none;
+  }
+
+  .ribbon-stats {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    max-width: 100%;
+    gap: 6px 8px;
+  }
+
+  .ribbon-stat.combat-start {
+    margin-left: 0;
+  }
+
+  .profile-switch button,
+  .strip-token,
+  .strip-palette,
+  .inspector-actions button,
+  .workspace-tabs button {
+    min-height: 36px;
+  }
+
+  .center-workspace {
+    overflow: visible;
+    padding: 10px 12px;
+  }
+
+  .workspace-tabs {
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .workspace-tabs button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .workspace-panel {
+    height: auto;
+    min-height: 360px;
+    overflow: visible;
+  }
+
+  .rankings-panel .result-board {
+    max-height: 70dvh;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .paths-panel,
+  .affinity-panel,
+  .compare-panel,
+  .compare-deltas {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .inspector {
+    overflow: visible;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding: 14px 12px 24px;
+  }
+
+  .inspector-actions {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 760px) {
+  .strip-brand {
+    padding-right: 0;
+    border-right: 0;
+  }
+
+  .profile-switch {
+    flex: 1 1 auto;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .profile-switch button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .workspace-tabs {
+    gap: 2px;
+    padding: 3px;
+  }
+
+  .workspace-tabs button {
+    padding: 6px 9px;
+    gap: 5px;
+    font-size: var(--text-note);
+  }
+
+  .result-head > span:last-child,
+  .result-row > span:last-child {
+    position: static;
+  }
+
+  .analysis-workspace-header {
+    padding-inline: 12px;
+  }
+
+  .analysis-workspace-header .header-controls {
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+
+  .compare-deltas {
+    padding-inline: 12px;
+  }
+
+  .compare-build-details,
+  .compare-matrix > summary,
+  .compare-panel > .analysis-state {
+    margin-inline: 12px;
+  }
+
+  .paths-panel .workspace-progress,
+  .affinity-panel .workspace-progress {
+    margin-inline: 12px;
+  }
+
+  .paths-panel .path-lanes {
+    padding-inline: 12px;
+  }
+
+  .affinity-panel .affinity-chart,
+  .affinity-panel .affinity-ranking,
+  .affinity-panel .crossover-table {
+    margin-inline: 12px;
+  }
+
+  .popover-panel.export-panel,
+  .popover-panel.column-guide-panel,
+  .popover-panel.about-panel,
+  .popover-panel.options-panel,
+  .popover-panel.requirements-panel {
+    width: min(calc(100vw - 24px), 480px);
+    max-width: calc(100vw - 24px);
+  }
+
+  .popover-panel.options-panel {
+    max-height: calc(100dvh - 24px);
+    overflow-y: auto;
+  }
+
+  .options-panel .editor-sections {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+  }
+
+  .options-panel .editor-sections > .options-limits {
+    grid-column: 1;
+    grid-row: auto;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .column-guide > div {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}

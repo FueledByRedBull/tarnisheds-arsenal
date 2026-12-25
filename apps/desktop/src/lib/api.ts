@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { cancelledError, createNativeJobQueue } from "./native-jobs";
+import { cancelledError, createBoundedNativeJobPool } from "./native-jobs";
 import { errorMessage } from "./format";
 import type {
   AnalysisJobStatusDto,
@@ -24,7 +24,9 @@ import type {
   WeaponProfileRequestDto,
 } from "./types";
 
-const analysisQueue = createNativeJobQueue<AnalysisJobStatusDto>(
+const ANALYSIS_JOB_CONCURRENCY = 4;
+const analysisQueue = createBoundedNativeJobPool<AnalysisJobStatusDto>(
+  ANALYSIS_JOB_CONCURRENCY,
   jobId => call("get_analysis_status", { jobId }),
   jobId => call("cancel_analysis", { jobId }),
 );
@@ -36,6 +38,10 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
     } catch (error) {
       throw new Error(errorMessage(error));
     }
+  }
+  if (import.meta.env.VITE_WASM_BACKEND === "1") {
+    const { wasmInvoke } = await import("./wasm-backend");
+    return wasmInvoke<T>(command, args);
   }
   if (import.meta.env.DEV) {
     const { mockInvoke } = await import("./browser-backend");

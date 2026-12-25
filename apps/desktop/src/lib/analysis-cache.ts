@@ -13,13 +13,29 @@ type CacheEntry<T> = {
   controller: AbortController;
 };
 
+type RankingsCacheValue = { rows: SolvedBuildDto[]; setups: number };
+
 const CACHE_TTL_MS = 15 * 60 * 1000;
+const COMPARISON_CACHE_MAX_ENTRIES = 16;
+const RANKINGS_CACHE_MAX_ENTRIES = 32;
 const solveBuildCache = new Map<CacheKey, CacheEntry<SolvedBuildDto | null>>();
 const upgradeSeriesCache = new Map<CacheKey, CacheEntry<UpgradePointDto[]>>();
 const weaponProfileCache = new Map<CacheKey, CacheEntry<WeaponProfileDto>>();
+const completedComparisonCache = new Map<CacheKey, { rows: SolvedBuildDto[]; expiresAt: number }>();
+const rankingsSearchCache = new Map<CacheKey, RankingsCacheValue & { expiresAt: number }>();
 let cacheDataVersion = "unknown";
 let cacheGeneration = 0;
-let completedComparison: { key: string; rows: SolvedBuildDto[] } | null = null;
+
+function trimLru<T>(cache: Map<CacheKey, T>, maxEntries: number): void {
+  for (const oldKey of cache.keys()) {
+    if (cache.size <= maxEntries) break;
+    cache.delete(oldKey);
+  }
+}
+
+export function getAnalysisCacheGeneration(): number {
+  return cacheGeneration;
+}
 
 export function setAnalysisCacheVersion(dataVersion: string): void {
   if (cacheDataVersion === dataVersion) return;
@@ -29,7 +45,8 @@ export function setAnalysisCacheVersion(dataVersion: string): void {
 
 export function clearAnalysisCaches(): void {
   cacheGeneration += 1;
-  completedComparison = null;
+  completedComparisonCache.clear();
+  rankingsSearchCache.clear();
   for (const cache of [solveBuildCache, upgradeSeriesCache, weaponProfileCache]) {
     for (const entry of cache.values()) if (entry.pending) entry.controller.abort();
   }
@@ -38,15 +55,55 @@ export function clearAnalysisCaches(): void {
   weaponProfileCache.clear();
 }
 
+export function getCachedRankingsSearch(
+  request: OptimizeRequestDto,
+  dataVersion = cacheDataVersion,
+): RankingsCacheValue | null {
+  const key = stableSignature({ version: dataVersion, request });
+  const entry = rankingsSearchCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    rankingsSearchCache.delete(key);
+    return null;
+  }
+  rankingsSearchCache.delete(key);
+  rankingsSearchCache.set(key, entry);
+  return { rows: entry.rows, setups: entry.setups };
+}
+
+export function setCachedRankingsSearch(
+  request: OptimizeRequestDto,
+  value: RankingsCacheValue,
+  expectedGeneration: number,
+  dataVersion = cacheDataVersion,
+): void {
+  if (cacheGeneration !== expectedGeneration) return;
+  const key = stableSignature({ version: dataVersion, request });
+  rankingsSearchCache.delete(key);
+  rankingsSearchCache.set(key, { rows: value.rows, setups: value.setups, expiresAt: Date.now() + CACHE_TTL_MS });
+  trimLru(rankingsSearchCache, RANKINGS_CACHE_MAX_ENTRIES);
+}
+
 export async function cachedComparisonSearch(request: OptimizeRequestDto, signal: AbortSignal): Promise<SolvedBuildDto[]> {
   if (signal.aborted) throw cancelledError();
   const version = cacheDataVersion;
   const generation = cacheGeneration;
   const key = stableSignature({ version, request });
-  if (completedComparison?.key === key) return completedComparison.rows;
+  const now = Date.now();
+  const hit = completedComparisonCache.get(key);
+  if (hit && hit.expiresAt > now) {
+    completedComparisonCache.delete(key);
+    completedComparisonCache.set(key, hit);
+    return hit.rows;
+  }
+  if (hit) completedComparisonCache.delete(key);
   const rows = await runSearchRequestForRows(request, signal);
   if (signal.aborted) throw cancelledError();
-  if (cacheGeneration === generation) completedComparison = { key, rows };
+  if (cacheGeneration === generation) {
+    completedComparisonCache.delete(key);
+    completedComparisonCache.set(key, { rows, expiresAt: Date.now() + CACHE_TTL_MS });
+    trimLru(completedComparisonCache, COMPARISON_CACHE_MAX_ENTRIES);
+  }
   return rows;
 }
 

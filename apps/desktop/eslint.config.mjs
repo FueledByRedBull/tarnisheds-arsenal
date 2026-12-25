@@ -3,7 +3,7 @@ import { defineConfig } from "eslint/config";
 import tseslint from "typescript-eslint";
 
 export default defineConfig(
-  { ignores: ["dist/", "src-tauri/", "test-results/"] },
+  { ignores: ["dist/", "dist-web/", "src/wasm-pkg/", "src-tauri/", "test-results/"] },
   {
     files: ["**/*.{ts,tsx}"],
     extends: [tseslint.configs.recommendedTypeChecked],

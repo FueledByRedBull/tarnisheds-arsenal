@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::data::load_game_data;
 use crate::math::CUSTOM_STATS_CLASS_NAME;
@@ -2194,7 +2194,7 @@ fn compiled_first_hit_skips_zero_damage_activation() {
 #[test]
 fn sole_scaling_aow_shortcut_respects_plateaus_and_nonmonotonic_curves() {
     let mut data = load_data();
-    let curve = data.calc_correct[1].as_mut().expect("physical curve 1");
+    let curve = data.calc_curve_mut(1).expect("physical curve 1");
     // The best value is a plateau before the terminal point, with a dip in
     // between. A single-stat shortcut must defer to the exact DP here.
     curve[12] = Some(1.0);
@@ -2304,9 +2304,7 @@ fn dynamic_ar_search_checks_every_feasible_active_spend() {
         ([1.0, 0.5, 0.0], 12),
     ] {
         let mut game_data = load_data();
-        let curve = game_data.calc_correct[1]
-            .as_mut()
-            .expect("physical curve 1");
+        let curve = game_data.calc_curve_mut(1).expect("physical curve 1");
         for (stat, value) in (12_usize..=14).zip(values) {
             curve[stat] = Some(value);
         }
@@ -3014,11 +3012,7 @@ fn ar_bleed_frontier_matches_repeated_locked_arc_solves_and_preserves_ties() {
         .expect("blood Uchigatana")
         .clone();
     for curve_id in [weapon.damage_curve_ids[0], weapon.status_curve_ids.blood] {
-        let curve = game_data
-            .calc_correct
-            .get_mut(curve_id)
-            .and_then(Option::as_mut)
-            .expect("curve exists");
+        let curve = game_data.calc_curve_mut(curve_id).expect("curve exists");
         curve[8] = Some(1.0);
         curve[9] = Some(4.0);
         curve[10] = Some(2.0);
@@ -3098,7 +3092,7 @@ fn ar_bleed_frontier_matches_complete_all_five_stat_enumeration() {
                 .find(|w| w.name == "Uchigatana" && w.affinity == affinity)
                 .unwrap();
             for id in weapon.damage_curve_ids {
-                if let Some(Some(curve)) = data.calc_correct.get_mut(id) {
+                if let Some(curve) = data.calc_curve_mut(id) {
                     for value in curve.iter_mut().flatten() {
                         *value = 1.0;
                     }
@@ -3218,7 +3212,7 @@ fn arc_frontier_reuse_matches_every_independently_enumerated_winner() {
                                     .unwrap()
                                     .damage_curve_ids;
                                 for id in ids {
-                                    if let Some(Some(curve)) = data.calc_correct.get_mut(id) {
+                                    if let Some(curve) = data.calc_curve_mut(id) {
                                         for value in curve.iter_mut().flatten() {
                                             *value = 1.0;
                                         }
@@ -3449,11 +3443,7 @@ fn arc_frontier_reuse_matches_locked_solves_at_caps_and_large_budgets() {
         .unwrap()
         .clone();
     for curve_id in [weapon.damage_curve_ids[0], weapon.status_curve_ids.blood] {
-        let curve = data
-            .calc_correct
-            .get_mut(curve_id)
-            .and_then(Option::as_mut)
-            .unwrap();
+        let curve = data.calc_curve_mut(curve_id).unwrap();
         curve[8] = Some(1.0);
         curve[9] = Some(4.0);
         curve[10] = Some(2.0);
@@ -4637,7 +4627,15 @@ fn primary_work_units_share_ashes_but_damage_work_units_stay_fine_grained() {
         build_search_work_units(&damage, true, &mut || true)
             .expect("damage work units")
             .iter()
-            .all(|unit| unit.aow_end - unit.aow_start == 1)
+            .all(|unit| unit.aow_end - unit.aow_start <= PARALLEL_SKILL_AOW_CHUNK_SIZE)
+    );
+    assert!(
+        build_search_work_units(&damage, true, &mut || true)
+            .expect("damage work units")
+            .len()
+            > build_search_work_units(&damage, false, &mut || true)
+                .expect("grouped damage work units")
+                .len()
     );
     assert_eq!(
         fine.iter().map(|unit| unit.candidate_count).sum::<u64>(),
@@ -5570,7 +5568,8 @@ fn progress_poll_emits_without_new_candidates() {
         },
         || true,
     );
-    progress.last_emit.last_at = Instant::now() - PROGRESS_MIN_INTERVAL - Duration::from_secs(1);
+    progress.last_emit.last_at =
+        crate::clock::Instant::now() - PROGRESS_MIN_INTERVAL - Duration::from_secs(1);
 
     for _ in 0..(PROGRESS_POLL_BATCH - 1) {
         progress.poll().expect("poll stays quiet before its batch");

@@ -561,12 +561,14 @@ mod integration_tests {
                     finished: None,
                 }));
                 let cancel = Arc::new(AtomicBool::new(false));
+                let notify = Arc::new(std::sync::Condvar::new());
                 registry
                     .insert_if_idle(
                         "first".into(),
                         AsyncJobHandle {
                             cancel: Arc::clone(&cancel),
                             status: Arc::clone(&status),
+                            notify: Arc::clone(&notify),
                         },
                     )
                     .unwrap();
@@ -584,6 +586,7 @@ mod integration_tests {
                 let worker_status = Arc::clone(&status);
                 let supervisor = crate::spawn_supervised_job(
                     Arc::clone(&status),
+                    notify,
                     move || {
                         if !during_calculation {
                             worker_injected.store(true, Ordering::Relaxed);
@@ -630,6 +633,7 @@ mod integration_tests {
                                 progress: None,
                                 finished: None,
                             })),
+                            notify: Arc::new(std::sync::Condvar::new()),
                         },
                     )
                     .expect("joined failed Paths job permits restart");

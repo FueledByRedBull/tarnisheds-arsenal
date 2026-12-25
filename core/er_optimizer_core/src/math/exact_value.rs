@@ -3,7 +3,7 @@ use std::fmt;
 use std::iter::Sum;
 use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Sub, SubAssign};
 
-use num_bigint::BigInt;
+use num_bigint::{BigInt, BigUint};
 use num_integer::Integer;
 use num_rational::{BigRational, Ratio};
 use num_traits::{CheckedAdd, CheckedDiv, CheckedMul, CheckedSub, One, Signed, ToPrimitive, Zero};
@@ -172,6 +172,107 @@ fn small_float_is_safe(value: &SmallRatio) -> bool {
     denominator_bits <= 72 || numerator_bits >= denominator_bits + 55
 }
 
+fn checked_shl_i128(value: i128, shift: u32) -> Option<i128> {
+    if shift == 0 {
+        return Some(value);
+    }
+    if shift >= 127 || value == i128::MIN {
+        return None;
+    }
+    if value.unsigned_abs() <= (i128::MAX as u128) >> shift {
+        Some(value << shift)
+    } else {
+        None
+    }
+}
+
+fn reduce_powers_of_two(numer: i128, denom: i128) -> (i128, i128) {
+    if numer == 0 {
+        return (0, 1);
+    }
+    let tz = numer
+        .unsigned_abs()
+        .trailing_zeros()
+        .min(denom.trailing_zeros());
+    (numer >> tz, denom >> tz)
+}
+
+fn dyadic_add_sub(ln: i128, ld: i128, rn: i128, rd: i128, subtract: bool) -> Option<ExactRational> {
+    let (ln, ld) = reduce_powers_of_two(ln, ld);
+    let (rn, rd) = reduce_powers_of_two(rn, rd);
+    let ltz = ld.trailing_zeros();
+    let rtz = rd.trailing_zeros();
+    let (a, b, denom) = if ltz >= rtz {
+        let b = checked_shl_i128(rn, ltz - rtz)?;
+        (ln, b, ld)
+    } else {
+        let a = checked_shl_i128(ln, rtz - ltz)?;
+        (a, rn, rd)
+    };
+    let numer = if subtract {
+        a.checked_sub(b)?
+    } else {
+        a.checked_add(b)?
+    };
+    if numer == 0 {
+        return Some(ExactRational::zero());
+    }
+    let (numer, denom) = reduce_powers_of_two(numer, denom);
+    small_parts_are_safe(numer, denom).then(|| ExactRational::Small(Ratio::new_raw(numer, denom)))
+}
+
+fn cmp_small(left: &SmallRatio, right: &SmallRatio) -> Ordering {
+    let (ln, ld) = (*left.numer(), *left.denom());
+    let (rn, rd) = (*right.numer(), *right.denom());
+    if ln == 0 {
+        return 0.cmp(&rn);
+    }
+    if rn == 0 {
+        return ln.cmp(&0);
+    }
+    let left_neg = ln < 0;
+    let right_neg = rn < 0;
+    if left_neg != right_neg {
+        return if left_neg {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        };
+    }
+    if ld == rd {
+        return ln.cmp(&rn);
+    }
+    if (ld as u128).is_power_of_two() && (rd as u128).is_power_of_two() {
+        let (ln, ld) = reduce_powers_of_two(ln, ld);
+        let (rn, rd) = reduce_powers_of_two(rn, rd);
+        let ltz = ld.trailing_zeros();
+        let rtz = rd.trailing_zeros();
+        if ltz >= rtz {
+            return match checked_shl_i128(rn, ltz - rtz) {
+                Some(b) => ln.cmp(&b),
+                None => {
+                    if left_neg {
+                        Ordering::Greater
+                    } else {
+                        Ordering::Less
+                    }
+                }
+            };
+        }
+        return match checked_shl_i128(ln, rtz - ltz) {
+            Some(a) => a.cmp(&rn),
+            None => {
+                if left_neg {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }
+            }
+        };
+    }
+    left.cmp(right)
+}
+
 fn add_values(left: &ExactRational, right: &ExactRational) -> ExactRational {
     if left.is_zero() {
         return right.clone();
@@ -179,18 +280,27 @@ fn add_values(left: &ExactRational, right: &ExactRational) -> ExactRational {
     if right.is_zero() {
         return left.clone();
     }
-    if let (ExactRational::Small(left), ExactRational::Small(right)) = (left, right)
-        && left.denom() == right.denom()
-        && let Some(numer) = left.numer().checked_add(right.numer())
-        && small_parts_are_safe(numer, *left.denom())
-    {
-        return ExactRational::Small(Ratio::new_raw(numer, *left.denom()));
-    }
-    if let (ExactRational::Small(left), ExactRational::Small(right)) = (left, right)
-        && let Some(value) = left.checked_add(right)
-        && small_parts_are_safe(*value.numer(), *value.denom())
-    {
-        return ExactRational::Small(value);
+    if let (ExactRational::Small(left), ExactRational::Small(right)) = (left, right) {
+        let (ln, ld) = (*left.numer(), *left.denom());
+        let (rn, rd) = (*right.numer(), *right.denom());
+        if ld == rd
+            && let Some(numer) = ln.checked_add(rn)
+            && small_parts_are_safe(numer, ld)
+        {
+            let (numer, denom) = reduce_powers_of_two(numer, ld);
+            return ExactRational::Small(Ratio::new_raw(numer, denom));
+        }
+        if (ld as u128).is_power_of_two()
+            && (rd as u128).is_power_of_two()
+            && let Some(value) = dyadic_add_sub(ln, ld, rn, rd, false)
+        {
+            return value;
+        }
+        if let Some(value) = left.checked_add(right)
+            && small_parts_are_safe(*value.numer(), *value.denom())
+        {
+            return ExactRational::Small(value);
+        }
     }
     ExactRational::from_big(left.to_big() + right.to_big())
 }
@@ -199,18 +309,34 @@ fn sub_values(left: &ExactRational, right: &ExactRational) -> ExactRational {
     if right.is_zero() {
         return left.clone();
     }
-    if let (ExactRational::Small(left), ExactRational::Small(right)) = (left, right)
-        && left.denom() == right.denom()
-        && let Some(numer) = left.numer().checked_sub(right.numer())
-        && small_parts_are_safe(numer, *left.denom())
+    if left.is_zero()
+        && let ExactRational::Small(right) = right
+        && let Some(numer) = right.numer().checked_neg()
+        && small_parts_are_safe(numer, *right.denom())
     {
-        return ExactRational::Small(Ratio::new_raw(numer, *left.denom()));
+        return ExactRational::Small(Ratio::new_raw(numer, *right.denom()));
     }
-    if let (ExactRational::Small(left), ExactRational::Small(right)) = (left, right)
-        && let Some(value) = left.checked_sub(right)
-        && small_parts_are_safe(*value.numer(), *value.denom())
-    {
-        return ExactRational::Small(value);
+    if let (ExactRational::Small(left), ExactRational::Small(right)) = (left, right) {
+        let (ln, ld) = (*left.numer(), *left.denom());
+        let (rn, rd) = (*right.numer(), *right.denom());
+        if ld == rd
+            && let Some(numer) = ln.checked_sub(rn)
+            && small_parts_are_safe(numer, ld)
+        {
+            let (numer, denom) = reduce_powers_of_two(numer, ld);
+            return ExactRational::Small(Ratio::new_raw(numer, denom));
+        }
+        if (ld as u128).is_power_of_two()
+            && (rd as u128).is_power_of_two()
+            && let Some(value) = dyadic_add_sub(ln, ld, rn, rd, true)
+        {
+            return value;
+        }
+        if let Some(value) = left.checked_sub(right)
+            && small_parts_are_safe(*value.numer(), *value.denom())
+        {
+            return ExactRational::Small(value);
+        }
     }
     ExactRational::from_big(left.to_big() - right.to_big())
 }
@@ -225,18 +351,32 @@ fn mul_values(left: &ExactRational, right: &ExactRational) -> ExactRational {
     if right.is_one() {
         return left.clone();
     }
-    if let (ExactRational::Small(left), ExactRational::Small(right)) = (left, right)
-        && let Some(numer) = left.numer().checked_mul(right.numer())
-        && let Some(denom) = left.denom().checked_mul(right.denom())
-        && small_parts_are_safe(numer, denom)
-    {
-        return ExactRational::Small(Ratio::new_raw(numer, denom));
-    }
-    if let (ExactRational::Small(left), ExactRational::Small(right)) = (left, right)
-        && let Some(value) = left.checked_mul(right)
-        && small_parts_are_safe(*value.numer(), *value.denom())
-    {
-        return ExactRational::Small(value);
+    if let (ExactRational::Small(left), ExactRational::Small(right)) = (left, right) {
+        let (mut ln, mut ld) = (*left.numer(), *left.denom());
+        let (mut rn, mut rd) = (*right.numer(), *right.denom());
+        let z1 = ln.unsigned_abs().trailing_zeros().min(ld.trailing_zeros());
+        ln >>= z1;
+        ld >>= z1;
+        let z2 = rn.unsigned_abs().trailing_zeros().min(rd.trailing_zeros());
+        rn >>= z2;
+        rd >>= z2;
+        let z3 = ln.unsigned_abs().trailing_zeros().min(rd.trailing_zeros());
+        ln >>= z3;
+        rd >>= z3;
+        let z4 = rn.unsigned_abs().trailing_zeros().min(ld.trailing_zeros());
+        rn >>= z4;
+        ld >>= z4;
+        if let Some(numer) = ln.checked_mul(rn)
+            && let Some(denom) = ld.checked_mul(rd)
+            && small_parts_are_safe(numer, denom)
+        {
+            return ExactRational::Small(Ratio::new_raw(numer, denom));
+        }
+        if let Some(value) = left.checked_mul(right)
+            && small_parts_are_safe(*value.numer(), *value.denom())
+        {
+            return ExactRational::Small(value);
+        }
     }
     ExactRational::from_big(left.to_big() * right.to_big())
 }
@@ -378,7 +518,7 @@ impl PartialOrd for ExactRational {
 impl Ord for ExactRational {
     fn cmp(&self, other: &Self) -> Ordering {
         match (self, other) {
-            (Self::Small(left), Self::Small(right)) => left.cmp(right),
+            (Self::Small(left), Self::Small(right)) => cmp_small(left, right),
             (Self::Big(left), Self::Big(right)) => left.cmp(right),
             (Self::Small(left), Self::Big(right)) => big_from_small(left).cmp(right.as_ref()),
             (Self::Big(left), Self::Small(right)) => left.as_ref().cmp(&big_from_small(right)),
@@ -431,25 +571,90 @@ impl ToPrimitive for ExactRational {
     /// Rounds once to the nearest f32 (ties to even). The num-traits default goes
     /// through f64 and can round twice for values with more than 53 significant bits.
     fn to_f32(&self) -> Option<f32> {
-        if let Self::Small(value) = self
-            && (*value.denom() as u128).is_power_of_two()
-        {
-            // i128 -> f32 rounds once; the power-of-two scaling is exact unless subnormal.
-            let result = f64::from(*value.numer() as f32) / *value.denom() as f64;
-            if result == 0.0 || result.abs() >= f64::from(f32::MIN_POSITIVE) {
-                return Some(result as f32);
+        match self {
+            Self::Small(value) => {
+                let (numer, denom) = (*value.numer(), *value.denom());
+                if (denom as u128).is_power_of_two() {
+                    // i128 -> f32 rounds once; the power-of-two scaling is exact unless subnormal.
+                    let result = f64::from(numer as f32) / denom as f64;
+                    if result == 0.0 || result.abs() >= f64::from(f32::MIN_POSITIVE) {
+                        return Some(result as f32);
+                    }
+                }
+                small_to_f32(numer, denom)
+            }
+            Self::Big(value) => {
+                if value.is_zero() {
+                    Some(0.0)
+                } else {
+                    big_to_f32_parts(
+                        value.numer().magnitude(),
+                        value.denom().magnitude(),
+                        value.is_negative(),
+                    )
+                }
             }
         }
-        big_to_f32(&self.to_big())
     }
 }
 
+/// Zero-allocation, GCD-free single-rounded IEEE-754 f32 conversion for `ExactRational::Small`.
+fn small_to_f32(numer: i128, denom: i128) -> Option<f32> {
+    if numer == 0 {
+        return Some(0.0);
+    }
+    let negative = numer < 0;
+    let n = numer.unsigned_abs();
+    let d = denom.unsigned_abs();
+    let n_bits = 128 - n.leading_zeros() as i64;
+    let d_bits = 128 - d.leading_zeros() as i64;
+    let estimate = n_bits - d_bits;
+    let reaches = if estimate >= 0 {
+        n >= d << (estimate as u32)
+    } else {
+        (n << ((-estimate) as u32)) >= d
+    };
+    let exponent = if reaches { estimate } else { estimate - 1 };
+    let shift = (23 - exponent).min(149) + 1;
+    let steps = (exponent + shift) as u32;
+    let (mut r, denom_cmp) = if exponent >= 0 {
+        let d_shifted = d << (exponent as u32);
+        (n - d_shifted, d_shifted)
+    } else {
+        let n_shifted = n << ((-exponent) as u32);
+        (n_shifted - d, d)
+    };
+    let mut quotient = 1_u64;
+    for _ in 0..steps {
+        quotient <<= 1;
+        if r >= denom_cmp - r {
+            r -= denom_cmp - r;
+            quotient |= 1;
+        } else {
+            r <<= 1;
+        }
+    }
+    let mut mantissa = quotient >> 1;
+    if (quotient & 1) != 0 && (r != 0 || (mantissa & 1) != 0) {
+        mantissa += 1;
+    }
+    let magnitude = (mantissa as f64 * 2f64.powi(1 - shift as i32)) as f32;
+    Some(if negative { -magnitude } else { magnitude })
+}
+
+#[cfg(test)]
 fn big_to_f32(value: &BigRational) -> Option<f32> {
     if value.is_zero() {
         return Some(0.0);
     }
-    let numer = value.numer().magnitude();
-    let denom = value.denom().magnitude();
+    big_to_f32_parts(
+        value.numer().magnitude(),
+        value.denom().magnitude(),
+        value.is_negative(),
+    )
+}
+
+fn big_to_f32_parts(numer: &BigUint, denom: &BigUint, negative: bool) -> Option<f32> {
     // exponent = floor(log2(|value|)), from the operand bit lengths.
     let estimate = numer.bits() as i64 - denom.bits() as i64;
     let reaches = |exponent: i64| {
@@ -477,11 +682,7 @@ fn big_to_f32(value: &BigRational) -> Option<f32> {
     }
     // The mantissa fits 25 bits, so this product and the f32 conversion are exact.
     let magnitude = (mantissa.to_f64()? * 2f64.powi(1 - shift as i32)) as f32;
-    Some(if value.is_negative() {
-        -magnitude
-    } else {
-        magnitude
-    })
+    Some(if negative { -magnitude } else { magnitude })
 }
 
 impl Sum for ExactRational {
@@ -633,5 +834,112 @@ mod tests {
         assert_eq!(tiny.to_f32(), Some(f32::from_bits(2)));
         let huge = ExactRational::from_integer(BigInt::one() << 200);
         assert_eq!(huge.to_f32(), Some(f32::INFINITY));
+    }
+
+    #[test]
+    fn dyadic_fast_paths_handle_shifts_reduction_and_comparisons() {
+        // Shift >= 127 promotes without wrapping mod 128 or flipping sign.
+        let one_tiny = ExactRational::new_raw(BigInt::from(1), BigInt::from(1_i128 << 126));
+        let large_int = ExactRational::new_raw(BigInt::from(3), BigInt::from(1));
+        assert_eq!(
+            (&one_tiny + &large_int).to_big(),
+            one_tiny.to_big() + large_int.to_big()
+        );
+        assert_eq!(
+            (&one_tiny - &large_int).to_big(),
+            one_tiny.to_big() - large_int.to_big()
+        );
+        assert_eq!(one_tiny.cmp(&large_int), Ordering::Less);
+        assert_eq!((-BigInt::from(1)).cmp(&BigInt::from(0)), Ordering::Less);
+        let neg_tiny = ExactRational::new_raw(BigInt::from(-1), BigInt::from(1_i128 << 126));
+        let neg_large = ExactRational::new_raw(BigInt::from(-3), BigInt::from(1));
+        assert_eq!(neg_tiny.cmp(&neg_large), Ordering::Greater);
+        assert_eq!(neg_large.cmp(&neg_tiny), Ordering::Less);
+
+        // Repeated dyadic sums reduce trailing zeros and stay Small.
+        let mut acc = ExactRational::new_raw(BigInt::from(1), BigInt::from(1_i128 << 120));
+        let step = ExactRational::new_raw(BigInt::from(1), BigInt::from(1_i128 << 120));
+        for _ in 0..8 {
+            acc = &acc + &step;
+            assert!(acc.small().is_some());
+        }
+        assert_eq!(acc.to_big(), big(9, 1_i128 << 120));
+
+        // Cross-cancellation of powers of 2 avoids i128 overflow in mul_values.
+        let a = ExactRational::new_raw(BigInt::from(1_i128 << 100), BigInt::from(3));
+        let b = ExactRational::new_raw(BigInt::from(5), BigInt::from(1_i128 << 100));
+        let product = &a * &b;
+        assert!(product.small().is_some());
+        assert_eq!(product.to_big(), big(5, 3));
+
+        // Guard checked_shl_i128 at boundaries.
+        assert_eq!(checked_shl_i128(1, 127), None);
+        assert_eq!(checked_shl_i128(1, 126), Some(1_i128 << 126));
+        assert_eq!(checked_shl_i128(i128::MIN, 1), None);
+        assert_eq!(checked_shl_i128(i128::MIN + 1, 0), Some(i128::MIN + 1));
+        assert_eq!(checked_shl_i128(-1, 126), Some(-(1_i128 << 126)));
+        assert_eq!(checked_shl_i128(-2, 126), None);
+    }
+
+    #[test]
+    fn small_to_f32_matches_big_to_f32_across_extremes() {
+        let cases = [
+            (0_i128, 1_i128),
+            (1, i128::MAX),
+            (-1, i128::MAX),
+            (1, (1_i128 << 126) + 1),
+            (1, 1_i128 << 126),
+            (-1, 1_i128 << 126),
+            (3, 1_i128 << 126),
+            (i128::MAX, 1),
+            (i128::MIN + 1, 1),
+            (i128::MAX, i128::MAX),
+            (i128::MAX - 1, i128::MAX),
+            (i128::MIN + 1, i128::MAX),
+            (i128::MAX, 3),
+            (i128::MIN + 1, 3),
+            // Exact halfway ties-to-even near 1.0 with non-power-of-two denominators.
+            ((1_i128 << 24) + 1, 1_i128 << 24),
+            (((1_i128 << 24) + 1) * 3, (1_i128 << 24) * 3),
+            (((1_i128 << 24) + 3) * 3, (1_i128 << 24) * 3),
+            (-(((1_i128 << 24) + 1) * 3), (1_i128 << 24) * 3),
+            // Subnormal boundaries.
+            (1, 1_i128 << 125),
+            (1025, 3),
+            (
+                123_456_789_012_345_678_901_234_567_890_i128,
+                98_765_432_109_876_543_210_987_654_321_i128,
+            ),
+        ];
+        for (numer, denom) in cases {
+            let value = ExactRational::new_raw(BigInt::from(numer), BigInt::from(denom));
+            let expected = big_to_f32(&value.to_big());
+            assert_eq!(value.to_f32(), expected, "numer={numer} denom={denom}");
+            assert_eq!(
+                small_to_f32(numer, denom),
+                expected,
+                "small numer={numer} denom={denom}"
+            );
+        }
+        // Pseudo-random 120-127 bit pairs with non-dyadic denominators.
+        let mut seed = 0xDEAD_BEEF_CAFE_BABE_1234_5678_9ABC_DEF0_u128;
+        for i in 0..512 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let n_raw = (seed >> 1) as i128;
+            let n = if i % 2 == 0 { n_raw } else { -n_raw };
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let d = ((seed >> (1 + (i % 100))) | 1) as i128;
+            if n == i128::MIN || d <= 0 {
+                continue;
+            }
+            let value = ExactRational::new_raw(BigInt::from(n), BigInt::from(d));
+            let expected = big_to_f32(&value.to_big());
+            assert_eq!(value.to_f32(), expected, "i={i} n={n} d={d}");
+            assert_eq!(small_to_f32(n, d), expected, "small i={i} n={n} d={d}");
+        }
     }
 }

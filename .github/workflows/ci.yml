@@ -148,16 +148,25 @@ jobs:
           cargo fmt --all --manifest-path core/er_optimizer_core/Cargo.toml -- --check
           cargo fmt --all --manifest-path apps/desktop/src-tauri/Cargo.toml -- --check
 
+      - name: Cache Cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/git/db
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+
       - name: Cache Cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/git
-            ~/.cargo/registry
-            .codex-tmp/ci-target/debug
-          key: ${{ runner.os }}-ci-test-opt1-${{ hashFiles('rust-toolchain.toml', 'core/er_optimizer_core/Cargo.toml', 'core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
+            .codex-tmp/ci-target/debug/deps
+            .codex-tmp/ci-target/debug/build
+            .codex-tmp/ci-target/debug/.fingerprint
+          key: ${{ runner.os }}-ci-test-opt1-v2-${{ hashFiles('rust-toolchain.toml', 'core/er_optimizer_core/Cargo.toml', 'core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-ci-test-opt1-
+            ${{ runner.os }}-ci-test-opt1-v2-
 
       - name: Rust Clippy
         run: |
@@ -195,7 +204,7 @@ jobs:
     needs: select-checks
     if: ${{ needs.select-checks.outputs.rust == 'true' }}
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 59
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.codex-tmp/ci-target
     defaults:
@@ -226,16 +235,25 @@ jobs:
           rustc --version --verbose
           cargo --version
 
+      - name: Cache Cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/git/db
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+
       - name: Cache Cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/git
-            ~/.cargo/registry
-            .codex-tmp/ci-target/release
-          key: ${{ runner.os }}-ci-release-${{ hashFiles('rust-toolchain.toml', 'core/er_optimizer_core/Cargo.toml', 'core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
+            .codex-tmp/ci-target/release/deps
+            .codex-tmp/ci-target/release/build
+            .codex-tmp/ci-target/release/.fingerprint
+          key: ${{ runner.os }}-ci-release-v2-${{ hashFiles('rust-toolchain.toml', 'core/er_optimizer_core/Cargo.toml', 'core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-ci-release-
+            ${{ runner.os }}-ci-release-v2-
 
       - name: Core release tests and benchmark assertions
         run: cargo test --release --locked --manifest-path core/er_optimizer_core/Cargo.toml --lib --example benchmark_level_range --timings
@@ -275,7 +293,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: ".node-version"
           cache: "npm"
@@ -294,13 +312,27 @@ jobs:
           npm run lint
           npm run test:contracts
 
+      - name: Read locked Playwright version
+        id: pw-version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./apps/desktop/package-lock.json').packages['node_modules/@playwright/test'].version" | tr -d '\r\n')"
+          if [ -z "$version" ]; then
+            echo "Unable to read locked @playwright/test version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Cache Playwright browser
+        id: playwright-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~\AppData\Local\ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('apps/desktop/package-lock.json') }}
+          key: ${{ runner.os }}-playwright-${{ steps.pw-version.outputs.version }}
 
       - name: Install locked Playwright browser
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         working-directory: apps/desktop
         run: |
           node ./node_modules/@playwright/test/cli.js install chromium
@@ -336,16 +368,23 @@ jobs:
           echo "CARGO_TERM_COLOR=always" >> "$GITHUB_ENV"
           rustc --version --verbose
 
+      - name: Cache Cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/git/db
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+
       - name: Cache native desktop build
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/git
-            ~/.cargo/registry
-            apps/desktop/src-tauri/target/debug
-          key: ${{ runner.os }}-ci-desktop-app-${{ hashFiles('rust-toolchain.toml', 'core/er_optimizer_core/Cargo.toml', 'core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-ci-desktop-app-
+            apps/desktop/src-tauri/target/debug/deps
+            apps/desktop/src-tauri/target/debug/build
+            apps/desktop/src-tauri/target/debug/.fingerprint
+          key: ${{ runner.os }}-ci-desktop-app-v2-${{ hashFiles('rust-toolchain.toml', 'core/er_optimizer_core/Cargo.toml', 'core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
 
       - name: Build native desktop
         working-directory: apps/desktop
@@ -404,6 +443,26 @@ jobs:
           python -m unittest discover -s tools/phase4 -p "test_*.py"
           python tools/phase4/validate_phase4.py
 
+      - name: Cache Cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/git/db
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+
+      - name: Cache Cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            core/er_optimizer_core/target/debug/deps
+            core/er_optimizer_core/target/debug/build
+            core/er_optimizer_core/target/debug/.fingerprint
+          key: ${{ runner.os }}-ci-linux-core-v2-${{ hashFiles('rust-toolchain.toml', 'core/er_optimizer_core/Cargo.toml', 'core/er_optimizer_core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-ci-linux-core-v2-
+
       - name: Core tests and benchmark assertions
         run: cargo test --locked --manifest-path core/er_optimizer_core/Cargo.toml --lib --example benchmark_level_range --timings
 
@@ -411,7 +470,7 @@ jobs:
         run: cargo check --locked --manifest-path core/er_optimizer_core/Cargo.toml --all-targets --timings
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: ".node-version"
           cache: "npm"
@@ -452,7 +511,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: ".node-version"
           cache: "npm"
@@ -476,58 +535,124 @@ jobs:
 
       - name: Install frontend dependencies
         working-directory: apps/desktop
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --fund=false
+
+      - name: Cache Cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/git/db
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
 
       - name: Cache Linux desktop build
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/git
-            ~/.cargo/registry
-            apps/desktop/src-tauri/target/release
-          key: ${{ runner.os }}-ci-linux-desktop-${{ hashFiles('rust-toolchain.toml', 'core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+            apps/desktop/src-tauri/target/release/deps
+            apps/desktop/src-tauri/target/release/build
+            apps/desktop/src-tauri/target/release/.fingerprint
+            apps/desktop/src-tauri/target/debug/deps
+            apps/desktop/src-tauri/target/debug/build
+            apps/desktop/src-tauri/target/debug/.fingerprint
+          key: ${{ runner.os }}-ci-linux-desktop-v2-${{ hashFiles('rust-toolchain.toml', 'core/er_optimizer_core/Cargo.toml', 'core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-ci-linux-desktop-
+            ${{ runner.os }}-ci-linux-desktop-v2-
+
+      - name: Cache Tauri AppImage tooling
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/tauri
+          key: ${{ runner.os }}-tauri-appimage-tools-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock') }}
 
       - name: Build Linux packages
         working-directory: apps/desktop
-        # The restored cache holds the last build's packages; later steps expect only this build's.
+        # Ensure later steps see only this build's packages.
         run: |
           rm -rf src-tauri/target/release/bundle
           npm run tauri -- build --bundles deb,rpm,appimage
 
       - name: Native backend tests
+        env:
+          CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+          CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: "true"
+          CARGO_PROFILE_TEST_OVERFLOW_CHECKS: "true"
         run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 
       - name: Install the Debian package
         run: sudo apt-get install -y ./apps/desktop/src-tauri/target/release/bundle/deb/*.deb
 
+      - name: Cache tauri-driver
+        id: tauri-driver-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/tauri-driver
+          key: ${{ runner.os }}-tauri-driver-2.1.0-${{ hashFiles('rust-toolchain.toml') }}
+
       - name: Install tauri-driver
+        if: steps.tauri-driver-cache.outputs.cache-hit != 'true'
         run: cargo install tauri-driver --locked --version 2.1.0
 
-      - name: Installed app smoke test
-        working-directory: apps/desktop
-        run: xvfb-run -a node scripts/smoke-linux.mjs "$(dpkg -L "$(dpkg-deb -f src-tauri/target/release/bundle/deb/*.deb Package)" | grep -m1 '^/usr/bin/')"
-
-      - name: AppImage smoke test
-        working-directory: apps/desktop
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: "1"
+      # The Fedora image is pinned by its multi-platform index digest; update the tag and digest together.
+      # Docker runs the RPM smoke in its own network namespace, overlapping the host .deb and AppImage smokes.
+      - name: Linux smoke tests (.deb, AppImage, and Fedora RPM)
         run: |
-          appimage=(src-tauri/target/release/bundle/appimage/*.AppImage)
-          xvfb-run -a node scripts/smoke-linux.mjs "$PWD/${appimage[0]}"
+          set -euo pipefail
+          shopt -s nullglob
+          rpm_log="$RUNNER_TEMP/rpm-smoke.log"
+          docker run --rm \
+            --volume "$PWD:/work" \
+            --volume "$(dirname "$(command -v node)"):/opt/node:ro" \
+            --volume "$HOME/.cargo/bin/tauri-driver:/usr/local/bin/tauri-driver:ro" \
+            --env WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 \
+            --workdir /work/apps/desktop \
+            fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5 \
+            bash scripts/smoke-linux-rpm.sh >"$rpm_log" 2>&1 &
+          rpm_pid=$!
 
-      # The image is pinned by its multi-platform index digest; update the tag and digest together.
-      - name: RPM smoke test on Fedora
-        run: >-
-          docker run --rm
-          --volume "$PWD:/work"
-          --volume "$(dirname "$(command -v node)"):/opt/node:ro"
-          --volume "$HOME/.cargo/bin/tauri-driver:/usr/local/bin/tauri-driver:ro"
-          --env WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
-          --workdir /work/apps/desktop
-          fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
-          bash scripts/smoke-linux-rpm.sh
+          host_rc=0
+          echo "::group::Installed .deb smoke test"
+          debs=(apps/desktop/src-tauri/target/release/bundle/deb/*.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "expected one .deb, found ${#debs[@]}" >&2
+            host_rc=1
+          elif deb_pkg="$(dpkg-deb -f "${debs[0]}" Package)" &&
+               deb_bin="$(dpkg -L "$deb_pkg" | grep -m1 '^/usr/bin/')"; then
+            (cd apps/desktop && exec xvfb-run -a node scripts/smoke-linux.mjs "$deb_bin") || host_rc=$?
+          else
+            host_rc=$?
+          fi
+          echo "::endgroup::"
+
+          if [ "$host_rc" -eq 0 ]; then
+            echo "::group::AppImage smoke test"
+            appimages=(apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage)
+            if [ "${#appimages[@]}" -ne 1 ]; then
+              echo "expected one .AppImage, found ${#appimages[@]}" >&2
+              host_rc=1
+            else
+              appimage_abs="$PWD/${appimages[0]}"
+              (cd apps/desktop && exec env APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a node scripts/smoke-linux.mjs "$appimage_abs") || host_rc=$?
+            fi
+            echo "::endgroup::"
+          fi
+
+          rpm_rc=0
+          wait "$rpm_pid" || rpm_rc=$?
+
+          echo "::group::RPM smoke test on Fedora (exit $rpm_rc)"
+          cat "$rpm_log"
+          echo "::endgroup::"
+
+          if [ "$host_rc" -ne 0 ]; then
+            echo "Host Linux smoke tests failed with exit code $host_rc" >&2
+            exit "$host_rc"
+          fi
+          if [ "$rpm_rc" -ne 0 ]; then
+            echo "Fedora RPM smoke test failed with exit code $rpm_rc" >&2
+            exit "$rpm_rc"
+          fi
 
       - name: Upload Linux smoke failure evidence
         if: ${{ !cancelled() && hashFiles('apps/desktop/test-results/**') != '' }}

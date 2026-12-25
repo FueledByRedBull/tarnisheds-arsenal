@@ -7,7 +7,16 @@ vi.mock("./api", () => ({
   api: { weaponProfile, solveBuild },
 }));
 
-import { cachedComparisonSearch, cachedSolveBuild, cachedWeaponProfile as cachedProfileWeaponProfile, clearAnalysisCaches, setAnalysisCacheVersion } from "./analysis-cache";
+import {
+  cachedComparisonSearch,
+  cachedSolveBuild,
+  cachedWeaponProfile as cachedProfileWeaponProfile,
+  clearAnalysisCaches,
+  getAnalysisCacheGeneration,
+  getCachedRankingsSearch,
+  setAnalysisCacheVersion,
+  setCachedRankingsSearch,
+} from "./analysis-cache";
 import { defaultRequest } from "./state";
 import type { SolvedBuildDto, WeaponProfileDto } from "./types";
 
@@ -56,7 +65,7 @@ describe("analysis cache", () => {
     vi.useRealTimers();
   });
 
-  it("reuses only the last completed comparison for the same request and data identity", async () => {
+  it("reuses recent completed comparisons via LRU for the same request and data identity", async () => {
     search.mockResolvedValue([]);
     const signal = new AbortController().signal;
     await cachedComparisonSearch(defaultRequest, signal);
@@ -65,10 +74,64 @@ describe("analysis cache", () => {
     const changed = { ...defaultRequest, twoHanding: !defaultRequest.twoHanding };
     await cachedComparisonSearch(changed, signal);
     await cachedComparisonSearch(defaultRequest, signal);
-    expect(search).toHaveBeenCalledTimes(3);
+    expect(search).toHaveBeenCalledTimes(2);
     setAnalysisCacheVersion("comparison-new-model");
     await cachedComparisonSearch(defaultRequest, signal);
-    expect(search).toHaveBeenCalledTimes(4);
+    expect(search).toHaveBeenCalledTimes(3);
+  });
+
+  it("evicts the least-recently-used comparison search past capacity (16)", async () => {
+    search.mockResolvedValue([]);
+    const signal = new AbortController().signal;
+    for (let index = 0; index < 16; index += 1) {
+      await cachedComparisonSearch({ ...defaultRequest, topK: index + 1 }, signal);
+    }
+    // Touch entry 0 so entry 1 becomes least recently used.
+    await cachedComparisonSearch({ ...defaultRequest, topK: 1 }, signal);
+    await cachedComparisonSearch({ ...defaultRequest, topK: 17 }, signal);
+    expect(search).toHaveBeenCalledTimes(17);
+
+    // Entry 0 stayed cached; entry 1 was evicted.
+    await cachedComparisonSearch({ ...defaultRequest, topK: 1 }, signal);
+    expect(search).toHaveBeenCalledTimes(17);
+    await cachedComparisonSearch({ ...defaultRequest, topK: 2 }, signal);
+    expect(search).toHaveBeenCalledTimes(18);
+  });
+
+  it("stores, evicts (max 32), expires, and invalidates rankings search cache entries", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    setAnalysisCacheVersion("rankings-v1");
+    const generation = getAnalysisCacheGeneration();
+    const rowValue = (setups: number) => ({ rows: [] as SolvedBuildDto[], setups });
+
+    expect(getCachedRankingsSearch(defaultRequest)).toBeNull();
+    setCachedRankingsSearch(defaultRequest, rowValue(7), generation);
+    expect(getCachedRankingsSearch({ ...defaultRequest })).toEqual(rowValue(7));
+
+    // Stale generation writes are ignored.
+    setCachedRankingsSearch({ ...defaultRequest, topK: 99 }, rowValue(99), generation - 1);
+    expect(getCachedRankingsSearch({ ...defaultRequest, topK: 99 })).toBeNull();
+
+    // TTL expiration.
+    vi.advanceTimersByTime(15 * 60 * 1000 + 1);
+    expect(getCachedRankingsSearch(defaultRequest)).toBeNull();
+
+    // LRU capacity (32).
+    for (let index = 0; index < 32; index += 1) {
+      setCachedRankingsSearch({ ...defaultRequest, topK: index + 1 }, rowValue(index + 1), generation);
+    }
+    expect(getCachedRankingsSearch({ ...defaultRequest, topK: 1 })).toEqual(rowValue(1));
+    setCachedRankingsSearch({ ...defaultRequest, topK: 33 }, rowValue(33), generation);
+    expect(getCachedRankingsSearch({ ...defaultRequest, topK: 1 })).toEqual(rowValue(1));
+    expect(getCachedRankingsSearch({ ...defaultRequest, topK: 2 })).toBeNull();
+
+    // Version change clears entries and bumps generation.
+    setAnalysisCacheVersion("rankings-v2");
+    expect(getAnalysisCacheGeneration()).toBeGreaterThan(generation);
+    expect(getCachedRankingsSearch({ ...defaultRequest, topK: 1 })).toBeNull();
+    setCachedRankingsSearch({ ...defaultRequest, topK: 1 }, rowValue(1), generation);
+    expect(getCachedRankingsSearch({ ...defaultRequest, topK: 1 })).toBeNull();
   });
 
   it("does not retain cancelled, failed, or invalidated comparison work", async () => {

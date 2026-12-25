@@ -632,6 +632,65 @@ impl DataRules {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct CalcCurveMeta {
+    /// Start index of the maximal contiguous valid nondecreasing run ending at each stat index.
+    /// `u16::MAX` marks a missing, negative, or non-finite entry so range queries fall back to
+    /// the fail-closed scan and preserve exact errors.
+    run_start: Vec<u16>,
+    /// Precomputed exact rational values for valid entries; `None` for invalid/missing entries.
+    exact: Vec<Option<crate::math::exact_value::ExactRational>>,
+}
+
+impl CalcCurveMeta {
+    pub(crate) fn from_curve(curve: &[Option<f32>]) -> Self {
+        let mut run_start = Vec::with_capacity(curve.len());
+        let mut exact = Vec::with_capacity(curve.len());
+        let mut prev_value: Option<f32> = None;
+        let mut prev_run_start: u16 = u16::MAX;
+        for (idx, entry) in curve.iter().enumerate() {
+            match entry {
+                Some(value) if value.is_finite() && *value >= 0.0 => {
+                    let start = match prev_value {
+                        Some(prev) if *value >= prev && prev_run_start != u16::MAX => {
+                            prev_run_start
+                        }
+                        _ => u16::try_from(idx).unwrap_or(u16::MAX),
+                    };
+                    run_start.push(start);
+                    exact.push(crate::math::exact::rational(*value, "calc-correct curve").ok());
+                    prev_value = Some(*value);
+                    prev_run_start = start;
+                }
+                _ => {
+                    run_start.push(u16::MAX);
+                    exact.push(None);
+                    prev_value = None;
+                    prev_run_start = u16::MAX;
+                }
+            }
+        }
+        Self { run_start, exact }
+    }
+
+    pub(crate) fn monotone_max(
+        &self,
+        min_stat: u16,
+        max_stat: u16,
+    ) -> Option<&crate::math::exact_value::ExactRational> {
+        if min_stat > max_stat {
+            return None;
+        }
+        let hi = usize::from(max_stat);
+        let start = *self.run_start.get(hi)?;
+        if start <= min_stat {
+            self.exact.get(hi)?.as_ref()
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct GameData {
     pub dataset_version: String,
     pub model_version: String,
@@ -642,6 +701,7 @@ pub struct GameData {
     pub weapons: Vec<Weapon>,
     pub reinforce: Vec<Vec<Option<ReinforceLevel>>>,
     pub calc_correct: Vec<Option<Vec<Option<f32>>>>,
+    pub(crate) calc_curve_meta: Vec<Option<CalcCurveMeta>>,
     /// Sorted by param id with unique ids (the loader enforces both; lookups binary-search).
     /// Ids reach ~20 million while only ~190 exist, so a table indexed by id took ~480 MB.
     pub(crate) attack_element_correct: Vec<(usize, AttackElementCorrect)>,
@@ -739,6 +799,26 @@ impl GameData {
             .and_then(|curve| curve.get(usize::from(stat_value)))
             .copied()
             .flatten()
+    }
+
+    pub(crate) fn calc_curve_monotone_max(
+        &self,
+        curve_id: usize,
+        min_stat: u16,
+        max_stat: u16,
+    ) -> Option<&crate::math::exact_value::ExactRational> {
+        self.calc_curve_meta
+            .get(curve_id)
+            .and_then(Option::as_ref)
+            .and_then(|meta| meta.monotone_max(min_stat, max_stat))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn calc_curve_mut(&mut self, curve_id: usize) -> Option<&mut Vec<Option<f32>>> {
+        if let Some(meta) = self.calc_curve_meta.get_mut(curve_id) {
+            *meta = None;
+        }
+        self.calc_correct.get_mut(curve_id).and_then(Option::as_mut)
     }
 
     pub fn attack_element(

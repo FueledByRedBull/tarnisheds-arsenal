@@ -83,6 +83,8 @@ test("rankings show movement and value changes since the previous search", async
 
   // Running the same search again shows no movement.
   await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByText("Different skill")).toHaveCount(0);
+  await expect.poll(() => page.evaluate(async () => (await import("/src/lib/state.ts")).useDesktopStore.getState().isSearching)).toBe(false);
   await page.evaluate(async () => {
     const { useDesktopStore } = await import("/src/lib/state.ts");
     useDesktopStore.getState().setRows([...useDesktopStore.getState().rows], 100);

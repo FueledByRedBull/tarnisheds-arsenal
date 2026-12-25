@@ -199,7 +199,7 @@ pub(crate) fn validate_embedded_snapshot<'a>(
     Ok(manifest)
 }
 
-fn parse_and_validate_manifest(content: &[u8]) -> Result<SnapshotManifest, String> {
+pub(crate) fn parse_and_validate_manifest(content: &[u8]) -> Result<SnapshotManifest, String> {
     let manifest: SnapshotManifest = serde_json::from_slice(content)
         .map_err(|err| format!("invalid runtime data manifest JSON: {err}"))?;
     if manifest.schema_version != SNAPSHOT_SCHEMA_VERSION {

@@ -8,19 +8,20 @@ import type { SolvedBuildDto } from "./types";
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({ ...await importOriginal<object>(), invoke: vi.fn() }));
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.resetAllMocks(); });
 
-it("serializes solve and upgrade calculations until cancelled native work finishes", async () => {
+it("runs solve and upgrade concurrently and cancels only the aborted job", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("isTauri", true);
-  let finished = false;
-  const calls: string[] = [];
+  let solveFinished = false;
+  const calls: Array<{ command: string; jobId?: string }> = [];
   vi.mocked(invoke).mockImplementation(async (command, args) => {
-    calls.push(command);
+    const jobId = (args as { jobId?: string } | undefined)?.jobId;
+    calls.push({ command, jobId });
     if (command === "start_solve_build") return { jobId: "solve" };
     if (command === "start_upgrade_series") return { jobId: "series" };
     if (command === "cancel_analysis") return true;
     if (command === "get_analysis_status") {
-      const series = (args as { jobId: string }).jobId === "series";
-      return { finished: !series && !finished ? null : {
+      const series = jobId === "series";
+      return { finished: !series && !solveFinished ? null : {
         jobId: series ? "series" : "solve", kind: series ? "upgrade_series" : "solve_build",
         cancelled: !series, error: null, result: null, points: [{ upgrade: 0, metric: 10 }],
       } };
@@ -33,12 +34,42 @@ it("serializes solve and upgrade calculations until cancelled native work finish
   controller.abort();
   const series = api.buildUpgradeSeries(defaultRequest, {} as SolvedBuildDto, 25);
   await vi.advanceTimersByTimeAsync(0);
-  expect(calls).toContain("cancel_analysis");
-  expect(calls).not.toContain("start_upgrade_series");
-  finished = true;
+  expect(calls).toContainEqual({ command: "cancel_analysis", jobId: "solve" });
+  expect(calls.some(entry => entry.command === "start_upgrade_series")).toBe(true);
+  expect(await series).toEqual([{ upgrade: 0, metric: 10 }]);
+  solveFinished = true;
   await vi.advanceTimersByTimeAsync(200);
   expect(await solve).toMatchObject({ name: "AbortError" });
-  expect(await series).toEqual([{ upgrade: 0, metric: 10 }]);
+});
+
+it("queues a fifth analysis calculation until one of the four pool slots finishes", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("isTauri", true);
+  let released = false;
+  let nextId = 0;
+  const startedIds: string[] = [];
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "start_upgrade_series") {
+      const jobId = `series-${++nextId}`;
+      startedIds.push(jobId);
+      return { jobId };
+    }
+    if (command === "get_analysis_status") {
+      const jobId = (args as { jobId: string }).jobId;
+      return { finished: released || jobId === "series-5" ? {
+        jobId, kind: "upgrade_series", cancelled: false, error: null, result: null, points: [{ upgrade: 0, metric: 10 }],
+      } : null };
+    }
+    throw new Error(`Unexpected command ${command}`);
+  });
+  const solved = { weaponId: 100, upgrade: 25 } as SolvedBuildDto;
+  const tasks = Array.from({ length: 5 }, () => api.buildUpgradeSeries(defaultRequest, solved, 25));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(startedIds).toEqual(["series-1", "series-2", "series-3", "series-4"]);
+  released = true;
+  await vi.advanceTimersByTimeAsync(200);
+  await Promise.all(tasks);
+  expect(startedIds).toEqual(["series-1", "series-2", "series-3", "series-4", "series-5"]);
 });
 
 it("does not start native calculations for an already aborted caller", async () => {
@@ -48,7 +79,7 @@ it("does not start native calculations for an already aborted caller", async () 
   expect(invoke).not.toHaveBeenCalled();
 });
 
-it("queues the frontier with other analyses and forwards the fixed context", async () => {
+it("runs the frontier concurrently with other analyses and forwards the fixed context", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("isTauri", true);
   let released = false;
@@ -70,11 +101,11 @@ it("queues the frontier with other analyses and forwards the fixed context", asy
   const series = api.buildUpgradeSeries(defaultRequest, solved, 25);
   const frontier = api.arBleedFrontier(defaultRequest, solved);
   await vi.advanceTimersByTimeAsync(0);
-  expect(vi.mocked(invoke).mock.calls.some(([name]) => name === "start_ar_bleed_frontier")).toBe(false);
+  expect(vi.mocked(invoke).mock.calls.some(([name]) => name === "start_ar_bleed_frontier")).toBe(true);
+  expect(await frontier).toEqual(points);
   released = true;
   await vi.advanceTimersByTimeAsync(200);
   await series;
-  expect(await frontier).toEqual(points);
   expect(invoke).toHaveBeenCalledWith("start_ar_bleed_frontier", { request: { base: defaultRequest, solved } });
   const controller = new AbortController();
   controller.abort();

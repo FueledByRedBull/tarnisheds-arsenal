@@ -195,10 +195,26 @@ fn evaluate_upgrade_series_with_cancel<F>(
 where
     F: FnMut() -> bool + Send,
 {
+    evaluate_upgrade_series_erased(
+        core_request,
+        data,
+        max_upgrade,
+        objective,
+        &mut should_continue,
+    )
+}
+
+fn evaluate_upgrade_series_erased(
+    core_request: &OptimizeRequest,
+    data: &GameData,
+    max_upgrade: u8,
+    objective: OptimizeObjective,
+    should_continue: &mut (dyn FnMut() -> bool + Send),
+) -> Result<Vec<UpgradePointDto>, SearchError> {
     let evaluator =
-        prepare_upgrade_series_evaluator_with_cancel(core_request, data, &mut should_continue)?;
+        prepare_upgrade_series_evaluator_with_cancel(core_request, data, &mut *should_continue)?;
     Ok(evaluator
-        .evaluate_with_cancel(core_request, max_upgrade, &mut should_continue)?
+        .evaluate_with_cancel(core_request, max_upgrade, &mut *should_continue)?
         .into_iter()
         .map(SolvedBuildDto::from)
         .map(|solved| UpgradePointDto {
@@ -307,10 +323,8 @@ pub fn solved_weapon<'a>(
     solved: &SolvedBuildDto,
 ) -> Result<&'a Weapon, AppError> {
     profile
-        .data
-        .weapons
-        .iter()
-        .find(|weapon| weapon.weapon_id == solved.weapon_id)
+        .catalog_index
+        .weapon_by_id(&profile.data, solved.weapon_id)
         .filter(|weapon| {
             weapon.name == solved.weapon_name
                 && weapon.affinity == solved.affinity
@@ -359,9 +373,17 @@ fn evaluate_ar_bleed_frontier<F>(
 where
     F: Fn() -> bool + Sync,
 {
-    let evaluator = prepare_loadout_evaluator_with_cancel(request, data, &should_continue)?;
+    evaluate_ar_bleed_frontier_erased(request, data, &should_continue)
+}
+
+fn evaluate_ar_bleed_frontier_erased(
+    request: &OptimizeRequest,
+    data: &GameData,
+    should_continue: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<ArBleedFrontierPointDto>, SearchError> {
+    let evaluator = prepare_loadout_evaluator_with_cancel(request, data, should_continue)?;
     evaluator
-        .evaluate_ar_bleed_frontier_with_cancel(request, &should_continue)
+        .evaluate_ar_bleed_frontier_with_cancel(request, should_continue)
         .map(|points| {
             points
                 .into_iter()
@@ -695,12 +717,14 @@ mod integration_tests {
                 finished: None,
             }));
             let cancel = Arc::new(AtomicBool::new(false));
+            let notify = Arc::new(std::sync::Condvar::new());
             registry
                 .insert_if_idle(
                     "first".into(),
                     AsyncJobHandle {
                         cancel: Arc::clone(&cancel),
                         status: Arc::clone(&status),
+                        notify: Arc::clone(&notify),
                     },
                 )
                 .unwrap();
@@ -718,6 +742,7 @@ mod integration_tests {
             let publish_cancel = Arc::clone(&cancel);
             let supervisor = crate::spawn_supervised_job(
                 Arc::clone(&status),
+                notify,
                 move || {
                     if !during_calculation {
                         worker_injected.store(true, Ordering::Relaxed);
@@ -766,6 +791,7 @@ mod integration_tests {
                             progress: None,
                             finished: None,
                         })),
+                        notify: Arc::new(std::sync::Condvar::new()),
                     },
                 )
                 .expect("joined failed Search job permits restart");
@@ -828,12 +854,14 @@ mod integration_tests {
                 );
                 let status = Arc::new(Mutex::new(AnalysisJobStatusDto { finished: None }));
                 let cancel = Arc::new(AtomicBool::new(false));
+                let notify = Arc::new(std::sync::Condvar::new());
                 registry
                     .insert_if_idle(
                         "first".into(),
                         AsyncJobHandle {
                             cancel: Arc::clone(&cancel),
                             status: Arc::clone(&status),
+                            notify: Arc::clone(&notify),
                         },
                     )
                     .unwrap();
@@ -844,6 +872,7 @@ mod integration_tests {
                 let publish_cancel = Arc::clone(&cancel);
                 let supervisor = crate::spawn_supervised_job(
                     Arc::clone(&status),
+                    notify,
                     move || {
                         if !during_calculation {
                             worker_injected.store(true, Ordering::Relaxed);
@@ -930,6 +959,7 @@ mod integration_tests {
                         AsyncJobHandle {
                             cancel,
                             status: Arc::new(Mutex::new(AnalysisJobStatusDto { finished: None })),
+                            notify: Arc::new(std::sync::Condvar::new()),
                         },
                     )
                     .expect("joined failed Analysis job permits restart");
@@ -1320,9 +1350,8 @@ mod integration_tests {
     }
 
     #[test]
-    fn direct_analysis_jobs_share_one_slot() {
+    fn direct_analysis_jobs_are_bounded_to_four_concurrent_slots() {
         let state = crate::test_app_state();
-        let (release, released) = std::sync::mpsc::sync_channel::<()>(1);
         let start = |worker: Box<dyn FnOnce() + Send>| {
             state.analysis_jobs.start(
                 &state.next_job,
@@ -1339,11 +1368,45 @@ mod integration_tests {
                 },
             )
         };
-        let first = start(Box::new(move || released.recv().unwrap())).expect("first job starts");
-        let error = start(Box::new(|| {})).expect_err("second direct analysis job is rejected");
+        let mut releases = Vec::new();
+        let mut jobs = Vec::new();
+        for _ in 0..4 {
+            let (release, released) = std::sync::mpsc::sync_channel::<()>(1);
+            jobs.push(start(Box::new(move || released.recv().unwrap())).expect("slot starts"));
+            releases.push(release);
+        }
+        let error = start(Box::new(|| {})).expect_err("fifth direct analysis job is rejected");
         assert!(error.message.contains("analysis job is already running"));
-        assert!(state.analysis_jobs.cancel(&first.job_id).unwrap());
-        release.send(()).unwrap();
+        assert!(state.analysis_jobs.cancel(&jobs[1].job_id).unwrap());
+        releases[1].send(()).unwrap();
+        let finished = state
+            .analysis_jobs
+            .wait_status(&jobs[1].job_id, Duration::from_secs(2))
+            .unwrap()
+            .unwrap()
+            .finished
+            .unwrap();
+        assert!(finished.cancelled());
+        // Freed slot accepts a fifth job while the finished job remains readable.
+        let (release5, released5) = std::sync::mpsc::sync_channel::<()>(1);
+        let fifth = start(Box::new(move || released5.recv().unwrap())).expect("fifth job starts");
+        assert!(
+            state
+                .analysis_jobs
+                .status(&jobs[1].job_id)
+                .unwrap()
+                .unwrap()
+                .finished
+                .is_some()
+        );
+        for (idx, release) in releases.into_iter().enumerate() {
+            if idx != 1 {
+                assert!(state.analysis_jobs.cancel(&jobs[idx].job_id).unwrap());
+                release.send(()).unwrap();
+            }
+        }
+        assert!(state.analysis_jobs.cancel(&fifth.job_id).unwrap());
+        release5.send(()).unwrap();
     }
 
     #[test]
@@ -1946,6 +2009,41 @@ mod hostile_request_tests {
         }];
         let error = run_search_inner(request, &state).expect_err("unknown mode");
         assert!(!error.message.contains(secret), "{}", error.message);
+    }
+
+    #[test]
+    fn solved_weapon_matches_brute_force_scan_for_both_profiles() {
+        let state = crate::test_app_state();
+        let base_solved = run_search_inner(crate::test_optimize_request(), &state)
+            .unwrap()
+            .pop()
+            .unwrap();
+        for profile_id in ["vanilla", "convergence"] {
+            let profile = state.profile(profile_id).unwrap();
+            for weapon in profile.data.weapons.iter().take(200) {
+                let mut candidate = base_solved.clone();
+                candidate.weapon_id = weapon.weapon_id;
+                candidate.weapon_name = weapon.name.clone();
+                candidate.affinity = weapon.affinity.clone();
+                let expected = profile
+                    .data
+                    .weapons
+                    .iter()
+                    .find(|w| w.weapon_id == candidate.weapon_id)
+                    .filter(|w| {
+                        w.name == candidate.weapon_name
+                            && w.affinity == candidate.affinity
+                            && profile.data.weapon_ar_supported(w)
+                    })
+                    .map(|w| w.weapon_id);
+                assert_eq!(
+                    solved_weapon(profile, &candidate).ok().map(|w| w.weapon_id),
+                    expected,
+                    "{profile_id}: {}",
+                    weapon.weapon_id
+                );
+            }
+        }
     }
 
     #[test]

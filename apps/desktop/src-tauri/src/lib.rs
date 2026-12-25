@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use er_optimizer_core::{GameData, SnapshotManifest};
 use tauri::Manager;
@@ -16,8 +17,20 @@ compile_error!("spawn_supervised_job needs panic = \"unwind\"; do not set panic 
 
 pub type CancelFlag = Arc<AtomicBool>;
 
+const MAX_RETAINED_FINISHED: usize = 16;
+const ANALYSIS_MAX_CONCURRENT: usize = 4;
+
+struct NotifyAll(Arc<Condvar>);
+
+impl Drop for NotifyAll {
+    fn drop(&mut self) {
+        self.0.notify_all();
+    }
+}
+
 fn spawn_supervised_job<T, R>(
     status: Arc<Mutex<T>>,
+    notify: Arc<Condvar>,
     worker: impl FnOnce() -> R + Send + 'static,
     publish: impl FnOnce(&mut T, Result<R, String>) + Send + 'static,
 ) -> tauri::async_runtime::JoinHandle<()>
@@ -30,6 +43,9 @@ where
         let outcome = worker.await.map_err(|_| {
             "Calculation worker stopped unexpectedly. Retry the operation.".to_string()
         });
+        // Declare the notifier before the guard so the guard drops first and
+        // `notify_all()` runs even if publication panics.
+        let _notify = NotifyAll(notify);
         // Joining establishes termination, so a poisoned progress update cannot
         // discard worker ownership or prevent its terminal status from being read.
         let mut guard = status.lock().unwrap_or_else(|error| error.into_inner());
@@ -41,26 +57,64 @@ where
 pub(crate) struct AsyncJobHandle<T> {
     pub(crate) cancel: CancelFlag,
     pub(crate) status: Arc<Mutex<T>>,
+    pub(crate) notify: Arc<Condvar>,
+}
+
+struct JobSlot<T> {
+    job_id: String,
+    handle: AsyncJobHandle<T>,
+    /// The supervisor of the registered job. A supervisor joins its worker before
+    /// publishing, so one that has ended owns nothing.
+    supervisor: Option<tauri::async_runtime::JoinHandle<()>>,
+}
+
+struct JobSlots<T> {
+    active: Vec<JobSlot<T>>,
+    finished: VecDeque<(String, AsyncJobHandle<T>)>,
+}
+
+fn push_finished<T>(
+    finished: &mut VecDeque<(String, AsyncJobHandle<T>)>,
+    job_id: String,
+    handle: AsyncJobHandle<T>,
+) {
+    while finished.len() >= MAX_RETAINED_FINISHED {
+        finished.pop_front();
+    }
+    finished.push_back((job_id, handle));
 }
 
 pub struct JobRegistry<T> {
     kind: &'static str,
     id_prefix: &'static str,
+    max_concurrent: usize,
     is_finished: fn(&T) -> bool,
-    handle: Mutex<Option<(String, AsyncJobHandle<T>)>>,
-    /// The supervisor of the registered job, tagged with that job's id. A supervisor
-    /// joins its worker before publishing, so one that has ended owns nothing.
-    supervisor: Mutex<Option<(String, tauri::async_runtime::JoinHandle<()>)>>,
+    handle: Mutex<JobSlots<T>>,
 }
+
+type StatusWaiter<T> = (Arc<Mutex<T>>, Arc<Condvar>);
 
 impl<T: Clone + Send + 'static> JobRegistry<T> {
     pub fn new(kind: &'static str, id_prefix: &'static str, is_finished: fn(&T) -> bool) -> Self {
+        Self::with_concurrency(kind, id_prefix, 1, is_finished)
+    }
+
+    pub fn with_concurrency(
+        kind: &'static str,
+        id_prefix: &'static str,
+        max_concurrent: usize,
+        is_finished: fn(&T) -> bool,
+    ) -> Self {
+        assert!(max_concurrent >= 1, "max_concurrent must be at least 1");
         Self {
             kind,
             id_prefix,
+            max_concurrent,
             is_finished,
-            handle: Mutex::new(None),
-            supervisor: Mutex::new(None),
+            handle: Mutex::new(JobSlots {
+                active: Vec::new(),
+                finished: VecDeque::new(),
+            }),
         }
     }
 
@@ -80,11 +134,13 @@ impl<T: Clone + Send + 'static> JobRegistry<T> {
         );
         let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new(initial));
+        let notify = Arc::new(Condvar::new());
         self.insert_if_idle(
             job_id.clone(),
             AsyncJobHandle {
                 cancel: Arc::clone(&cancel),
                 status: Arc::clone(&status),
+                notify: Arc::clone(&notify),
             },
         )?;
         let (worker_id, worker_cancel, worker_status) =
@@ -92,26 +148,22 @@ impl<T: Clone + Send + 'static> JobRegistry<T> {
         let publish_id = job_id.clone();
         let supervisor = spawn_supervised_job(
             status,
+            notify,
             move || worker(worker_id, worker_cancel, worker_status),
             move |status, outcome| {
                 publish(status, outcome, publish_id, cancel.load(Ordering::Relaxed));
             },
         );
-        // The slot is only ever replaced whole, so a poisoned lock still holds a valid
-        // value; failing here would orphan a job that has already started.
-        *self
-            .supervisor
+        // The slot list is only modified under this lock, so a poisoned lock still holds valid
+        // state; failing here would orphan a job that has already started.
+        let mut guard = self
+            .handle
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some((job_id.clone(), supervisor));
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(slot) = guard.active.iter_mut().find(|slot| slot.job_id == job_id) {
+            slot.supervisor = Some(supervisor);
+        }
         Ok(dto::StartSearchResponseDto { job_id })
-    }
-
-    fn supervisor_ended(&self, job_id: &str) -> bool {
-        self.supervisor
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-            .is_some_and(|(id, supervisor)| id == job_id && supervisor.inner().is_finished())
     }
 
     pub(crate) fn insert_if_idle(
@@ -120,68 +172,172 @@ impl<T: Clone + Send + 'static> JobRegistry<T> {
         handle: AsyncJobHandle<T>,
     ) -> Result<(), errors::AppError> {
         let mut guard = self.handle.lock().map_err(|_| self.lock_error())?;
-        // A supervisor that ended without publishing (its publication panicked) leaves the
-        // status unfinished, and possibly poisoned, but its worker is already joined.
-        if let Some((previous_id, previous)) = guard.as_ref()
-            && !self.supervisor_ended(previous_id)
-        {
-            let status = previous.status.lock().map_err(|_| self.status_error())?;
-            if !(self.is_finished)(&status) {
-                return Err(errors::AppError::new(format!(
-                    "{} job is already running. Stop or wait for it before starting another.",
-                    self.kind
-                )));
+        let mut saw_poisoned = false;
+        let mut index = 0;
+        while index < guard.active.len() {
+            // A supervisor that ended without publishing (its publication panicked) leaves the
+            // status unfinished, and possibly poisoned, but its worker is already joined.
+            let ended = guard.active[index]
+                .supervisor
+                .as_ref()
+                .is_some_and(|supervisor| supervisor.inner().is_finished());
+            if ended {
+                let slot = guard.active.remove(index);
+                if self.max_concurrent > 1
+                    && slot
+                        .handle
+                        .status
+                        .lock()
+                        .is_ok_and(|status| (self.is_finished)(&status))
+                {
+                    push_finished(&mut guard.finished, slot.job_id, slot.handle);
+                }
+                continue;
+            }
+            let finished = match guard.active[index].handle.status.lock() {
+                Ok(status) => Some((self.is_finished)(&status)),
+                Err(_) => None,
+            };
+            match finished {
+                Some(true) => {
+                    let slot = guard.active.remove(index);
+                    if self.max_concurrent > 1 {
+                        push_finished(&mut guard.finished, slot.job_id, slot.handle);
+                    }
+                }
+                Some(false) => {
+                    index += 1;
+                }
+                None => {
+                    saw_poisoned = true;
+                    index += 1;
+                }
             }
         }
-        *guard = Some((job_id, handle));
+        if guard.active.len() >= self.max_concurrent {
+            return if saw_poisoned {
+                Err(self.status_error())
+            } else {
+                Err(errors::AppError::new(format!(
+                    "{} job is already running. Stop or wait for it before starting another.",
+                    self.kind
+                )))
+            };
+        }
+        guard.active.push(JobSlot {
+            job_id,
+            handle,
+            supervisor: None,
+        });
         Ok(())
     }
 
     pub fn cancel(&self, job_id: &str) -> Result<bool, errors::AppError> {
-        let guard = self.handle.lock().map_err(|_| self.lock_error())?;
-        Ok(guard
-            .as_ref()
-            .is_some_and(|(active_id, handle)| active_id == job_id && self.request_cancel(handle)))
+        let target = {
+            let guard = self.handle.lock().map_err(|_| self.lock_error())?;
+            guard
+                .active
+                .iter()
+                .find(|slot| slot.job_id == job_id)
+                .map(|slot| {
+                    (
+                        Arc::clone(&slot.handle.cancel),
+                        Arc::clone(&slot.handle.status),
+                    )
+                })
+        };
+        Ok(target.is_some_and(|(cancel, status)| self.request_cancel(&cancel, &status)))
     }
 
-    /// Cancels the running job whatever its id, for a page that lost its job ids.
+    /// Cancels every running job whatever its id, for a page that lost its job ids.
     pub fn cancel_active(&self) -> Result<(), errors::AppError> {
-        let guard = self.handle.lock().map_err(|_| self.lock_error())?;
-        if let Some((_, handle)) = guard.as_ref() {
-            self.request_cancel(handle);
+        let targets: Vec<_> = {
+            let guard = self.handle.lock().map_err(|_| self.lock_error())?;
+            guard
+                .active
+                .iter()
+                .map(|slot| {
+                    (
+                        Arc::clone(&slot.handle.cancel),
+                        Arc::clone(&slot.handle.status),
+                    )
+                })
+                .collect()
+        };
+        for (cancel, status) in targets {
+            self.request_cancel(&cancel, &status);
         }
         Ok(())
     }
 
-    fn request_cancel(&self, handle: &AsyncJobHandle<T>) -> bool {
+    fn request_cancel(&self, cancel: &CancelFlag, status: &Arc<Mutex<T>>) -> bool {
         // Serialize with terminal publication. Poisoned status still permits a
         // cancellation request, but never establishes that the worker finished.
-        let status = handle.status.lock();
+        let status = status.lock();
         if status
             .as_ref()
             .is_ok_and(|status| (self.is_finished)(status))
         {
             return false;
         }
-        handle.cancel.store(true, Ordering::Relaxed);
+        cancel.store(true, Ordering::Relaxed);
         true
     }
 
-    /// Reading a terminal status keeps it until the next start, so a status reply
-    /// lost in transit can be read again.
+    fn find_status(&self, job_id: &str) -> Result<Option<StatusWaiter<T>>, errors::AppError> {
+        let guard = self.handle.lock().map_err(|_| self.lock_error())?;
+        Ok(guard
+            .active
+            .iter()
+            .find(|slot| slot.job_id == job_id)
+            .map(|slot| {
+                (
+                    Arc::clone(&slot.handle.status),
+                    Arc::clone(&slot.handle.notify),
+                )
+            })
+            .or_else(|| {
+                guard
+                    .finished
+                    .iter()
+                    .rev()
+                    .find(|(id, _)| id == job_id)
+                    .map(|(_, handle)| (Arc::clone(&handle.status), Arc::clone(&handle.notify)))
+            }))
+    }
+
+    /// Reading a terminal status keeps it until replaced (single-slot) or evicted
+    /// (multi-slot), so a status reply lost in transit can be read again.
     pub fn status(&self, job_id: &str) -> Result<Option<T>, errors::AppError> {
-        let status = {
-            let guard = self.handle.lock().map_err(|_| self.lock_error())?;
-            match guard.as_ref() {
-                Some((active_id, handle)) if active_id == job_id => Arc::clone(&handle.status),
-                _ => return Ok(None),
-            }
+        let Some((status, _)) = self.find_status(job_id)? else {
+            return Ok(None);
         };
         // The clone runs outside the registry lock, but under the status lock that cancel and
         // start take. Terminal payloads are shared, so it copies their pointer and the small
         // progress snapshot, never the payload itself.
         let status = status.lock().map_err(|_| self.status_error())?.clone();
         Ok(Some(status))
+    }
+
+    /// Waits up to `max_wait` for the job to finish, returning immediately if it is
+    /// already finished or not found. Releases the status mutex while waiting so
+    /// cancellation and worker progress updates are never blocked.
+    pub fn wait_status(
+        &self,
+        job_id: &str,
+        max_wait: Duration,
+    ) -> Result<Option<T>, errors::AppError> {
+        let Some((status, notify)) = self.find_status(job_id)? else {
+            return Ok(None);
+        };
+        let guard = status.lock().map_err(|_| self.status_error())?;
+        if (self.is_finished)(&guard) {
+            return Ok(Some(guard.clone()));
+        }
+        let (guard, _) = notify
+            .wait_timeout_while(guard, max_wait, |current| !(self.is_finished)(current))
+            .map_err(|_| self.status_error())?;
+        Ok(Some(guard.clone()))
     }
 
     fn status_error(&self) -> errors::AppError {
@@ -211,6 +367,7 @@ mod job_registry_tests {
         AsyncJobHandle {
             cancel: Arc::new(AtomicBool::new(false)),
             status,
+            notify: Arc::new(Condvar::new()),
         }
     }
 
@@ -252,6 +409,7 @@ mod job_registry_tests {
                 AsyncJobHandle {
                     cancel: Arc::clone(&cancel),
                     status: Arc::new(Mutex::new(true)),
+                    notify: Arc::new(Condvar::new()),
                 },
             )
             .unwrap();
@@ -271,6 +429,7 @@ mod job_registry_tests {
                 AsyncJobHandle {
                     cancel: Arc::clone(&cancel),
                     status: Arc::new(Mutex::new(false)),
+                    notify: Arc::new(Condvar::new()),
                 },
             )
             .unwrap();
@@ -337,6 +496,7 @@ mod job_registry_tests {
                         progress: None,
                         finished: Some(Arc::clone(&payload)),
                     })),
+                    notify: Arc::new(Condvar::new()),
                 },
             )
             .unwrap();
@@ -355,6 +515,7 @@ mod job_registry_tests {
                 AsyncJobHandle {
                     cancel: Arc::clone(&cancel),
                     status: Arc::new(Mutex::new(status)),
+                    notify: Arc::new(Condvar::new()),
                 },
             )
             .unwrap();
@@ -409,6 +570,7 @@ mod job_registry_tests {
                 AsyncJobHandle {
                     cancel: Arc::clone(&cancel),
                     status: Arc::clone(&status),
+                    notify: Arc::new(Condvar::new()),
                 },
             )
             .unwrap();
@@ -465,6 +627,7 @@ mod job_registry_tests {
                 AsyncJobHandle {
                     cancel: Arc::clone(&second_cancel),
                     status: Arc::clone(&second_status),
+                    notify: Arc::new(Condvar::new()),
                 },
             )
             .unwrap();
@@ -487,12 +650,14 @@ mod job_registry_tests {
         for poison_status in [false, true] {
             let registry = JobRegistry::new("test", "test", Option::is_some);
             let status = Arc::new(Mutex::new(None::<Result<(), String>>));
+            let notify = Arc::new(Condvar::new());
             registry
                 .insert_if_idle(
                     "first".into(),
                     AsyncJobHandle {
                         cancel: Arc::new(AtomicBool::new(false)),
                         status: Arc::clone(&status),
+                        notify: Arc::clone(&notify),
                     },
                 )
                 .unwrap();
@@ -503,6 +668,7 @@ mod job_registry_tests {
             let published = Arc::clone(&publications);
             let supervisor = spawn_supervised_job(
                 Arc::clone(&status),
+                notify,
                 move || {
                     started_tx.send(()).unwrap();
                     release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -524,6 +690,7 @@ mod job_registry_tests {
                         AsyncJobHandle {
                             cancel: Arc::new(AtomicBool::new(false)),
                             status: Arc::new(Mutex::new(None)),
+                            notify: Arc::new(Condvar::new()),
                         },
                     )
                     .is_err()
@@ -543,6 +710,7 @@ mod job_registry_tests {
                     AsyncJobHandle {
                         cancel: Arc::new(AtomicBool::new(false)),
                         status: Arc::new(Mutex::new(None)),
+                        notify: Arc::new(Condvar::new()),
                     },
                 )
                 .unwrap();
@@ -647,12 +815,192 @@ mod job_registry_tests {
             let expected = result.clone();
             let supervisor = spawn_supervised_job(
                 Arc::clone(&status),
+                Arc::new(Condvar::new()),
                 move || result,
                 |status, outcome| *status = Some(outcome.unwrap()),
             );
             tauri::async_runtime::block_on(supervisor).unwrap();
             assert_eq!(*status.lock().unwrap(), Some(expected));
         }
+    }
+
+    #[test]
+    fn wait_status_wakes_promptly_allows_cancel_and_reports_poison() {
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        // (a) Wakes promptly when a job completes after 5 ms (well below 45 ms timeout).
+        let wait_registry = Arc::new(JobRegistry::new("test", "test", Option::is_some));
+        let next_job = AtomicU64::new(1);
+        let started = wait_registry
+            .start(
+                &next_job,
+                None::<u32>,
+                |_, _, _| {
+                    std::thread::sleep(Duration::from_millis(5));
+                    99_u32
+                },
+                |status, outcome, _, _| *status = Some(outcome.unwrap()),
+            )
+            .unwrap();
+        let begin = Instant::now();
+        let waited = wait_registry
+            .wait_status(&started.job_id, Duration::from_millis(45))
+            .unwrap();
+        let elapsed = begin.elapsed();
+        assert_eq!(waited, Some(Some(99)));
+        assert!(
+            elapsed < Duration::from_millis(35),
+            "wait_status should wake on completion instead of timing out; took {elapsed:?}"
+        );
+
+        // (b) cancel() succeeds immediately while wait_status is waiting.
+        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+        let started = wait_registry
+            .start(
+                &next_job,
+                None::<u32>,
+                move |_, cancel, _| {
+                    release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    u32::from(cancel.load(Ordering::Relaxed))
+                },
+                |status, outcome, _, _| *status = Some(outcome.unwrap()),
+            )
+            .unwrap();
+        let waiter_registry = Arc::clone(&wait_registry);
+        let waiter_id = started.job_id.clone();
+        let (waiting_tx, waiting_rx) = mpsc::sync_channel(1);
+        let waiter = std::thread::spawn(move || {
+            waiting_tx.send(()).unwrap();
+            waiter_registry.wait_status(&waiter_id, Duration::from_millis(200))
+        });
+        waiting_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        let cancel_started = Instant::now();
+        assert!(wait_registry.cancel(&started.job_id).unwrap());
+        assert!(
+            cancel_started.elapsed() < Duration::from_millis(30),
+            "cancel must not block behind wait_status"
+        );
+        release_tx.send(()).unwrap();
+        let waited = waiter.join().unwrap().unwrap();
+        assert_eq!(waited, Some(Some(1)));
+
+        // (c) Poisoned status returns an error.
+        let poisoned_registry = JobRegistry::new("test", "test", |done: &bool| *done);
+        let poisoned_status = Arc::new(Mutex::new(false));
+        poisoned_registry
+            .insert_if_idle("poisoned".into(), handle(Arc::clone(&poisoned_status)))
+            .unwrap();
+        assert!(
+            std::thread::spawn(move || {
+                let _guard = poisoned_status.lock().unwrap();
+                panic!("injected status poison");
+            })
+            .join()
+            .is_err()
+        );
+        assert!(
+            poisoned_registry
+                .wait_status("poisoned", Duration::from_millis(45))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn multi_slot_registry_bounds_concurrency_retains_finished_and_cancels_all() {
+        use std::sync::mpsc;
+
+        let registry = JobRegistry::with_concurrency("analysis", "analysis", 4, Option::is_some);
+        let next_job = AtomicU64::new(1);
+        let mut releases = Vec::new();
+        let mut ids = Vec::new();
+        for _ in 0..4 {
+            let (tx, rx) = mpsc::sync_channel::<()>(1);
+            let started = registry
+                .start(
+                    &next_job,
+                    None::<bool>,
+                    move |_, cancel, _| {
+                        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                        cancel.load(Ordering::Relaxed)
+                    },
+                    |status, outcome, _, _| *status = Some(outcome.unwrap()),
+                )
+                .unwrap();
+            releases.push(tx);
+            ids.push(started.job_id);
+        }
+        assert!(
+            registry
+                .start(&next_job, None, |_, _, _| false, |_, _, _, _| {})
+                .is_err()
+        );
+        // Cancelling one job affects only that job.
+        assert!(registry.cancel(&ids[1]).unwrap());
+        releases[1].send(()).unwrap();
+        assert_eq!(
+            registry
+                .wait_status(&ids[1], Duration::from_secs(2))
+                .unwrap(),
+            Some(Some(true))
+        );
+        // Slot freed; a 5th job can start and the finished 2nd job stays readable.
+        let (tx5, rx5) = mpsc::sync_channel::<()>(1);
+        let fifth = registry
+            .start(
+                &next_job,
+                None::<bool>,
+                move |_, cancel, _| {
+                    rx5.recv_timeout(Duration::from_secs(5)).unwrap();
+                    cancel.load(Ordering::Relaxed)
+                },
+                |status, outcome, _, _| *status = Some(outcome.unwrap()),
+            )
+            .unwrap();
+        assert_eq!(registry.status(&ids[1]).unwrap(), Some(Some(true)));
+        // cancel_active cancels every remaining active job.
+        registry.cancel_active().unwrap();
+        for idx in [0, 2, 3] {
+            releases[idx].send(()).unwrap();
+            assert_eq!(
+                registry
+                    .wait_status(&ids[idx], Duration::from_secs(2))
+                    .unwrap(),
+                Some(Some(true))
+            );
+        }
+        tx5.send(()).unwrap();
+        assert_eq!(
+            registry
+                .wait_status(&fifth.job_id, Duration::from_secs(2))
+                .unwrap(),
+            Some(Some(true))
+        );
+
+        // Finished history is bounded to MAX_RETAINED_FINISHED.
+        let opt_handle = |done: Option<bool>| AsyncJobHandle {
+            cancel: Arc::new(AtomicBool::new(false)),
+            status: Arc::new(Mutex::new(done)),
+            notify: Arc::new(Condvar::new()),
+        };
+        let mut finished_ids = Vec::new();
+        for i in 0..(MAX_RETAINED_FINISHED + 4) {
+            let id = format!("hist-{i}");
+            registry
+                .insert_if_idle(id.clone(), opt_handle(Some(true)))
+                .unwrap();
+            finished_ids.push(id);
+        }
+        // Trigger eviction by inserting one more slot.
+        registry
+            .insert_if_idle("hist-final".into(), opt_handle(None))
+            .unwrap();
+        assert_eq!(registry.status(&finished_ids[0]).unwrap(), None);
+        assert_eq!(
+            registry.status(finished_ids.last().unwrap()).unwrap(),
+            Some(Some(true))
+        );
     }
 }
 
@@ -718,7 +1066,12 @@ impl AppState {
         }
         Ok(Self {
             profiles,
-            analysis_jobs: job_registry!("analysis", "analysis"),
+            analysis_jobs: JobRegistry::with_concurrency(
+                "analysis",
+                "analysis",
+                ANALYSIS_MAX_CONCURRENT,
+                |status| status.finished.is_some(),
+            ),
             search_jobs: job_registry!("search", "search"),
             path_jobs: job_registry!("path", "path"),
             affinity_jobs: job_registry!("affinity watch", "affinity"),

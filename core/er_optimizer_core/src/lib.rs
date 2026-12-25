@@ -1,3 +1,4 @@
+pub mod clock;
 pub mod data;
 mod error;
 pub mod math;
@@ -12,7 +13,8 @@ pub fn runtime_model_version(snapshot_model: &str) -> String {
 
 pub use data::{
     CONVERGENCE_PROFILE_ID, VANILLA_PROFILE_ID, load_embedded_game_profile,
-    load_embedded_game_profile_with_manifest, load_game_data, load_game_data_with_manifest,
+    load_embedded_game_profile_manifest, load_embedded_game_profile_with_manifest, load_game_data,
+    load_game_data_with_manifest,
 };
 pub use error::SearchError;
 pub use math::{

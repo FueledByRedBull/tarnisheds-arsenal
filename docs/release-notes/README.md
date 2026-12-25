@@ -2,19 +2,22 @@
 
 [Home](../../README.md) · [Documentation](../../README.md#documentation) · [Release guide](../releasing.md)
 
-## v0.25.0
+## v0.26.0
 
-Minimum bleed, AR and stance requirements for searches, stance damage on every ranked
-build, Paths as a level-up plan, and rebuilt weapon type and affinity pickers.
-Read the [v0.25.0 notes](v0.25.0.md) for the changes and download choices.
+Client-side browser edition on an isolated origin, faster startup, searches and exports
+across both profiles, inline level input and cross-browser stat field fixes, and Rust
+security updates. Read the [v0.26.0 notes](v0.26.0.md) for the changes and download
+choices.
 
 For the current Windows and Linux downloads, visit the
-[latest published release](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/latest).
+[latest published release](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/latest),
+or open the [browser edition](https://tarnisheds-arsenal.pages.dev).
 
 ## Version history
 
 | Version | Notes | GitHub release |
 | --- | --- | --- |
+| v0.26.0 | [v0.26.0.md](v0.26.0.md) | [Tarnished's Arsenal v0.26.0](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/tag/v0.26.0) |
 | v0.25.0 | [v0.25.0.md](v0.25.0.md) | [Tarnished's Arsenal v0.25.0](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/tag/v0.25.0) |
 | v0.24.0 | [v0.24.0.md](v0.24.0.md) | [Tarnished's Arsenal v0.24.0](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/tag/v0.24.0) |
 | v0.23.0 | [v0.23.0.md](v0.23.0.md) | [Tarnished's Arsenal v0.23.0](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/tag/v0.23.0) |

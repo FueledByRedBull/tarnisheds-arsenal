@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearAnalysisCaches } from "./analysis-cache";
 import { api } from "./api";
 import { defaultRequest, useDesktopStore } from "./state";
 import { cancelRankingsSearch, runSearchFromStore, runSearchRequestForRows } from "./workflows";
 import { solvedBuild } from "./test-fixtures";
-import type { SearchJobStatusDto, SolvedBuildDto } from "./types";
+import type { CatalogDto, SearchJobStatusDto, SolvedBuildDto } from "./types";
 
 vi.mock("./api", () => ({ api: { startSearch: vi.fn(), searchStatus: vi.fn(), cancelSearch: vi.fn() } }));
 
 beforeEach(() => {
   vi.useFakeTimers();
   vi.resetAllMocks();
+  clearAnalysisCaches();
   useDesktopStore.setState({
     request: defaultRequest, catalog: null, rows: [], rowsSignature: null, resultsStale: false, notices: [], progress: null,
     isExporting: false, isSearching: false, activeJobId: null, activeSearchSignature: null, error: null,
@@ -479,5 +481,128 @@ describe("searching during a CSV export", () => {
     useDesktopStore.setState({ isExporting: false });
     await vi.advanceTimersByTimeAsync(200);
     expect(api.startSearch).not.toHaveBeenCalled();
+  });
+});
+
+describe("Rankings LRU cache in runSearchFromStore", () => {
+  const catalogFor = (profileId: string, modelVersion = "model-v1") => ({
+    dataManifest: {
+      profile: { id: profileId, label: profileId, experimental: false, badge: null },
+      schemaVersion: "v1",
+      datasetVersion: "ds-1",
+      modelVersion,
+      rules: {
+        standardMaxUpgrade: 25,
+        somberMaxUpgrade: 10,
+        separateUpgradeCaps: true,
+        scadutreeScaling: true,
+        extendedScalingGrades: false,
+        statusBuildupScales: true,
+      },
+      capabilities: {
+        classBudget: true,
+        statusBuildup: true,
+      },
+    },
+  }) as unknown as CatalogDto;
+
+  it("reuses completed Rankings searches when catalog is loaded, and invalidates on version change", async () => {
+    const firstRows = [solvedBuild({ weaponName: "Uchigatana" })];
+    const secondRows = [solvedBuild({ weaponName: "Nagakiba" })];
+    const altRequest = { ...defaultRequest, twoHanding: !defaultRequest.twoHanding };
+    useDesktopStore.setState({ catalog: catalogFor("vanilla", "model-v1") });
+    vi.mocked(api.startSearch).mockResolvedValueOnce({ jobId: "j1" }).mockResolvedValueOnce({ jobId: "j2" }).mockResolvedValueOnce({ jobId: "j3" });
+    vi.mocked(api.searchStatus)
+      .mockResolvedValueOnce({ progress: null, finished: { jobId: "j1", rows: firstRows, cancelled: false, error: null, setups: 12 } })
+      .mockResolvedValueOnce({ progress: null, finished: { jobId: "j2", rows: secondRows, cancelled: false, error: null, setups: 15 } })
+      .mockResolvedValueOnce({ progress: null, finished: { jobId: "j3", rows: firstRows, cancelled: false, error: null, setups: 12 } });
+
+    expect(await runSearchFromStore(defaultRequest)).toBe(true);
+    expect(await runSearchFromStore(altRequest)).toBe(true);
+    expect(api.startSearch).toHaveBeenCalledTimes(2);
+
+    // Toggling back hits the Rankings LRU cache without calling startSearch.
+    expect(await runSearchFromStore(defaultRequest)).toBe(true);
+    expect(api.startSearch).toHaveBeenCalledTimes(2);
+    expect(useDesktopStore.getState()).toMatchObject({ rows: firstRows, rowsSetups: 12, isSearching: false, resultsStale: false });
+
+    // A new catalog/model version misses the cache.
+    useDesktopStore.setState({ catalog: catalogFor("vanilla", "model-v2") });
+    expect(await runSearchFromStore(defaultRequest)).toBe(true);
+    expect(api.startSearch).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not cache cancelled or failed Rankings searches", async () => {
+    useDesktopStore.setState({ catalog: catalogFor("vanilla") });
+    vi.mocked(api.startSearch)
+      .mockResolvedValueOnce({ jobId: "cancelled" })
+      .mockResolvedValueOnce({ jobId: "failed" })
+      .mockResolvedValueOnce({ jobId: "ok" });
+    vi.mocked(api.searchStatus)
+      .mockResolvedValueOnce({ progress: null, finished: { jobId: "cancelled", rows: [], cancelled: true, error: null, setups: 0 } })
+      .mockResolvedValueOnce({ progress: null, finished: { jobId: "failed", rows: [], cancelled: false, error: "boom", setups: 0 } })
+      .mockResolvedValueOnce({ progress: null, finished: { jobId: "ok", rows: [solvedBuild()], cancelled: false, error: null, setups: 3 } });
+
+    expect(await runSearchFromStore(defaultRequest)).toBe(false);
+    expect(await runSearchFromStore(defaultRequest)).toBe(false);
+    expect(await runSearchFromStore(defaultRequest)).toBe(true);
+    expect(api.startSearch).toHaveBeenCalledTimes(3);
+  });
+
+  it("cancels an in-flight Rankings search on cache hit and prevents stale overwrites", async () => {
+    const cachedRows = [solvedBuild({ weaponName: "Cached" })];
+    const staleRows = [solvedBuild({ weaponName: "Stale" })];
+    const slowRequest = { ...defaultRequest, topK: 50 };
+    let resolveSlow!: (status: SearchJobStatusDto) => void;
+    useDesktopStore.setState({ catalog: catalogFor("vanilla") });
+
+    vi.mocked(api.startSearch).mockResolvedValueOnce({ jobId: "warm" }).mockResolvedValueOnce({ jobId: "slow" });
+    vi.mocked(api.cancelSearch).mockResolvedValue(true);
+    vi.mocked(api.searchStatus)
+      .mockResolvedValueOnce({ progress: null, finished: { jobId: "warm", rows: cachedRows, cancelled: false, error: null, setups: 7 } })
+      .mockImplementationOnce(() => new Promise<SearchJobStatusDto>(resolve => { resolveSlow = resolve; }));
+
+    // Warm the cache for defaultRequest.
+    expect(await runSearchFromStore(defaultRequest)).toBe(true);
+
+    // Start a slow uncached search.
+    const slow = runSearchFromStore(slowRequest);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useDesktopStore.getState().activeJobId).toBe("slow");
+
+    // Toggle back to defaultRequest: instant cache hit cancels "slow" and publishes cachedRows.
+    expect(await runSearchFromStore(defaultRequest)).toBe(true);
+    expect(api.cancelSearch).toHaveBeenCalledExactlyOnceWith("slow");
+    expect(useDesktopStore.getState()).toMatchObject({ rows: cachedRows, rowsSetups: 7, isSearching: false, activeJobId: null, error: null });
+
+    // Late completion of "slow" cannot overwrite cachedRows.
+    resolveSlow({ progress: null, finished: { jobId: "slow", rows: staleRows, cancelled: false, error: null, setups: 99 } });
+    expect(await slow).toBe(false);
+    expect(useDesktopStore.getState()).toMatchObject({ rows: cachedRows, rowsSetups: 7, isSearching: false, error: null });
+    expect(api.startSearch).toHaveBeenCalledTimes(2);
+  });
+
+  it("bypasses the Rankings LRU cache for runSearchRequestForRows", async () => {
+    useDesktopStore.setState({ catalog: catalogFor("vanilla") });
+    vi.mocked(api.startSearch).mockResolvedValueOnce({ jobId: "warm" }).mockResolvedValueOnce({ jobId: "direct" });
+    vi.mocked(api.searchStatus)
+      .mockResolvedValueOnce({ progress: null, finished: { jobId: "warm", rows: [], cancelled: false, error: null, setups: 1 } })
+      .mockResolvedValueOnce({ progress: null, finished: { jobId: "direct", rows: [], cancelled: false, error: null, setups: 1 } });
+
+    expect(await runSearchFromStore(defaultRequest)).toBe(true);
+    await expect(runSearchRequestForRows(defaultRequest)).resolves.toEqual([]);
+    expect(api.startSearch).toHaveBeenCalledTimes(2);
+  });
+
+  it("bypasses the Rankings LRU cache on an explicit rerun of already-current results", async () => {
+    useDesktopStore.setState({ catalog: catalogFor("vanilla") });
+    vi.mocked(api.startSearch).mockResolvedValueOnce({ jobId: "first" }).mockResolvedValueOnce({ jobId: "rerun" });
+    vi.mocked(api.searchStatus)
+      .mockResolvedValueOnce({ progress: null, finished: { jobId: "first", rows: [solvedBuild()], cancelled: false, error: null, setups: 1 } })
+      .mockResolvedValueOnce({ progress: null, finished: { jobId: "rerun", rows: [solvedBuild()], cancelled: false, error: null, setups: 1 } });
+
+    expect(await runSearchFromStore(defaultRequest)).toBe(true);
+    expect(await runSearchFromStore(defaultRequest)).toBe(true);
+    expect(api.startSearch).toHaveBeenCalledTimes(2);
   });
 });

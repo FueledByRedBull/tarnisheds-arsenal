@@ -1,4 +1,5 @@
 import { Activity, useCallback, useDeferredValue, useEffect, useEffectEvent, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { Check, CircleAlert, GitCompareArrows, Radar, RotateCcw, Route, Table2, X } from "lucide-react";
 import { api } from "../lib/api";
 import { setAnalysisCacheVersion } from "../lib/analysis-cache";
@@ -141,7 +142,7 @@ export function App() {
   const activeProfile = profiles.find((entry) => entry.profile.id === profileId) ?? null;
   const profileReady = catalogStatus === "ready";
   // Idle time after the first load measures the fonts the first search and tab visits would load.
-  useEffect(() => (profileReady ? warmFonts() : undefined), [profileReady]);
+  useEffect(() => (profileReady && isTauri() ? warmFonts() : undefined), [profileReady]);
   const modVersion = activeProfile?.profile.modVersion ?? null;
   // A mod profile stays experimental with AoW data: its skills are not measured in game.
   const limitedAowModel = modVersion !== null || (activeProfile && !aowModelSupported(activeProfile));
