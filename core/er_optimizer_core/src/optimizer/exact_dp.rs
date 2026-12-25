@@ -34,7 +34,7 @@ pub fn solve<const N: usize>(
     budget: usize,
     primary_only: bool,
     allowed: Option<&Additions>,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<DpResult, SearchError> {
     let slots = budget
         .checked_add(1)
@@ -78,7 +78,7 @@ pub fn solve_exact<const N: usize>(
     budget: usize,
     primary_only: bool,
     allowed: Option<&Additions>,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<DpResult, SearchError> {
     let slots = budget
         .checked_add(1)
@@ -138,7 +138,7 @@ fn normalize<const N: usize>(
     deltas: &[Vec<[BigRational; N]>; COMBAT_STAT_COUNT],
     active: [bool; COMBAT_STAT_COUNT],
     slots: usize,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<Normalized<N>, SearchError> {
     let mut normalized_deltas: BigDeltas<N> = std::array::from_fn(|_| Vec::new());
     for stat in 0..COMBAT_STAT_COUNT {
@@ -303,7 +303,7 @@ struct PollTicker(usize);
 const POLL_STRIDE: usize = 64;
 
 impl PollTicker {
-    fn tick(&mut self, should_continue: &mut impl FnMut() -> bool) -> Result<(), SearchError> {
+    fn tick(&mut self, should_continue: &mut dyn FnMut() -> bool) -> Result<(), SearchError> {
         self.0 += 1;
         if self.0.is_multiple_of(POLL_STRIDE) {
             check_continue(should_continue)?;
@@ -317,7 +317,7 @@ fn normalize_small<const N: usize>(
     deltas: &[Vec<[ExactRational; N]>; COMBAT_STAT_COUNT],
     active: [bool; COMBAT_STAT_COUNT],
     slots: usize,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<Option<(SmallKey<N>, SmallDeltas<N>)>, SearchError> {
     let mut ticker = PollTicker::default();
     let mut normalized_deltas: SmallDeltas<N> = std::array::from_fn(|_| Vec::new());
@@ -619,7 +619,7 @@ fn run_dp<I, const N: usize>(
     primary_only: bool,
     track_additions: bool,
     allowed: Option<&Additions>,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<DpResult, SearchError>
 where
     I: Clone + Ord + Add<Output = I>,

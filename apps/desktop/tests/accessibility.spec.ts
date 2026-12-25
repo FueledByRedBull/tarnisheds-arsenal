@@ -1,9 +1,24 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
 import { chooseClass, openEditor, openSection, pickFilter, type EditorName } from "./editors";
 
 // WCAG 2.2 A/AA rules over each surface a player reaches: the strip, its editors, the
 // palette, results with Build Detail, Compare, Paths, Affinity Watch and Saved Builds.
+
+// Popovers, alerts and dialogs fade in from @starting-style / entrance keyframes; wait for
+// finite animations in their subtree to finish so axe judges settled contrast.
+async function settledViolations(page: Page, selector: string) {
+  await page.locator(selector).evaluateAll(async (elements) => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await Promise.all(
+      elements
+        .flatMap((element) => element.getAnimations({ subtree: true }))
+        .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+        .map((animation) => animation.finished.catch(() => undefined)),
+    );
+  });
+  return violations(page, selector);
+}
 
 test("the strip, every editor and the palette have no WCAG A/AA violations", async ({ page }) => {
   await page.goto("/");
@@ -11,7 +26,7 @@ test("the strip, every editor and the palette have no WCAG A/AA violations", asy
   expect(await violations(page)).toEqual([]);
   for (const editor of ["Class", "Objective", "Loadout", "Upgrades", "Handedness", "Build requirements", "Limits"] satisfies EditorName[]) {
     await openEditor(page, editor);
-    expect(await violations(page, ".popover-panel:popover-open"), editor).toEqual([]);
+    expect(await settledViolations(page, ".popover-panel:popover-open"), editor).toEqual([]);
   }
   // A minimum AR left set under another objective shows its error inline.
   await page.evaluate(async () => {
@@ -20,20 +35,20 @@ test("the strip, every editor and the palette have no WCAG A/AA violations", asy
   });
   const requirements = await openEditor(page, "Build requirements");
   await expect(requirements.getByRole("alert")).toBeVisible();
-  expect(await violations(page, ".popover-panel:popover-open"), "requirements error").toEqual([]);
+  expect(await settledViolations(page, ".popover-panel:popover-open"), "requirements error").toEqual([]);
   await requirements.getByRole("button", { name: "Clear all requirements", exact: true }).click();
   await page.evaluate(async () => (await import("/src/lib/state.ts")).useDesktopStore.getState().patchRequest({ objective: "max_ar" }));
   await pickFilter(page, "Weapon type", "Katana", "Exclude");
-  expect(await violations(page, ".popover-panel:popover-open"), "weapon type picker").toEqual([]);
+  expect(await settledViolations(page, ".popover-panel:popover-open"), "weapon type picker").toEqual([]);
   const classPanel = await openEditor(page, "Class");
   await classPanel.getByRole("combobox", { name: "Starting class" }).press("ArrowDown");
   await expect(classPanel.getByRole("listbox", { name: "Starting class" })).toBeVisible();
-  expect(await violations(page, ".popover-panel:popover-open"), "open Starting class list").toEqual([]);
+  expect(await settledViolations(page, ".popover-panel:popover-open"), "open Starting class list").toEqual([]);
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await page.keyboard.press("Control+k");
   await page.getByRole("combobox", { name: "Command" }).fill("str 4");
-  expect(await violations(page, ".command-palette")).toEqual([]);
+  expect(await settledViolations(page, ".command-palette")).toEqual([]);
 });
 
 test("results, Build Detail and Compare filters have no WCAG A/AA violations", async ({ page }) => {
@@ -48,7 +63,7 @@ test("results, Build Detail and Compare filters have no WCAG A/AA violations", a
   await expect(page.getByText("Comparison current", { exact: true })).toBeVisible();
   const filters = await openEditor(page, "Comparison filters");
   await pickFilter(page, "Compare weapon type", "Katana");
-  expect(await violations(page, ".popover-panel:popover-open"), "Compare weapon type picker").toEqual([]);
+  expect(await settledViolations(page, ".popover-panel:popover-open"), "Compare weapon type picker").toEqual([]);
   // Escape leaves the picker for the filters, then closes them.
   await page.keyboard.press("Escape");
   await expect(filters).toBeVisible();
@@ -87,7 +102,7 @@ test("movement markers, sorted headers and the shortcut sheet have no WCAG A/AA 
   expect(await violations(page, ".rankings-panel"), "stance column").toEqual([]);
   await page.keyboard.press("?");
   await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
-  expect(await violations(page, ".shortcuts-dialog")).toEqual([]);
+  expect(await settledViolations(page, ".shortcuts-dialog")).toEqual([]);
 });
 
 test("the rankings grid is one tab stop and the Compare tab reads its pinned count", async ({ page }) => {
@@ -116,20 +131,20 @@ test("the disclosed controls (column guide, export, How it works, More details) 
   await expect(page.locator(".progress-strip")).toHaveCount(0);
   await page.locator(".result-row").nth(1).click();
   await page.getByRole("button", { name: "Column guide", exact: true }).click();
-  expect(await violations(page, ".popover-panel:popover-open")).toEqual([]);
+  expect(await settledViolations(page, ".popover-panel:popover-open")).toEqual([]);
   await page.keyboard.press("Escape");
   // Keyboard reaches the export choices, and Escape returns focus to the trigger.
   await page.getByRole("button", { name: "Export CSV", exact: true }).focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("group", { name: "Rows to export" })).toBeVisible();
-  expect(await violations(page, ".popover-panel:popover-open")).toEqual([]);
+  expect(await settledViolations(page, ".popover-panel:popover-open")).toEqual([]);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "Export CSV", exact: true })).toBeFocused();
   await page.locator("summary").filter({ hasText: "More details" }).click();
   expect(await violations(page, ".inspector")).toEqual([]);
   await page.getByRole("navigation").getByRole("button", { name: "Compare", exact: true }).click();
   await page.getByRole("button", { name: "How it works: About Compare", exact: true }).click();
-  expect(await violations(page, ".popover-panel:popover-open")).toEqual([]);
+  expect(await settledViolations(page, ".popover-panel:popover-open")).toEqual([]);
   await page.keyboard.press("Escape");
   expect(await violations(page, ".compare-panel")).toEqual([]);
 });
@@ -171,7 +186,7 @@ test("trade-offs, Paths, Affinity Watch, Saved Builds, the problem report and er
     useDesktopStore.getState().setError("Search failed: the native worker stopped.");
   });
   await expect(page.locator('.error-strip[role="alert"]')).toBeVisible();
-  expect(await violations(page, ".error-strip"), "error strip").toEqual([]);
+  expect(await settledViolations(page, ".error-strip"), "error strip").toEqual([]);
 });
 
 test("Vanilla shown while its data loads carries no Convergence class or readout", async ({ page }) => {

@@ -188,11 +188,19 @@ impl PreparedLoadoutEvaluator<'_> {
     pub fn evaluate_with_cancel<F>(
         &self,
         request: &OptimizeRequest,
-        mut should_continue: F,
+        should_continue: F,
     ) -> Result<Vec<OptimizeResult>, SearchError>
     where
         F: Fn() -> bool + Sync,
     {
+        self.evaluate_with_cancel_erased(request, &should_continue)
+    }
+
+    fn evaluate_with_cancel_erased(
+        &self,
+        request: &OptimizeRequest,
+        should_continue: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Vec<OptimizeResult>, SearchError> {
         if !should_continue() {
             return Err(SearchError::Cancelled);
         }
@@ -208,6 +216,7 @@ impl PreparedLoadoutEvaluator<'_> {
             upgrades.sort_unstable();
             upgrades.dedup();
             let mut best: Option<OptimizeResult> = None;
+            let mut should_continue_mut = should_continue;
             for upgrade in upgrades {
                 if let Some(row) = evaluate_fixed_loadout_upgrade(
                     request,
@@ -215,7 +224,7 @@ impl PreparedLoadoutEvaluator<'_> {
                     &self.weapons,
                     upgrade,
                     stats,
-                    &mut should_continue,
+                    &mut should_continue_mut,
                 )? && best.as_ref().is_none_or(|best| better_result(&row, best))
                 {
                     best = Some(row);
@@ -223,25 +232,34 @@ impl PreparedLoadoutEvaluator<'_> {
             }
             return Ok(best.into_iter().collect());
         }
+        let mut should_continue_mut = should_continue;
         let plan = build_prepared_plan(
             request,
             self.data,
             constraints,
             Arc::clone(&self.weapons),
-            &mut should_continue,
+            &mut should_continue_mut,
         )?;
-        optimize_prepared_with_progress(&plan, 0, should_continue, |_| {})
+        optimize_prepared_erased(&plan, 0, should_continue, &mut |_| {}, None)
     }
 
     /// All nondominated AR/bleed pairs for this fixed loadout and stat budget.
     pub fn evaluate_ar_bleed_frontier_with_cancel<F>(
         &self,
         request: &OptimizeRequest,
-        mut should_continue: F,
+        should_continue: F,
     ) -> Result<Vec<ArBleedFrontierPoint>, SearchError>
     where
         F: Fn() -> bool + Sync,
     {
+        self.evaluate_ar_bleed_frontier_with_cancel_erased(request, &should_continue)
+    }
+
+    fn evaluate_ar_bleed_frontier_with_cancel_erased(
+        &self,
+        request: &OptimizeRequest,
+        should_continue: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Vec<ArBleedFrontierPoint>, SearchError> {
         validate_reusable_loadout(&self.template, request, self.data)?;
         if !self.data.capabilities.status_buildup {
             return Err("selected profile does not provide status-buildup data".into());
@@ -284,8 +302,9 @@ impl PreparedLoadoutEvaluator<'_> {
         let max_spend = constraints.remaining_free.min(u16::from(
             constraints.maxs[STAT_ARC] - constraints.mins[STAT_ARC],
         ));
+        let mut should_continue_mut = should_continue;
         let candidates =
-            match ar_bleed_candidates_with_reuse(&evaluator, &fixed, &mut should_continue)? {
+            match ar_bleed_candidates_with_reuse(&evaluator, &fixed, &mut should_continue_mut)? {
                 Some(candidates) => candidates,
                 None => {
                     let mut candidates = Vec::new();
@@ -296,19 +315,20 @@ impl PreparedLoadoutEvaluator<'_> {
                         }
                         fixed.locked_combat_stats[STAT_ARC] =
                             Some(constraints.mins[STAT_ARC] + spend as u8);
-                        candidates
-                            .extend(evaluator.evaluate_with_cancel(&fixed, &should_continue)?);
+                        candidates.extend(
+                            evaluator.evaluate_with_cancel_erased(&fixed, should_continue)?,
+                        );
                     }
                     candidates
                 }
             };
-        build_ar_bleed_frontier(candidates, &mut should_continue)
+        build_ar_bleed_frontier(candidates, &mut should_continue_mut)
     }
 }
 
 fn build_ar_bleed_frontier(
     mut candidates: Vec<OptimizeResult>,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<ArBleedFrontierPoint>, SearchError> {
     candidates.sort_by(|a, b| {
         b.exact_key
@@ -362,7 +382,7 @@ fn build_ar_bleed_frontier(
 fn ar_bleed_candidates_with_reuse(
     evaluator: &PreparedLoadoutEvaluator<'_>,
     request: &OptimizeRequest,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<Option<Vec<OptimizeResult>>, SearchError> {
     if !should_continue() {
         return Err(SearchError::Cancelled);
@@ -541,6 +561,15 @@ impl PreparedUpgradeSeriesEvaluator<'_> {
     where
         F: FnMut() -> bool + Send,
     {
+        self.evaluate_with_cancel_erased(request, max_upgrade, &mut should_continue)
+    }
+
+    fn evaluate_with_cancel_erased(
+        &self,
+        request: &OptimizeRequest,
+        max_upgrade: u8,
+        should_continue: &mut dyn FnMut() -> bool,
+    ) -> Result<Vec<OptimizeResult>, SearchError> {
         validate_reusable_loadout(&self.template, request, self.data)?;
         if request.locked_combat_stats.iter().any(Option::is_none) {
             return Err("upgrade series evaluation requires exact combat stats".into());
@@ -566,7 +595,7 @@ impl PreparedUpgradeSeriesEvaluator<'_> {
                 &self.weapons,
                 upgrade,
                 stats,
-                &mut should_continue,
+                should_continue,
             )? {
                 rows.push(row);
             }
@@ -735,7 +764,7 @@ impl DpReuse {
         budget: usize,
         primary_only: bool,
         allowed: Option<&[Vec<Vec<u8>>; COMBAT_STAT_COUNT]>,
-        should_continue: &mut impl FnMut() -> bool,
+        should_continue: &mut dyn FnMut() -> bool,
     ) -> Result<Arc<CachedDpResult>, SearchError> {
         if let Some(result) = self.cached(&key)? {
             if !should_continue() {
@@ -794,7 +823,7 @@ fn solve_exact_with_reuse<const N: usize>(
     budget: usize,
     primary_only: bool,
     allowed: Option<&[Vec<Vec<u8>>; COMBAT_STAT_COUNT]>,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<DpSolve, SearchError> {
     match (reuse, key) {
         (Some(reuse), Some(key)) => Ok(DpSolve::Shared(reuse.solve(
@@ -851,16 +880,24 @@ pub fn prepare_search_with_cancel<'a, F>(
 where
     F: FnMut() -> bool,
 {
+    prepare_search_erased(request, data, &mut should_continue)
+}
+
+fn prepare_search_erased<'a>(
+    request: &OptimizeRequest,
+    data: &'a GameData,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<PreparedSearchPlan<'a>, SearchError> {
     if !should_continue() {
         return Err(SearchError::Cancelled);
     }
     validate_profile_capabilities(request, data)?;
     let constraints = build_combat_constraints(request, data)?;
     let weapons = Arc::from(
-        prepare_weapons_with_cancel(request, data, Some(constraints), &mut should_continue)?
+        prepare_weapons_with_cancel(request, data, Some(constraints), should_continue)?
             .into_boxed_slice(),
     );
-    build_prepared_plan(request, data, constraints, weapons, &mut should_continue)
+    build_prepared_plan(request, data, constraints, weapons, should_continue)
 }
 
 fn validate_profile_capabilities(request: &OptimizeRequest, data: &GameData) -> Result<(), String> {
@@ -992,7 +1029,7 @@ fn prepare_reusable_weapons<'a>(
     request: &OptimizeRequest,
     data: &'a GameData,
     exact_upgrade: bool,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<(OptimizeRequest, Arc<[PreparedWeapon<'a>]>), SearchError> {
     validate_profile_capabilities(request, data)?;
     let purpose = if exact_upgrade {
@@ -1089,7 +1126,7 @@ fn build_prepared_plan<'a>(
     data: &'a GameData,
     constraints: CombatConstraints,
     weapons: Arc<[PreparedWeapon<'a>]>,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<PreparedSearchPlan<'a>, SearchError> {
     // Each Ash choice's stat search depends only on its weapon, so weapons resolve and group
     // their choices in parallel (with per-thread count memos); groups keep weapon order.
@@ -1148,7 +1185,7 @@ fn level_plan_from<'a>(
     template: &PreparedSearchPlan<'a>,
     request: &OptimizeRequest,
     constraints: CombatConstraints,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<PreparedSearchPlan<'a>, SearchError> {
     let mut distribution_counts = HashMap::new();
     let mut weapon_groups = vec![Vec::new(); template.weapons.len()];
@@ -1177,7 +1214,7 @@ fn assemble_prepared_plan<'a>(
     data: &'a GameData,
     weapons: Arc<[PreparedWeapon<'a>]>,
     weapon_groups: Vec<Vec<(RelevantStatSearch, Vec<usize>)>>,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<PreparedSearchPlan<'a>, SearchError> {
     let mut groups: Vec<PreparedSearchGroup> = Vec::new();
     let mut stat_candidates = 0_u64;
@@ -1257,12 +1294,21 @@ pub fn optimize_with_cancel<F>(
 where
     F: Fn() -> bool + Sync,
 {
+    optimize_with_cancel_erased(request, data, &should_continue)
+}
+
+fn optimize_with_cancel_erased(
+    request: &OptimizeRequest,
+    data: &GameData,
+    should_continue: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<OptimizeResult>, SearchError> {
     if request.top_k == 0 {
         validate_profile_capabilities(request, data)?;
         return Ok(Vec::new());
     }
-    let plan = prepare_search_with_cancel(request, data, &should_continue)?;
-    optimize_prepared_with_progress(&plan, 0, should_continue, |_| {})
+    let mut should_continue_mut = should_continue;
+    let plan = prepare_search_erased(request, data, &mut should_continue_mut)?;
+    optimize_prepared_erased(&plan, 0, should_continue, &mut |_| {}, None)
 }
 
 /// Every level's ranked rows are retained, so callers keep `top_k` small (the desktop uses 1).
@@ -1271,12 +1317,22 @@ pub fn optimize_level_range_with_progress<F, C>(
     levels: &[u16],
     data: &GameData,
     mut level_complete: F,
-    mut should_continue: C,
+    should_continue: C,
 ) -> Result<Vec<LevelOptimizeResult>, SearchError>
 where
     F: FnMut(u16) -> bool,
     C: Fn() -> bool + Sync,
 {
+    optimize_level_range_erased(request, levels, data, &mut level_complete, &should_continue)
+}
+
+fn optimize_level_range_erased(
+    request: &OptimizeRequest,
+    levels: &[u16],
+    data: &GameData,
+    level_complete: &mut dyn FnMut(u16) -> bool,
+    should_continue: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<LevelOptimizeResult>, SearchError> {
     validate_profile_capabilities(request, data)?;
     if levels.is_empty() {
         return Ok(Vec::new());
@@ -1312,12 +1368,13 @@ where
         return Err(SearchError::Cancelled);
     }
     let max_constraints = build_combat_constraints(&max_request, data)?;
+    let mut should_continue_mut = should_continue;
     let shared_weapons = Arc::from(
         prepare_weapons_with_cancel(
             &max_request,
             data,
             Some(max_constraints),
-            &mut should_continue,
+            &mut should_continue_mut,
         )?
         .into_boxed_slice(),
     );
@@ -1326,7 +1383,7 @@ where
         data,
         max_constraints,
         shared_weapons,
-        &mut should_continue,
+        &mut should_continue_mut,
     )?;
     let dp_reuse = DpReuse::from_plan(&max_plan);
     let range_reuse_enabled = level_range_reuse_enabled(request);
@@ -1340,7 +1397,7 @@ where
         match solve_range_level(
             &max_plan,
             range_reuse_enabled.then_some(&dp_reuse),
-            &should_continue,
+            should_continue,
         ) {
             Ok(rows) => {
                 max_rows = Some(rows);
@@ -1364,14 +1421,14 @@ where
         let mut level_request = request.clone();
         level_request.character_level = level;
         let constraints = build_combat_constraints(&level_request, data)?;
-        let mut plan = level_plan_from(&max_plan, &level_request, constraints, &mut || {
-            should_continue()
-        })?;
+        let mut level_continue = should_continue;
+        let mut plan =
+            level_plan_from(&max_plan, &level_request, constraints, &mut level_continue)?;
         plan.route_bounds = route_bounds.clone();
         solve_range_level(
             &plan,
             range_reuse_enabled.then_some(&dp_reuse),
-            &should_continue,
+            should_continue,
         )
     };
     // Lower levels are independent, so they run side by side, one batch per pool width,
@@ -1396,7 +1453,7 @@ where
         None => solve_range_level(
             &max_plan,
             range_reuse_enabled.then_some(&dp_reuse),
-            &should_continue,
+            should_continue,
         )?,
     };
     results.push(LevelOptimizeResult {
@@ -1410,16 +1467,13 @@ where
 }
 
 /// `dp_reuse` is the range's shared DP cache when its reuse is enabled.
-fn solve_range_level<C>(
+fn solve_range_level(
     plan: &PreparedSearchPlan<'_>,
     dp_reuse: Option<&DpReuse>,
-    should_continue: &C,
-) -> Result<Vec<OptimizeResult>, SearchError>
-where
-    C: Fn() -> bool + Sync,
-{
+    should_continue: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<OptimizeResult>, SearchError> {
     let reuse = dp_reuse.filter(|reuse| level_plan_can_reuse(plan, reuse));
-    optimize_prepared(plan, 0, should_continue, |_| {}, reuse)
+    optimize_prepared_erased(plan, 0, should_continue, &mut |_| {}, reuse)
 }
 /// Independent level ranges, such as one per affinity, on the shared Rayon pool. Results
 /// keep request order; `level_complete` also receives the request's position. The first
@@ -1435,17 +1489,27 @@ where
     F: Fn(usize, u16) -> bool + Sync,
     C: Fn() -> bool + Sync,
 {
+    optimize_level_ranges_erased(requests, levels, data, &level_complete, &should_continue)
+}
+
+fn optimize_level_ranges_erased(
+    requests: &[OptimizeRequest],
+    levels: &[u16],
+    data: &GameData,
+    level_complete: &(dyn Fn(usize, u16) -> bool + Sync),
+    should_continue: &(dyn Fn() -> bool + Sync),
+) -> Vec<Result<Vec<LevelOptimizeResult>, SearchError>> {
     let failed = AtomicBool::new(false);
     requests
         .par_iter()
         .enumerate()
         .map(|(index, request)| {
-            let result = optimize_level_range_with_progress(
+            let result = optimize_level_range_erased(
                 request,
                 levels,
                 data,
-                |level| level_complete(index, level),
-                || !failed.load(Ordering::Relaxed) && should_continue(),
+                &mut |level| level_complete(index, level),
+                &|| !failed.load(Ordering::Relaxed) && should_continue(),
             );
             if matches!(result, Err(SearchError::Failed(_))) {
                 failed.store(true, Ordering::Relaxed);
@@ -1480,16 +1544,23 @@ pub fn optimize_prepared_with_progress<F, C>(
     plan: &PreparedSearchPlan<'_>,
     progress_every: u64,
     should_continue: C,
-    progress_cb: F,
+    mut progress_cb: F,
 ) -> Result<Vec<OptimizeResult>, SearchError>
 where
     F: FnMut(ProgressSnapshot) + Send,
     C: Fn() -> bool + Sync,
 {
-    optimize_prepared(plan, progress_every, &should_continue, progress_cb, None)
+    optimize_prepared_erased(
+        plan,
+        progress_every,
+        &should_continue,
+        &mut progress_cb,
+        None,
+    )
 }
 
 /// With `reuse`, scoring shares exact DP tables across a level range.
+#[cfg(test)]
 fn optimize_prepared<F, C>(
     plan: &PreparedSearchPlan<'_>,
     progress_every: u64,
@@ -1501,6 +1572,22 @@ where
     F: FnMut(ProgressSnapshot) + Send,
     C: Fn() -> bool + Sync,
 {
+    optimize_prepared_erased(
+        plan,
+        progress_every,
+        should_continue,
+        &mut progress_cb,
+        reuse,
+    )
+}
+
+fn optimize_prepared_erased(
+    plan: &PreparedSearchPlan<'_>,
+    progress_every: u64,
+    should_continue: &(dyn Fn() -> bool + Sync),
+    progress_cb: &mut (dyn FnMut(ProgressSnapshot) + Send),
+    reuse: Option<&DpReuse>,
+) -> Result<Vec<OptimizeResult>, SearchError> {
     let started = Instant::now();
     let mut last_snapshot = ProgressSnapshot {
         checked: 0,
@@ -1509,11 +1596,11 @@ where
         best_score: 0.0,
         elapsed_ms: 0,
     };
-    let candidates = score_prepared_with_progress(
+    let candidates = score_prepared_erased(
         plan,
         progress_every,
         should_continue,
-        |snapshot| {
+        &mut |snapshot| {
             last_snapshot = snapshot;
             progress_cb(snapshot);
         },
@@ -1556,7 +1643,7 @@ pub fn optimize_profiled(
     let preparation = preparation_started.elapsed();
 
     let scoring_started = Instant::now();
-    let candidates = score_prepared_with_progress(&plan, 0, &|| true, |_| {}, None)?;
+    let candidates = score_prepared_erased(&plan, 0, &|| true, &mut |_| {}, None)?;
     let scoring = scoring_started.elapsed();
 
     let materialization_started = Instant::now();
@@ -1573,17 +1660,34 @@ pub fn optimize_profiled(
     })
 }
 
+#[cfg(test)]
 fn score_prepared_with_progress<F, C>(
     plan: &PreparedSearchPlan<'_>,
     progress_every: u64,
     should_continue: &C,
-    progress_cb: F,
+    mut progress_cb: F,
     reuse: Option<&DpReuse>,
 ) -> Result<Vec<ScoredCandidate>, SearchError>
 where
     F: FnMut(ProgressSnapshot) + Send,
     C: Fn() -> bool + Sync,
 {
+    score_prepared_erased(
+        plan,
+        progress_every,
+        should_continue,
+        &mut progress_cb,
+        reuse,
+    )
+}
+
+fn score_prepared_erased(
+    plan: &PreparedSearchPlan<'_>,
+    progress_every: u64,
+    should_continue: &(dyn Fn() -> bool + Sync),
+    progress_cb: &mut (dyn FnMut(ProgressSnapshot) + Send),
+    reuse: Option<&DpReuse>,
+) -> Result<Vec<ScoredCandidate>, SearchError> {
     let request = &plan.request;
     let group_mode = result_group_mode(request);
     if request.top_k == 0 {
@@ -1615,7 +1719,7 @@ where
         )?
     } else {
         let mut progress =
-            SerialSearchProgress::new(total, progress_every, progress_cb, should_continue);
+            SerialSearchProgress::from_refs(total, progress_every, progress_cb, should_continue);
         score_serial(
             plan,
             &plan.serial_work_units,
@@ -1658,7 +1762,7 @@ fn should_use_parallel_search(total: u64, work_unit_count: usize) -> bool {
 fn build_search_work_units(
     plan: &PreparedSearchPlan<'_>,
     split_aows: bool,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<SearchWorkUnit>, SearchError> {
     let estimates = compute_work_unit_estimates(plan, should_continue)?;
     Ok(build_search_work_units_with_estimates(
@@ -1670,7 +1774,7 @@ fn build_search_work_units(
 
 fn compute_work_unit_estimates(
     plan: &PreparedSearchPlan<'_>,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<Option<Vec<(f32, f32)>>, SearchError> {
     let want_estimates = plan.groups.len() > 1
         && (plan.request.objective.scores_ar()
@@ -1848,17 +1952,13 @@ fn score_cutoff<'a>(
     global.max(group)
 }
 
-fn score_serial<F, C>(
+fn score_serial(
     plan: &PreparedSearchPlan<'_>,
     work_units: &[SearchWorkUnit],
     group_mode: ResultGroupMode,
-    progress: &mut SerialSearchProgress<F, C>,
+    progress: &mut SerialSearchProgress<'_>,
     reuse: Option<&DpReuse>,
-) -> Result<Vec<ScoredCandidate>, SearchError>
-where
-    F: FnMut(ProgressSnapshot),
-    C: Fn() -> bool,
-{
+) -> Result<Vec<ScoredCandidate>, SearchError> {
     let request = &plan.request;
     progress.emit_initial()?;
     let mut candidates = Vec::<ScoredCandidate>::with_capacity(request.top_k.min(work_units.len()));
@@ -1879,22 +1979,18 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn score_parallel<F, C>(
+fn score_parallel(
     plan: &PreparedSearchPlan<'_>,
     work_units: &[SearchWorkUnit],
     group_mode: ResultGroupMode,
     total: u64,
     progress_every: u64,
-    should_continue: C,
-    progress_cb: F,
+    should_continue: &(dyn Fn() -> bool + Sync),
+    progress_cb: &mut (dyn FnMut(ProgressSnapshot) + Send),
     reuse: Option<&DpReuse>,
-) -> Result<Vec<ScoredCandidate>, SearchError>
-where
-    F: FnMut(ProgressSnapshot) + Send,
-    C: Fn() -> bool + Send + Sync,
-{
+) -> Result<Vec<ScoredCandidate>, SearchError> {
     let request = &plan.request;
-    let progress = Arc::new(ParallelSearchProgress::new(
+    let progress = Arc::new(ParallelSearchProgress::from_refs(
         total,
         progress_every,
         progress_cb,
@@ -1952,16 +2048,12 @@ where
 }
 
 #[cfg(test)]
-fn optimize_serial<F, C>(
+fn optimize_serial(
     plan: &PreparedSearchPlan<'_>,
     work_units: &[SearchWorkUnit],
     group_mode: ResultGroupMode,
-    progress: &mut SerialSearchProgress<F, C>,
-) -> Result<Vec<OptimizeResult>, SearchError>
-where
-    F: FnMut(ProgressSnapshot),
-    C: Fn() -> bool,
-{
+    progress: &mut SerialSearchProgress<'_>,
+) -> Result<Vec<OptimizeResult>, SearchError> {
     let candidates = score_serial(plan, work_units, group_mode, progress, None)?;
     materialize_scored_candidates(&plan.request, plan.data, &plan.weapons, candidates)
 }
@@ -1974,7 +2066,7 @@ fn optimize_parallel<F>(
     group_mode: ResultGroupMode,
     total: u64,
     progress_every: u64,
-    progress_cb: F,
+    mut progress_cb: F,
 ) -> Result<Vec<OptimizeResult>, SearchError>
 where
     F: FnMut(ProgressSnapshot) + Send,
@@ -1985,8 +2077,8 @@ where
         group_mode,
         total,
         progress_every,
-        || true,
-        progress_cb,
+        &|| true,
+        &mut progress_cb,
         None,
     )?;
     materialize_scored_candidates(&plan.request, plan.data, &plan.weapons, candidates)
@@ -3994,7 +4086,7 @@ fn materialize_scored_candidates(
     candidates: Vec<ScoredCandidate>,
 ) -> Result<Vec<OptimizeResult>, SearchError> {
     if rayon::current_num_threads() > 1 && candidates.len() >= PARALLEL_MATERIALIZE_MIN_CANDIDATES {
-        materialize_scored_candidates_parallel::<fn(ProgressSnapshot)>(
+        materialize_scored_candidates_parallel(
             request,
             data,
             weapons,
@@ -4008,18 +4100,20 @@ fn materialize_scored_candidates(
     }
 }
 
-fn materialize_scored_candidates_parallel<F>(
+type MaterializeProgress<'a> = Mutex<(
+    &'a mut (dyn FnMut(ProgressSnapshot) + Send),
+    ProgressSnapshot,
+)>;
+
+fn materialize_scored_candidates_parallel(
     request: &OptimizeRequest,
     data: &GameData,
     weapons: &[PreparedWeapon<'_>],
     candidates: Vec<ScoredCandidate>,
-    should_continue: &(impl Fn() -> bool + Sync),
-    progress: Option<&Mutex<(F, ProgressSnapshot)>>,
+    should_continue: &(dyn Fn() -> bool + Sync),
+    progress: Option<&MaterializeProgress<'_>>,
     started: Instant,
-) -> Result<Vec<OptimizeResult>, SearchError>
-where
-    F: FnMut(ProgressSnapshot) + Send,
-{
+) -> Result<Vec<OptimizeResult>, SearchError> {
     // Scoring has already grouped, bounded and ordered this batch. Collecting
     // per-candidate results in index order preserves exact rank and error order.
     debug_assert!(candidates.len() <= request.top_k);
@@ -4092,7 +4186,7 @@ fn materialize_scored_candidates_with_cancel(
     data: &GameData,
     weapons: &[PreparedWeapon<'_>],
     candidates: Vec<ScoredCandidate>,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<OptimizeResult>, SearchError> {
     // Scoring has already grouped, bounded and ordered this batch. Hydration
     // preserves its exact keys and every final tie-break field.
@@ -4122,7 +4216,7 @@ fn evaluate_fixed_loadout_upgrade(
     weapons: &[PreparedWeapon<'_>],
     upgrade: u8,
     stats: Stats,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<Option<OptimizeResult>, SearchError> {
     let mut results = Vec::with_capacity(1);
     let damage_multiplier = request.damage_multiplier();
@@ -4187,7 +4281,7 @@ fn materialize_scored_candidate(
     data: &GameData,
     weapons: &[PreparedWeapon<'_>],
     damage_multiplier: f32,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<OptimizeResult, SearchError> {
     if !should_continue() {
         return Err(SearchError::Cancelled);
@@ -4286,7 +4380,7 @@ fn materialize_aow_route(
     effective_str_value: u16,
     damage_multiplier: f32,
     data: &GameData,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<Option<AowRouteResult>, SearchError> {
     if !should_continue() {
         return Err(SearchError::Cancelled);
@@ -4322,7 +4416,7 @@ fn materialize_aow_route(
         damage_multiplier,
         data,
         Some(selected_route),
-        should_continue,
+        &mut || should_continue(),
     )?;
     let route = routes
         .into_iter()

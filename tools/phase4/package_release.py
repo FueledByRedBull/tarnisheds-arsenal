@@ -790,6 +790,12 @@ def main() -> int:
                 ],
                 cwd=root,
             )
+        test_env = {
+            **os.environ,
+            "CARGO_PROFILE_TEST_OPT_LEVEL": "1",
+            "CARGO_PROFILE_TEST_DEBUG_ASSERTIONS": "true",
+            "CARGO_PROFILE_TEST_OVERFLOW_CHECKS": "true",
+        }
         run(
             [
                 "cargo",
@@ -799,10 +805,12 @@ def main() -> int:
                 str(root / "core/er_optimizer_core/Cargo.toml"),
             ],
             cwd=root,
+            env=test_env,
         )
         run(
             ["cargo", "test", "--locked", "--manifest-path", str(tauri_dir / "Cargo.toml")],
             cwd=root,
+            env=test_env,
         )
         run(
             [

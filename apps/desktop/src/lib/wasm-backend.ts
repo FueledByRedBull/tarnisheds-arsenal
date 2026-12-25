@@ -205,7 +205,12 @@ async function callRpc<T>(
       payloadJson: payload?.payloadJson,
       profileId: payload?.profileId,
     };
-    worker.postMessage(request);
+    try {
+      worker.postMessage(request);
+    } catch (error) {
+      slot.pendingRpcs.delete(id);
+      reject(error instanceof Error ? error : new Error(errorMessage(error)));
+    }
   });
 }
 
@@ -303,7 +308,11 @@ function createManagedJobQueue<
         (worker) => {
           if (active !== record || record.finished !== null) return;
           const message: WorkerRequest = { type: "job", jobId, kind, requestJson };
-          worker.postMessage(message);
+          try {
+            worker.postMessage(message);
+          } catch (error) {
+            finalize(jobId, emptyResult(jobId, false, errorMessage(error)));
+          }
         },
         (error: unknown) => {
           if (active !== record || record.finished !== null) return;
@@ -474,45 +483,47 @@ declare global {
   var __ER_WASM_BENCH__: ErWasmBench | undefined;
 }
 
-const bench: ErWasmBench = {
-  async ready() {
-    await compileWasmModule();
-    await ensureWorkerReady(analysisSlot);
-    if (firstCatalogMs.vanilla === undefined) {
-      await wasmInvoke<CatalogDto>("get_catalog", { profileId: "vanilla" });
-    }
-  },
-  invoke: (command, args) => wasmInvoke(command, args),
-  async runSearchDirect(request) {
-    const start = performance.now();
-    const { jobId } = searchQueue.start(JSON.stringify(request), {
-      checked: 0,
-      total: 0,
-      eligible: 0,
-      bestScore: 0,
-      elapsedMs: 0,
-    });
-    const finished = await searchQueue.waitForFinished(jobId);
-    const elapsedMs = performance.now() - start;
-    return { elapsedMs, finished };
-  },
-  async loadProfileTiming(profileId) {
-    const start = performance.now();
-    const catalog = await wasmInvoke<CatalogDto>("get_catalog", { profileId });
-    const elapsedMs = performance.now() - start;
-    return {
-      elapsedMs,
-      weaponCount: catalog.weaponNames.length,
-      aowCount: catalog.aowNames.length,
-    };
-  },
-  getInitMetrics() {
-    return {
-      wasmCompileMs,
-      firstProfilesMs,
-      firstCatalogMs: { ...firstCatalogMs },
-    };
-  },
-};
+if (import.meta.env.VITE_WASM_BENCH === "1") {
+  const bench: ErWasmBench = {
+    async ready() {
+      await compileWasmModule();
+      await ensureWorkerReady(analysisSlot);
+      if (firstCatalogMs.vanilla === undefined) {
+        await wasmInvoke<CatalogDto>("get_catalog", { profileId: "vanilla" });
+      }
+    },
+    invoke: (command, args) => wasmInvoke(command, args),
+    async runSearchDirect(request) {
+      const start = performance.now();
+      const { jobId } = searchQueue.start(JSON.stringify(request), {
+        checked: 0,
+        total: 0,
+        eligible: 0,
+        bestScore: 0,
+        elapsedMs: 0,
+      });
+      const finished = await searchQueue.waitForFinished(jobId);
+      const elapsedMs = performance.now() - start;
+      return { elapsedMs, finished };
+    },
+    async loadProfileTiming(profileId) {
+      const start = performance.now();
+      const catalog = await wasmInvoke<CatalogDto>("get_catalog", { profileId });
+      const elapsedMs = performance.now() - start;
+      return {
+        elapsedMs,
+        weaponCount: catalog.weaponNames.length,
+        aowCount: catalog.aowNames.length,
+      };
+    },
+    getInitMetrics() {
+      return {
+        wasmCompileMs,
+        firstProfilesMs,
+        firstCatalogMs: { ...firstCatalogMs },
+      };
+    },
+  };
 
-globalThis.__ER_WASM_BENCH__ = bench;
+  globalThis.__ER_WASM_BENCH__ = bench;
+}

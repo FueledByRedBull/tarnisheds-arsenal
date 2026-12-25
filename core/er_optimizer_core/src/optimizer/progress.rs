@@ -34,12 +34,76 @@ pub(super) const PARALLEL_PROGRESS_BATCH: u64 = 8_192;
 pub(super) const PROGRESS_POLL_BATCH: u32 = 1_024;
 pub(super) const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(100);
 
+pub(super) enum SerialCallback<'a> {
+    Borrowed(&'a mut (dyn FnMut(ProgressSnapshot) + 'a)),
+    #[cfg(test)]
+    Owned(Box<dyn FnMut(ProgressSnapshot) + 'a>),
+}
+
+impl SerialCallback<'_> {
+    #[inline]
+    fn call(&mut self, snapshot: ProgressSnapshot) {
+        match self {
+            Self::Borrowed(callback) => callback(snapshot),
+            #[cfg(test)]
+            Self::Owned(callback) => callback(snapshot),
+        }
+    }
+}
+
+pub(super) enum SerialShouldContinue<'a> {
+    Borrowed(&'a (dyn Fn() -> bool + 'a)),
+    #[cfg(test)]
+    Owned(Box<dyn Fn() -> bool + 'a>),
+}
+
+impl SerialShouldContinue<'_> {
+    #[inline]
+    fn check(&self) -> bool {
+        match self {
+            Self::Borrowed(should_continue) => should_continue(),
+            #[cfg(test)]
+            Self::Owned(should_continue) => should_continue(),
+        }
+    }
+}
+
+pub(super) enum ParallelCallback<'a> {
+    Borrowed(&'a mut (dyn FnMut(ProgressSnapshot) + Send + 'a)),
+    #[cfg(test)]
+    Owned(Box<dyn FnMut(ProgressSnapshot) + Send + 'a>),
+}
+
+impl ParallelCallback<'_> {
+    #[inline]
+    fn call(&mut self, snapshot: ProgressSnapshot) {
+        match self {
+            Self::Borrowed(callback) => callback(snapshot),
+            #[cfg(test)]
+            Self::Owned(callback) => callback(snapshot),
+        }
+    }
+}
+
+pub(super) enum ParallelShouldContinue<'a> {
+    Borrowed(&'a (dyn Fn() -> bool + Sync + 'a)),
+    #[cfg(test)]
+    Owned(Box<dyn Fn() -> bool + Send + Sync + 'a>),
+}
+
+impl ParallelShouldContinue<'_> {
+    #[inline]
+    fn check(&self) -> bool {
+        match self {
+            Self::Borrowed(should_continue) => should_continue(),
+            #[cfg(test)]
+            Self::Owned(should_continue) => should_continue(),
+        }
+    }
+}
+
 /// `should_continue` is read at every poll; `callback` only receives throttled snapshots.
-pub(super) struct SerialSearchProgress<F, C>
-where
-    F: FnMut(ProgressSnapshot),
-    C: Fn() -> bool,
-{
+pub(super) struct SerialSearchProgress<'a> {
     pub(super) total: u64,
     pub(super) checked: u64,
     pub(super) eligible: u64,
@@ -47,18 +111,19 @@ where
     pub(super) started: Instant,
     pub(super) progress_every: u64,
     pub(super) last_emit: ProgressEmitState,
-    pub(super) callback: F,
-    pub(super) should_continue: C,
+    pub(super) callback: SerialCallback<'a>,
+    pub(super) should_continue: SerialShouldContinue<'a>,
     pub(super) cancelled: bool,
     pub(super) poll_count: u32,
 }
 
-impl<F, C> SerialSearchProgress<F, C>
-where
-    F: FnMut(ProgressSnapshot),
-    C: Fn() -> bool,
-{
-    pub(super) fn new(total: u64, progress_every: u64, callback: F, should_continue: C) -> Self {
+impl<'a> SerialSearchProgress<'a> {
+    pub(super) fn from_refs(
+        total: u64,
+        progress_every: u64,
+        callback: &'a mut (dyn FnMut(ProgressSnapshot) + 'a),
+        should_continue: &'a (dyn Fn() -> bool + 'a),
+    ) -> Self {
         let started = Instant::now();
         Self {
             total,
@@ -71,15 +136,45 @@ where
                 last_checked: 0,
                 last_at: started,
             },
-            callback,
-            should_continue,
+            callback: SerialCallback::Borrowed(callback),
+            should_continue: SerialShouldContinue::Borrowed(should_continue),
+            cancelled: false,
+            poll_count: 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn new<F, C>(
+        total: u64,
+        progress_every: u64,
+        callback: F,
+        should_continue: C,
+    ) -> Self
+    where
+        F: FnMut(ProgressSnapshot) + 'a,
+        C: Fn() -> bool + 'a,
+    {
+        let started = Instant::now();
+        Self {
+            total,
+            checked: 0,
+            eligible: 0,
+            best_score: None,
+            started,
+            progress_every,
+            last_emit: ProgressEmitState {
+                last_checked: 0,
+                last_at: started,
+            },
+            callback: SerialCallback::Owned(Box::new(callback)),
+            should_continue: SerialShouldContinue::Owned(Box::new(should_continue)),
             cancelled: false,
             poll_count: 0,
         }
     }
 
     fn check_cancel(&mut self) -> Result<(), SearchError> {
-        if self.cancelled || !(self.should_continue)() {
+        if self.cancelled || !self.should_continue.check() {
             self.cancelled = true;
             return Err(SearchError::Cancelled);
         }
@@ -117,7 +212,7 @@ where
             best_score: self.best_score.unwrap_or(0.0),
             elapsed_ms: self.started.elapsed().as_millis() as u64,
         };
-        (self.callback)(snapshot);
+        self.callback.call(snapshot);
         self.last_emit = ProgressEmitState {
             last_checked: self.checked,
             last_at: Instant::now(),
@@ -126,11 +221,7 @@ where
     }
 }
 
-impl<F, C> SearchProgress for SerialSearchProgress<F, C>
-where
-    F: FnMut(ProgressSnapshot),
-    C: Fn() -> bool,
-{
+impl SearchProgress for SerialSearchProgress<'_> {
     fn advance(
         &mut self,
         checked_delta: u64,
@@ -163,11 +254,7 @@ where
     }
 }
 
-pub(super) struct ParallelSearchProgress<F, C>
-where
-    F: FnMut(ProgressSnapshot) + Send,
-    C: Fn() -> bool + Sync,
-{
+pub(super) struct ParallelSearchProgress<'a> {
     pub(super) total: u64,
     pub(super) checked: AtomicU64,
     pub(super) eligible: AtomicU64,
@@ -176,16 +263,17 @@ where
     pub(super) started: Instant,
     pub(super) progress_every: u64,
     pub(super) last_emit: Mutex<ProgressEmitState>,
-    pub(super) callback: Mutex<F>,
-    pub(super) should_continue: C,
+    pub(super) callback: Mutex<ParallelCallback<'a>>,
+    pub(super) should_continue: ParallelShouldContinue<'a>,
 }
 
-impl<F, C> ParallelSearchProgress<F, C>
-where
-    F: FnMut(ProgressSnapshot) + Send,
-    C: Fn() -> bool + Sync,
-{
-    pub(super) fn new(total: u64, progress_every: u64, callback: F, should_continue: C) -> Self {
+impl<'a> ParallelSearchProgress<'a> {
+    pub(super) fn from_refs(
+        total: u64,
+        progress_every: u64,
+        callback: &'a mut (dyn FnMut(ProgressSnapshot) + Send + 'a),
+        should_continue: &'a (dyn Fn() -> bool + Sync + 'a),
+    ) -> Self {
         let started = Instant::now();
         Self {
             total,
@@ -199,13 +287,42 @@ where
                 last_checked: 0,
                 last_at: started,
             }),
-            callback: Mutex::new(callback),
-            should_continue,
+            callback: Mutex::new(ParallelCallback::Borrowed(callback)),
+            should_continue: ParallelShouldContinue::Borrowed(should_continue),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn new<F, C>(
+        total: u64,
+        progress_every: u64,
+        callback: F,
+        should_continue: C,
+    ) -> Self
+    where
+        F: FnMut(ProgressSnapshot) + Send + 'a,
+        C: Fn() -> bool + Send + Sync + 'a,
+    {
+        let started = Instant::now();
+        Self {
+            total,
+            checked: AtomicU64::new(0),
+            eligible: AtomicU64::new(0),
+            cancelled: AtomicBool::new(false),
+            best_score: Mutex::new(None),
+            started,
+            progress_every,
+            last_emit: Mutex::new(ProgressEmitState {
+                last_checked: 0,
+                last_at: started,
+            }),
+            callback: Mutex::new(ParallelCallback::Owned(Box::new(callback))),
+            should_continue: ParallelShouldContinue::Owned(Box::new(should_continue)),
         }
     }
 
     pub(super) fn check_cancel(&self) -> Result<(), SearchError> {
-        if self.cancelled.load(Ordering::Relaxed) || !(self.should_continue)() {
+        if self.cancelled.load(Ordering::Relaxed) || !self.should_continue.check() {
             self.cancelled.store(true, Ordering::Relaxed);
             return Err(SearchError::Cancelled);
         }
@@ -301,7 +418,7 @@ where
                 best_score,
                 elapsed_ms: self.started.elapsed().as_millis() as u64,
             };
-            (callback)(snapshot);
+            callback.call(snapshot);
         }
         self.check_cancel()
     }
@@ -311,24 +428,16 @@ where
     }
 }
 
-pub(super) struct ParallelLocalProgress<F, C>
-where
-    F: FnMut(ProgressSnapshot) + Send,
-    C: Fn() -> bool + Sync,
-{
-    pub(super) shared: Arc<ParallelSearchProgress<F, C>>,
+pub(super) struct ParallelLocalProgress<'a> {
+    pub(super) shared: Arc<ParallelSearchProgress<'a>>,
     pub(super) checked: u64,
     pub(super) eligible: u64,
     pub(super) best_score: Option<f32>,
     pub(super) poll_count: u32,
 }
 
-impl<F, C> ParallelLocalProgress<F, C>
-where
-    F: FnMut(ProgressSnapshot) + Send,
-    C: Fn() -> bool + Sync,
-{
-    pub(super) fn new(shared: Arc<ParallelSearchProgress<F, C>>) -> Self {
+impl<'a> ParallelLocalProgress<'a> {
+    pub(super) fn new(shared: Arc<ParallelSearchProgress<'a>>) -> Self {
         Self {
             shared,
             checked: 0,
@@ -352,11 +461,7 @@ where
     }
 }
 
-impl<F, C> SearchProgress for ParallelLocalProgress<F, C>
-where
-    F: FnMut(ProgressSnapshot) + Send,
-    C: Fn() -> bool + Sync,
-{
+impl SearchProgress for ParallelLocalProgress<'_> {
     fn advance(
         &mut self,
         checked_delta: u64,

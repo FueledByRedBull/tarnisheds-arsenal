@@ -24,28 +24,29 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Rust
-        # Installs the toolchain rust-toolchain.toml pins, or RUSTUP_TOOLCHAIN where a job sets it.
-        shell: bash
-        env:
-          RUSTUP_PERMIT_COPY_RENAME: "1"
-        run: |
-          rustup toolchain install --profile minimal --no-self-update
-          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
-          echo "CARGO_TERM_COLOR=always" >> "$GITHUB_ENV"
-          rustc --version --verbose
-
+      # Pinned release binary, verified by SHA-256 before use (same pattern as ci.yml).
+      # cargo-audit reads Cargo.lock directly, so this job does not need a Rust toolchain.
       - name: Install cargo-audit
-        run: cargo install cargo-audit --version 0.22.2 --locked
+        env:
+          CARGO_AUDIT_URL: https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.22.2/cargo-audit-x86_64-unknown-linux-gnu-v0.22.2.tgz
+          CARGO_AUDIT_SHA256: ab28a1bdb54db4d5d8ad5981cf1f959410370b3d28250dbd35f6a44248620e39
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/cargo-audit"
+          mkdir -p "$tools"
+          curl -fsSL --retry 3 -o "$tools/cargo-audit.tgz" "$CARGO_AUDIT_URL"
+          echo "$CARGO_AUDIT_SHA256  $tools/cargo-audit.tgz" | sha256sum --check --strict
+          tar -xzf "$tools/cargo-audit.tgz" -C "$tools" --strip-components=1 cargo-audit-x86_64-unknown-linux-gnu-v0.22.2/cargo-audit
+          "$tools/cargo-audit" --version
 
       # Both lockfiles ship: core tests use its own, the desktop executable uses the Tauri one.
       # The Tauri lock also lists Linux-only gtk/glib crates; their unmaintained and unsound
       # advisories are warnings and never compile into the Windows executable.
       - name: Audit Rust lockfiles
         run: |
-          set -e
-          cargo audit --file core/er_optimizer_core/Cargo.lock
-          cargo audit --file apps/desktop/src-tauri/Cargo.lock
+          set -euo pipefail
+          "$RUNNER_TEMP/cargo-audit/cargo-audit" audit --file core/er_optimizer_core/Cargo.lock
+          "$RUNNER_TEMP/cargo-audit/cargo-audit" audit --file apps/desktop/src-tauri/Cargo.lock
 
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

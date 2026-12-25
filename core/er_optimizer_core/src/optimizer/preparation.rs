@@ -107,7 +107,7 @@ pub(super) fn prepare_weapons_with_cancel<'a>(
     request: &OptimizeRequest,
     data: &'a GameData,
     constraints: Option<CombatConstraints>,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<PreparedWeapon<'a>>, SearchError> {
     // Each weapon prepares independently, so chunks run in parallel. Results keep weapon
     // order and the first error by weapon order wins, exactly as a serial pass would.
@@ -494,7 +494,7 @@ fn ash_template_key(weapon: &Weapon) -> (bool, &str, &str, &str) {
 /// chunk so a cancellation lands within one chunk's work. Results keep item order.
 fn par_map_cancellable<T: Send, R: Send>(
     items: Vec<T>,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
     map: impl Fn(T) -> R + Sync + Send,
 ) -> Result<Vec<R>, SearchError> {
     let chunk = prepare_weapon_chunk();
@@ -516,7 +516,7 @@ pub(super) fn ash_templates<'a>(
     weapons: impl Iterator<Item = &'a Weapon>,
     request: &OptimizeRequest,
     data: &'a GameData,
-    should_continue: &mut impl FnMut() -> bool,
+    should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<AshTemplates<'a>, SearchError> {
     let mut representatives = HashMap::new();
     let mut native = HashMap::new();

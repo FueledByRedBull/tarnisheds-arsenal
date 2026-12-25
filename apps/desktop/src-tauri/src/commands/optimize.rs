@@ -195,10 +195,26 @@ fn evaluate_upgrade_series_with_cancel<F>(
 where
     F: FnMut() -> bool + Send,
 {
+    evaluate_upgrade_series_erased(
+        core_request,
+        data,
+        max_upgrade,
+        objective,
+        &mut should_continue,
+    )
+}
+
+fn evaluate_upgrade_series_erased(
+    core_request: &OptimizeRequest,
+    data: &GameData,
+    max_upgrade: u8,
+    objective: OptimizeObjective,
+    should_continue: &mut (dyn FnMut() -> bool + Send),
+) -> Result<Vec<UpgradePointDto>, SearchError> {
     let evaluator =
-        prepare_upgrade_series_evaluator_with_cancel(core_request, data, &mut should_continue)?;
+        prepare_upgrade_series_evaluator_with_cancel(core_request, data, &mut *should_continue)?;
     Ok(evaluator
-        .evaluate_with_cancel(core_request, max_upgrade, &mut should_continue)?
+        .evaluate_with_cancel(core_request, max_upgrade, &mut *should_continue)?
         .into_iter()
         .map(SolvedBuildDto::from)
         .map(|solved| UpgradePointDto {
@@ -357,9 +373,17 @@ fn evaluate_ar_bleed_frontier<F>(
 where
     F: Fn() -> bool + Sync,
 {
-    let evaluator = prepare_loadout_evaluator_with_cancel(request, data, &should_continue)?;
+    evaluate_ar_bleed_frontier_erased(request, data, &should_continue)
+}
+
+fn evaluate_ar_bleed_frontier_erased(
+    request: &OptimizeRequest,
+    data: &GameData,
+    should_continue: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<ArBleedFrontierPointDto>, SearchError> {
+    let evaluator = prepare_loadout_evaluator_with_cancel(request, data, should_continue)?;
     evaluator
-        .evaluate_ar_bleed_frontier_with_cancel(request, &should_continue)
+        .evaluate_ar_bleed_frontier_with_cancel(request, should_continue)
         .map(|points| {
             points
                 .into_iter()
