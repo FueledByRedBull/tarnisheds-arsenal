@@ -775,8 +775,8 @@ invariants alongside unit and differential tests:
 - **Bounded Rust verification (`#[cfg(kani)]`).** Twenty-four `#[kani::proof]`
   harnesses live next to the production code in `math/exact_bounds.rs` (5),
   `math/exact_value.rs` (8), `optimizer/coupled.rs` (3), and
-  `optimizer/exact_dp.rs` (8). CI runs `cargo kani --locked --lib` on Ubuntu
-  with Kani `0.69.0`.
+  `optimizer/exact_dp.rs` (8). CI runs `cargo-kani --lib --output-format=terse --jobs`
+  on Ubuntu with Kani `0.69.0` and verifies `Cargo.lock` stays unchanged.
 
 These proofs certify the modeled integer recurrences, scaling bounds,
 normalization rules, and low-level Rust helper invariants. They do not replace

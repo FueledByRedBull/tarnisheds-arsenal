@@ -68,7 +68,8 @@ class CiWorkflowTests(unittest.TestCase):
         )[0]
         self.assertIn("timeout-minutes: 15", kani_section)
         self.assertIn("kani-verifier --version 0.69.0", kani_section)
-        self.assertIn("cargo kani --locked --lib", kani_section)
+        self.assertIn("cargo-kani --lib --output-format=terse --jobs", kani_section)
+        self.assertIn("git diff --exit-code -- Cargo.lock", kani_section)
         kani_header, kani_steps_raw = kani_section.split("\n    steps:\n", 1)
         self.assertNotRegex(kani_header, r"(?m)^\s*RUSTUP_TOOLCHAIN:")
         kani_steps = {

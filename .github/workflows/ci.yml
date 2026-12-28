@@ -911,4 +911,7 @@ jobs:
 
       - name: Run Kani proofs
         working-directory: core/er_optimizer_core
-        run: cargo kani --locked --lib
+        run: |
+          set -euo pipefail
+          cargo-kani --lib --output-format=terse --jobs
+          git diff --exit-code -- Cargo.lock
