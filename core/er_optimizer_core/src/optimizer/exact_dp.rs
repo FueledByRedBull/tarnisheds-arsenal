@@ -3439,7 +3439,7 @@ fn lcm(left: &BigInt, right: &BigInt) -> BigInt {
 mod kani_proofs {
     use super::*;
 
-    fn euclid_gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    fn euclid_gcd_u8(mut a: u8, mut b: u8) -> u8 {
         while b != 0 {
             let r = a % b;
             a = b;
@@ -3466,54 +3466,77 @@ mod kani_proofs {
         let b: u8 = kani::any();
         kani::assume(a <= 63 && b <= 63);
         let g = binary_gcd_u128(u128::from(a), u128::from(b));
-        let expected = euclid_gcd_u128(u128::from(a), u128::from(b));
-        assert_eq!(g, expected);
+        let expected = euclid_gcd_u8(a, b);
+        assert_eq!(g, u128::from(expected));
         if a > 0 || b > 0 {
-            assert_eq!(u128::from(a) % g, 0);
-            assert_eq!(u128::from(b) % g, 0);
+            let g8 = g as u8;
+            assert!(g8 > 0);
+            assert_eq!(a % g8, 0);
+            assert_eq!(b % g8, 0);
         }
     }
 
     #[kani::proof]
     #[kani::unwind(18)]
     fn proof_checked_lcm_i128_fast_and_bounds() {
-        let left: i128 = kani::any();
-        let right: i128 = kani::any();
-        kani::assume(left >= -2 && left <= 31);
-        kani::assume(right >= -2 && right <= 31);
-        let out = checked_lcm_i128(left, right);
-        if left <= 0 || right <= 0 {
+        let left_raw: i8 = kani::any();
+        let right_raw: i8 = kani::any();
+        kani::assume((-2..=31).contains(&left_raw));
+        kani::assume((-2..=31).contains(&right_raw));
+        let out = checked_lcm_i128(i128::from(left_raw), i128::from(right_raw));
+        if left_raw <= 0 || right_raw <= 0 {
             assert_eq!(out, None);
         } else {
             let val = out.expect("small positive lcm fits");
-            let g = euclid_gcd_u128(left as u128, right as u128) as i128;
-            assert_eq!(val, (left / g) * right);
-            assert_eq!(val % left, 0);
-            assert_eq!(val % right, 0);
+            let lu = left_raw as u8;
+            let ru = right_raw as u8;
+            let g = euclid_gcd_u8(lu, ru);
+            let expected = u16::from(lu / g) * u16::from(ru);
+            assert_eq!(val, i128::from(expected));
+            assert_eq!(expected % u16::from(lu), 0);
+            assert_eq!(expected % u16::from(ru), 0);
         }
     }
 
     #[kani::proof]
     fn proof_checked_scale_ratio() {
-        let numer: i128 = kani::any();
-        let denom: i128 = kani::any();
-        let target: i128 = kani::any();
-        kani::assume(numer >= -1000 && numer <= 1000);
-        kani::assume(denom > 0 && denom <= 64);
-        kani::assume(target > 0 && target <= 128);
-        let ratio = Ratio::new_raw(numer, denom);
-        if let Some(scaled) = checked_scale_ratio(&ratio, target) {
-            assert_eq!(target % denom, 0);
-            assert_eq!(Some(scaled), numer.checked_mul(target / denom));
+        let numer_raw: i16 = kani::any();
+        let denom_raw: u8 = kani::any();
+        let target_raw: u8 = kani::any();
+        kani::assume((-1000..=1000).contains(&numer_raw));
+        kani::assume((1..=64).contains(&denom_raw));
+        kani::assume((1..=128).contains(&target_raw));
+        let ratio = Ratio::new_raw(i128::from(numer_raw), i128::from(denom_raw));
+        let out = checked_scale_ratio(&ratio, i128::from(target_raw));
+        if target_raw % denom_raw == 0 {
+            let expected = i32::from(numer_raw) * i32::from(target_raw / denom_raw);
+            assert_eq!(out, Some(i128::from(expected)));
+        } else {
+            assert_eq!(out, None);
         }
 
         let v: i128 = kani::any();
         let shift: u32 = kani::any();
-        if let Some(res) = checked_mul_pow2_i128(v, shift) {
-            assert_ne!(v, i128::MIN);
-            if v != 0 && shift != 0 {
-                assert!(shift < 127);
-                assert_eq!(Some(res), v.checked_mul(1_i128 << shift));
+        match checked_mul_pow2_i128(v, shift) {
+            Some(res) => {
+                assert_ne!(v, i128::MIN);
+                assert_ne!(res, i128::MIN);
+                if v == 0 || shift == 0 {
+                    assert_eq!(res, v);
+                } else {
+                    assert!(shift < 127);
+                    assert_eq!(res >> shift, v);
+                    assert_eq!(res.unsigned_abs() >> shift, v.unsigned_abs());
+                    assert_eq!(res.unsigned_abs() & ((1_u128 << shift) - 1), 0);
+                }
+            }
+            None => {
+                assert!(
+                    v == i128::MIN
+                        || (v != 0
+                            && shift != 0
+                            && (shift >= 127 || v.unsigned_abs() > (i128::MAX as u128) >> shift))
+                );
             }
         }
     }

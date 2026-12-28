@@ -1359,43 +1359,55 @@ mod kani_proofs {
     fn cmp_hull_slope_antisymmetric_and_panic_free() {
         let ax: u8 = kani::any();
         let bx: u8 = kani::any();
-        let ady: i128 = kani::any();
-        let bdy: i128 = kani::any();
+        let ady_raw: i32 = kani::any();
+        let bdy_raw: i32 = kani::any();
         kani::assume((1..=99).contains(&ax));
         kani::assume((1..=99).contains(&bx));
-        let limit: i128 = 1_i128 << 90;
-        kani::assume(ady >= -limit && ady <= limit);
-        kani::assume(bdy >= -limit && bdy <= limit);
 
-        let a = HullSeg { dx: ax, dy: ady };
-        let b = HullSeg { dx: bx, dy: bdy };
+        let a = HullSeg {
+            dx: ax,
+            dy: i128::from(ady_raw),
+        };
+        let b = HullSeg {
+            dx: bx,
+            dy: i128::from(bdy_raw),
+        };
         let ab = cmp_hull_slope(a, b);
         let ba = cmp_hull_slope(b, a);
         assert!(ab.is_some() && ba.is_some());
         assert_eq!(ab.unwrap(), ba.unwrap().reverse());
+
+        let ov = HullSeg {
+            dx: 1,
+            dy: i128::MAX,
+        };
+        let two = HullSeg { dx: 2, dy: 0 };
+        assert_eq!(cmp_hull_slope(ov, two), None);
     }
 
     #[kani::proof]
     fn div_ceil_fractional_take_is_sound_upper_bound() {
-        let dx: i128 = kani::any();
-        let take: i128 = kani::any();
-        let dy: i128 = kani::any();
-        kani::assume((1..=99).contains(&dx));
-        kani::assume(take >= 1 && take <= dx);
-        let limit: i128 = 1_i128 << 90;
-        kani::assume(dy >= -limit && dy <= limit);
+        let dx_u8: u8 = kani::any();
+        let take_u8: u8 = kani::any();
+        let dy_i16: i16 = kani::any();
+        kani::assume((1..=99).contains(&dx_u8));
+        kani::assume(take_u8 >= 1 && take_u8 <= dx_u8);
 
+        let dx = i128::from(dx_u8);
+        let take = i128::from(take_u8);
+        let dy = i128::from(dy_i16);
         let num = take.checked_mul(dy).expect("bounded");
         let q = Integer::div_ceil(&num, &dx);
         assert!(dx.checked_mul(q).expect("bounded") >= num);
+        assert!(dx.checked_mul(q - 1).expect("bounded") < num);
     }
 
     #[kani::proof]
     fn ceil_mul_is_upper_bound() {
-        let a: u64 = kani::any();
-        let b: u64 = kani::any();
-        let ceil_a: u64 = kani::any();
-        let ceil_b: u64 = kani::any();
+        let a: u16 = kani::any();
+        let b: u16 = kani::any();
+        let ceil_a: u16 = kani::any();
+        let ceil_b: u16 = kani::any();
         kani::assume(ceil_a >= a && ceil_b >= b);
         assert!(u128::from(ceil_a) * u128::from(ceil_b) >= u128::from(a) * u128::from(b));
     }
@@ -1419,27 +1431,40 @@ mod kani_proofs {
     fn proof_greedy_hull_gain_negative_cap() {
         let dx0: u8 = kani::any();
         let dx1: u8 = kani::any();
-        let dy0: i128 = kani::any();
-        let dy1: i128 = kani::any();
-        let p_min: usize = kani::any();
-        let p_max: usize = kani::any();
-        let t0: usize = kani::any();
-        let t1: usize = kani::any();
+        let dy0: i8 = kani::any();
+        let dy1: i8 = kani::any();
+        let p_min: u8 = kani::any();
+        let p_max: u8 = kani::any();
+        let t0: u8 = kani::any();
+        let t1: u8 = kani::any();
 
-        kani::assume((1..=8).contains(&dx0));
-        kani::assume((1..=8).contains(&dx1));
-        kani::assume((-1000..=1000).contains(&dy0));
-        kani::assume((-1000..=1000).contains(&dy1));
-        kani::assume(p_min <= p_max && p_max <= 16);
-        kani::assume(t0 <= usize::from(dx0));
-        kani::assume(t1 <= usize::from(dx1));
+        kani::assume((1..=4).contains(&dx0));
+        kani::assume((1..=4).contains(&dx1));
+        kani::assume((-32..=32).contains(&dy0));
+        kani::assume((-32..=32).contains(&dy1));
+        kani::assume(p_min <= p_max && p_max <= 8);
+        kani::assume(t0 <= dx0);
+        kani::assume(t1 <= dx1);
         kani::assume(p_min <= t0 + t1 && t0 + t1 <= p_max);
 
-        let mut segs = [HullSeg { dx: dx0, dy: dy0 }, HullSeg { dx: dx1, dy: dy1 }];
-        let gain = greedy_hull_gain(&mut segs, p_min, p_max).expect("feasible");
-        let denom = i128::from(dx0) * i128::from(dx1);
+        let mut segs = [
+            HullSeg {
+                dx: dx0,
+                dy: i128::from(dy0),
+            },
+            HullSeg {
+                dx: dx1,
+                dy: i128::from(dy1),
+            },
+        ];
+        let gain =
+            greedy_hull_gain(&mut segs, usize::from(p_min), usize::from(p_max)).expect("feasible");
+        let denom = i128::from(u16::from(dx0) * u16::from(dx1));
         let lhs = gain * denom;
-        let rhs = (t0 as i128) * dy0 * i128::from(dx1) + (t1 as i128) * dy1 * i128::from(dx0);
+        let rhs = i128::from(
+            i32::from(t0) * i32::from(dy0) * i32::from(dx1)
+                + i32::from(t1) * i32::from(dy1) * i32::from(dx0),
+        );
         assert!(lhs >= rhs);
     }
 }

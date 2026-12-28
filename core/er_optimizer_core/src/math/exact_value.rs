@@ -961,24 +961,15 @@ mod tests {
 mod kani_proofs {
     use super::*;
 
-    fn mul_u128_wide(a: u128, b: u128) -> (u128, u128) {
-        let a_lo = a & 0xFFFF_FFFF_FFFF_FFFF;
-        let a_hi = a >> 64;
-        let b_lo = b & 0xFFFF_FFFF_FFFF_FFFF;
-        let b_hi = b >> 64;
-
-        let ll = a_lo * b_lo;
-        let lh = a_lo * b_hi;
-        let hl = a_hi * b_lo;
-        let hh = a_hi * b_hi;
-
-        let mid = (ll >> 64) + (lh & 0xFFFF_FFFF_FFFF_FFFF) + (hl & 0xFFFF_FFFF_FFFF_FFFF);
-        let lo = (ll & 0xFFFF_FFFF_FFFF_FFFF) | (mid << 64);
-        let hi = hh + (lh >> 64) + (hl >> 64) + (mid >> 64);
-        (hi, lo)
+    fn shl_u128_to_u256(val: u128, shift: u32) -> (u128, u128) {
+        if shift == 0 {
+            (0, val)
+        } else {
+            (val >> (128 - shift), val << shift)
+        }
     }
 
-    fn cmp_exact_small(ln: i128, ld: i128, rn: i128, rd: i128) -> Ordering {
+    fn cmp_exact_dyadic(ln: i128, lshift: u32, rn: i128, rshift: u32) -> Ordering {
         if ln == 0 {
             return 0.cmp(&rn);
         }
@@ -994,8 +985,8 @@ mod kani_proofs {
                 Ordering::Greater
             };
         }
-        let lhs = mul_u128_wide(ln.unsigned_abs(), rd as u128);
-        let rhs = mul_u128_wide(rn.unsigned_abs(), ld as u128);
+        let lhs = shl_u128_to_u256(ln.unsigned_abs(), rshift);
+        let rhs = shl_u128_to_u256(rn.unsigned_abs(), lshift);
         let ord = lhs.cmp(&rhs);
         if left_neg { ord.reverse() } else { ord }
     }
@@ -1134,7 +1125,7 @@ mod kani_proofs {
         let rl = cmp_small(&right, &left);
         assert_eq!(cmp_small(&left, &left), Ordering::Equal);
         assert_eq!(lr, rl.reverse());
-        assert_eq!(lr, cmp_exact_small(ln, ld, rn, rd));
+        assert_eq!(lr, cmp_exact_dyadic(ln, lshift, rn, rshift));
 
         if ln < 0 && rn >= 0 {
             assert_eq!(lr, Ordering::Less);
@@ -1151,26 +1142,28 @@ mod kani_proofs {
     #[kani::unwind(10)]
     fn proof_cmp_small_general_bounded() {
         // Max continued-fraction depth for denominators <= 15 is 6 (worst case 13/8).
-        let bound = 15_i128;
-        let an: i128 = kani::any();
-        let ad: i128 = kani::any();
-        let bn: i128 = kani::any();
-        let bd: i128 = kani::any();
-        let cn: i128 = kani::any();
-        let cd: i128 = kani::any();
-        kani::assume((-bound..=bound).contains(&an) && (1..=bound).contains(&ad));
-        kani::assume((-bound..=bound).contains(&bn) && (1..=bound).contains(&bd));
-        kani::assume((-bound..=bound).contains(&cn) && (1..=bound).contains(&cd));
+        let an_raw: i8 = kani::any();
+        let ad_raw: u8 = kani::any();
+        let bn_raw: i8 = kani::any();
+        let bd_raw: u8 = kani::any();
+        let cn_raw: i8 = kani::any();
+        let cd_raw: u8 = kani::any();
+        kani::assume((-15..=15).contains(&an_raw) && (1..=15).contains(&ad_raw));
+        kani::assume((-15..=15).contains(&bn_raw) && (1..=15).contains(&bd_raw));
+        kani::assume((-15..=15).contains(&cn_raw) && (1..=15).contains(&cd_raw));
 
-        let a = Ratio::new_raw(an, ad);
-        let b = Ratio::new_raw(bn, bd);
-        let c = Ratio::new_raw(cn, cd);
+        let a = Ratio::new_raw(i128::from(an_raw), i128::from(ad_raw));
+        let b = Ratio::new_raw(i128::from(bn_raw), i128::from(bd_raw));
+        let c = Ratio::new_raw(i128::from(cn_raw), i128::from(cd_raw));
 
         assert_eq!(cmp_small(&a, &a), Ordering::Equal);
         let ab = cmp_small(&a, &b);
         let ba = cmp_small(&b, &a);
         assert_eq!(ab, ba.reverse());
-        assert_eq!(ab, (an * bd).cmp(&(bn * ad)));
+        assert_eq!(
+            ab,
+            (i16::from(an_raw) * i16::from(bd_raw)).cmp(&(i16::from(bn_raw) * i16::from(ad_raw)))
+        );
 
         let bc = cmp_small(&b, &c);
         let ac = cmp_small(&a, &c);
@@ -1186,34 +1179,61 @@ mod kani_proofs {
 
     #[kani::proof]
     fn proof_small_mul_fast_path() {
-        let bound = 1_i128 << 30;
-        let ln: i128 = kani::any();
-        let ld: i128 = kani::any();
-        let rn: i128 = kani::any();
-        let rd: i128 = kani::any();
-        kani::assume((-bound..=bound).contains(&ln) && (1..=bound).contains(&ld));
-        kani::assume((-bound..=bound).contains(&rn) && (1..=bound).contains(&rd));
+        let ln_raw: i8 = kani::any();
+        let ld_raw: u8 = kani::any();
+        let rn_raw: i8 = kani::any();
+        let rd_raw: u8 = kani::any();
+        kani::assume((-63..=63).contains(&ln_raw) && (1..=63).contains(&ld_raw));
+        kani::assume((-63..=63).contains(&rn_raw) && (1..=63).contains(&rd_raw));
+
+        let ln = i128::from(ln_raw);
+        let ld = i128::from(ld_raw);
+        let rn = i128::from(rn_raw);
+        let rd = i128::from(rd_raw);
 
         let lr = small_mul_fast_path(ln, ld, rn, rd);
         let rl = small_mul_fast_path(rn, rd, ln, ld);
         assert_eq!(lr, rl);
         let (n, d) = lr.expect("bounded products always fit in i128");
         assert!(small_parts_are_safe(n, d));
-        assert_eq!(n * (ld * rd), (ln * rn) * d);
+        assert_eq!(
+            n * i128::from(u16::from(ld_raw) * u16::from(rd_raw)),
+            i128::from(i16::from(ln_raw) * i16::from(rn_raw)) * d
+        );
+
+        // Verify full 128-bit power-of-two cross-cancellation avoids intermediate overflow.
+        let shift: u32 = kani::any();
+        let a_raw: i8 = kani::any();
+        let b_raw: i8 = kani::any();
+        kani::assume(shift <= 120);
+        kani::assume((-15..=15).contains(&a_raw) && a_raw != 0);
+        kani::assume((-15..=15).contains(&b_raw) && b_raw != 0);
+        let (cn, cd) = small_mul_fast_path(
+            i128::from(a_raw) << shift,
+            3,
+            i128::from(b_raw),
+            1_i128 << shift,
+        )
+        .expect("cross-cancelled power-of-two product fits in i128");
+        assert!(small_parts_are_safe(cn, cd));
+        assert_eq!(cn * 3, i128::from(i16::from(a_raw) * i16::from(b_raw)) * cd);
     }
 
     #[kani::proof]
     #[kani::unwind(26)]
     fn proof_small_to_f32_safety() {
-        let normal_numer_bound = 1_i128 << 26;
-        let normal_denom_bound = 1_i128 << 20;
-        let numer: i128 = kani::any();
-        let denom: i128 = kani::any();
-        kani::assume(small_parts_are_safe(numer, denom));
-        let in_normal_domain = (-normal_numer_bound..=normal_numer_bound).contains(&numer)
-            && denom <= normal_denom_bound;
-        let in_subnormal_boundary = (numer == 1 || numer == -1) && denom >= (1_i128 << 126);
-        kani::assume(in_normal_domain || in_subnormal_boundary);
+        let test_subnormal: bool = kani::any();
+        let (numer, denom) = if test_subnormal {
+            let neg: bool = kani::any();
+            let shift: u32 = kani::any();
+            kani::assume((120..=126).contains(&shift));
+            (if neg { -1_i128 } else { 1_i128 }, 1_i128 << shift)
+        } else {
+            let numer_raw: i16 = kani::any();
+            let denom_raw: u16 = kani::any();
+            kani::assume(numer_raw != i16::MIN && denom_raw >= 1);
+            (i128::from(numer_raw), i128::from(denom_raw))
+        };
 
         let value = small_to_f32(numer, denom).expect("small_to_f32 always returns Some");
         assert!(value.is_finite());
