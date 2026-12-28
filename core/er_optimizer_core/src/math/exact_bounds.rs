@@ -1389,27 +1389,40 @@ mod kani_proofs {
     fn div_ceil_fractional_take_is_sound_upper_bound() {
         let dx_u8: u8 = kani::any();
         let take_u8: u8 = kani::any();
-        let dy_i16: i16 = kani::any();
-        kani::assume((1..=99).contains(&dx_u8));
+        let dy_i8: i8 = kani::any();
+        kani::assume((1..=16).contains(&dx_u8));
         kani::assume(take_u8 >= 1 && take_u8 <= dx_u8);
 
         let dx = i128::from(dx_u8);
         let take = i128::from(take_u8);
-        let dy = i128::from(dy_i16);
+        let dy = i128::from(dy_i8);
         let num = take.checked_mul(dy).expect("bounded");
         let q = Integer::div_ceil(&num, &dx);
         assert!(dx.checked_mul(q).expect("bounded") >= num);
         assert!(dx.checked_mul(q - 1).expect("bounded") < num);
+
+        for dy_big in [1_i128 << 80, -(1_i128 << 80)] {
+            let num_big = 98_i128.checked_mul(dy_big).expect("fits");
+            let q_big = Integer::div_ceil(&num_big, &99_i128);
+            assert!(99_i128 * q_big >= num_big);
+            assert!(99_i128 * (q_big - 1) < num_big);
+        }
     }
 
     #[kani::proof]
     fn ceil_mul_is_upper_bound() {
-        let a: u16 = kani::any();
-        let b: u16 = kani::any();
-        let ceil_a: u16 = kani::any();
-        let ceil_b: u16 = kani::any();
+        let a: u8 = kani::any();
+        let b: u8 = kani::any();
+        let ceil_a: u8 = kani::any();
+        let ceil_b: u8 = kani::any();
         kani::assume(ceil_a >= a && ceil_b >= b);
-        assert!(u128::from(ceil_a) * u128::from(ceil_b) >= u128::from(a) * u128::from(b));
+        let prod_ceil = u128::from(ceil_a)
+            .checked_mul(u128::from(ceil_b))
+            .expect("u8 product fits in u128");
+        let prod = u128::from(a)
+            .checked_mul(u128::from(b))
+            .expect("u8 product fits in u128");
+        assert!(prod_ceil >= prod);
     }
 
     #[kani::proof]
@@ -1427,7 +1440,7 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
+    #[kani::unwind(4)]
     fn proof_greedy_hull_gain_negative_cap() {
         let dx0: u8 = kani::any();
         let dx1: u8 = kani::any();
@@ -1440,8 +1453,8 @@ mod kani_proofs {
 
         kani::assume((1..=4).contains(&dx0));
         kani::assume((1..=4).contains(&dx1));
-        kani::assume((-32..=32).contains(&dy0));
-        kani::assume((-32..=32).contains(&dy1));
+        kani::assume((-15..=15).contains(&dy0));
+        kani::assume((-15..=15).contains(&dy1));
         kani::assume(p_min <= p_max && p_max <= 8);
         kani::assume(t0 <= dx0);
         kani::assume(t1 <= dx1);

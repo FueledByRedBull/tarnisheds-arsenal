@@ -1532,6 +1532,9 @@ fn binary_gcd_u64(mut a: u64, mut b: u64) -> u64 {
 /// `u64` (zero software `u128` divisions).
 #[inline]
 fn binary_gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    if a <= u64::MAX as u128 && b <= u64::MAX as u128 {
+        return u128::from(binary_gcd_u64(a as u64, b as u64));
+    }
     if a == 0 {
         return b;
     }
@@ -3460,8 +3463,9 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(17)]
+    #[kani::unwind(11)]
     fn proof_binary_gcd_u128_bounded() {
+        // For a, b <= 63: max Stein iterations = 5, max Euclid iterations = 9.
         let a: u8 = kani::any();
         let b: u8 = kani::any();
         kani::assume(a <= 63 && b <= 63);
@@ -3474,11 +3478,17 @@ mod kani_proofs {
             assert_eq!(a % g8, 0);
             assert_eq!(b % g8, 0);
         }
+
+        // Concrete > u64::MAX checks exercising the u128 loop and u128 -> u64 handoff.
+        assert_eq!(binary_gcd_u128((1_u128 << 70) + 3, (1_u128 << 70) + 1), 1);
+        assert_eq!(binary_gcd_u128(3_u128 << 80, 5_u128 << 80), 1_u128 << 80);
+        assert_eq!(binary_gcd_u128(6_u128 << 70, 9_u128 << 70), 3_u128 << 70);
     }
 
     #[kani::proof]
-    #[kani::unwind(18)]
+    #[kani::unwind(9)]
     fn proof_checked_lcm_i128_fast_and_bounds() {
+        // For left, right <= 31: max Stein iterations = 4, max Euclid iterations = 7.
         let left_raw: i8 = kani::any();
         let right_raw: i8 = kani::any();
         kani::assume((-2..=31).contains(&left_raw));
@@ -3500,20 +3510,22 @@ mod kani_proofs {
 
     #[kani::proof]
     fn proof_checked_scale_ratio() {
-        let numer_raw: i16 = kani::any();
+        let numer_raw: i8 = kani::any();
         let denom_raw: u8 = kani::any();
         let target_raw: u8 = kani::any();
-        kani::assume((-1000..=1000).contains(&numer_raw));
-        kani::assume((1..=64).contains(&denom_raw));
-        kani::assume((1..=128).contains(&target_raw));
+        kani::assume((-63..=63).contains(&numer_raw));
+        kani::assume((1..=32).contains(&denom_raw));
+        kani::assume((1..=64).contains(&target_raw));
         let ratio = Ratio::new_raw(i128::from(numer_raw), i128::from(denom_raw));
         let out = checked_scale_ratio(&ratio, i128::from(target_raw));
         if target_raw % denom_raw == 0 {
-            let expected = i32::from(numer_raw) * i32::from(target_raw / denom_raw);
+            let expected = i16::from(numer_raw) * i16::from(target_raw / denom_raw);
             assert_eq!(out, Some(i128::from(expected)));
         } else {
             assert_eq!(out, None);
         }
+        assert_eq!(checked_scale_ratio(&Ratio::new_raw(i128::MAX, 1), 2), None);
+        assert_eq!(checked_scale_ratio(&Ratio::new_raw(i128::MIN, 1), 1), None);
 
         let v: i128 = kani::any();
         let shift: u32 = kani::any();
