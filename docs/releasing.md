@@ -147,21 +147,30 @@ the exact source commit. Default-branch previews reuse the same verification;
 other previews validate source in the packaging job, as described
 [above](#build-a-preview).
 Normal source tests, lint, type checks, formatting, Clippy, data snapshot
-validation and seeded Vanilla and Convergence comparisons with the pinned
-reference calculator belong to that CI run. Independent Windows jobs run the
+validation, seeded Vanilla and Convergence comparisons with the pinned reference
+calculator, bounded Kani harnesses (`kani-verify`), and the Lean 4 proof and
+axiom audit (`lean-proofs`) belong to that CI run. Independent Windows jobs run the
 test and release profiles for both Rust crates; a Linux job repeats the core, Python and snapshot checks on a second
-OS. Every default-branch push runs the full suite. Each Rust job installs the
+OS. `kani-verify` runs the core crate's `#[cfg(kani)]` harnesses on Ubuntu with
+Kani `0.69.0`, and `lean-proofs` builds `proofs/` with Lean 4 (pinned in
+`proofs/lean-toolchain` via a SHA-256-pinned `elan` release archive) and checks
+that `AuditAxioms.lean` reports only `propext`, `Classical.choice`, and
+`Quot.sound`. Every default-branch push runs the full suite. Each Rust job installs the
 toolchain pinned in `rust-toolchain.toml` with the runner's `rustup`. The Linux job
 sets `RUSTUP_TOOLCHAIN` to the same version, which skips the Clippy and rustfmt
 components it does not use; `validate_release_metadata.py` rejects a mismatch.
 
-On pull requests, [`ci_scope.py`](../tools/phase4/ci_scope.py) skips the Rust, data
-and Linux jobs only when every changed path is `README.md`, `LICENSE`, a Markdown
-or image file under `docs/`, or frontend source (`apps/desktop/src/`,
-`apps/desktop/tests/` and the few frontend config files it lists). Frontend jobs
-are skipped only when every path is one of those documentation files. Any other
+On pull requests, [`ci_scope.py`](../tools/phase4/ci_scope.py) computes three
+independent flags (`rust`, `frontend`, and `lean`). Rust, data, Linux, and
+`kani-verify` jobs are skipped only when every changed path is `README.md`,
+`LICENSE`, a Markdown or image file under `docs/`, a file under `proofs/`, or
+frontend source (`apps/desktop/src/`, `apps/desktop/tests/` and the few frontend
+config files it lists). Frontend jobs are skipped only when every path is in
+those documentation or `proofs/` locations. `lean-proofs` runs for `proofs/`-only
+and `proofs/`-plus-docs pull requests without starting Rust or frontend jobs, and
+for `proofs/`-plus-frontend pull requests alongside `desktop-frontend`. Any other
 path runs every check. The required `rust-and-data` aggregate accepts only
-successful selected jobs and explicitly unselected skips. Pull requests that
+successful selected jobs and explicitly unselected skips across all three flags. Pull requests that
 change the packaging path (this workflow, `package_release.py`,
 `publish_release.py`, `release_gate.py`, `tauri.conf.json`, the desktop
 `Cargo.toml` or the core `build.rs`) also build a full preview package.

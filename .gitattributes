@@ -13,6 +13,7 @@
 *.html text eol=lf
 *.yml text eol=lf
 *.txt text eol=lf
+*.lean text eol=lf
 .gitignore text eol=lf
 .gitattributes text eol=lf
 .node-version text eol=lf

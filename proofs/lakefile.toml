@@ -1,0 +1,11 @@
+name = "elden_ring_opt"
+version = "0.1.0"
+defaultTargets = ["EldenRingOpt"]
+
+[leanOptions]
+autoImplicit = false
+pp.unicode.fun = true
+warningAsError = true
+
+[[lean_lib]]
+name = "EldenRingOpt"

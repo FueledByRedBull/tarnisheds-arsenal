@@ -6,7 +6,10 @@ use std::time::Duration;
 
 use crate::clock::Instant;
 
-use crate::math::exact::{RouteBoundCache, project, project_damage, sum_components};
+use crate::math::exact::{
+    RouteBoundCache, ScaledBound, fast_scalar_route_box_bound, project, project_damage,
+    scaled_ar_with_buff_lt_cutoff, sum_components, uch_ar_base_bound, uch_route_upper_bound,
+};
 use crate::math::exact_value::ExactRational;
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -35,6 +38,7 @@ use ranking::*;
 mod coupled;
 use coupled::KEY;
 mod exact_dp;
+use exact_dp::StatAdditions;
 mod preparation;
 use preparation::*;
 mod progress;
@@ -53,7 +57,7 @@ struct AowChoice<'a> {
     scalar_routes: Option<SharedScalarRoutes<'a>>,
 }
 
-type SharedScalarRoutes<'a> = Arc<Result<Option<Vec<ScalarAowRoute<'a>>>, SearchError>>;
+type SharedScalarRoutes<'a> = Arc<LazyScalarRoutes<'a>>;
 type ScalarRouteSet<'routes, 'data> = Cow<'routes, [ScalarAowRoute<'data>]>;
 
 fn scalar_route_set<'routes, 'data>(
@@ -62,10 +66,7 @@ fn scalar_route_set<'routes, 'data>(
     two_handing: bool,
 ) -> Result<Option<ScalarRouteSet<'routes, 'data>>, SearchError> {
     match choice.scalar_routes.as_deref() {
-        Some(Ok(routes)) => Ok(routes
-            .as_ref()
-            .map(|routes| Cow::Borrowed(routes.as_slice()))),
-        Some(Err(error)) => Err(error.clone()),
+        Some(lazy) => lazy.get(data).map(|routes| routes.map(Cow::Borrowed)),
         None => handled_scalar_routes(&choice.attack_rows, data, two_handing)
             .map(|routes| routes.map(Cow::Owned)),
     }
@@ -479,7 +480,7 @@ fn ar_bleed_candidates_with_reuse(
         }
         // ARC contributes a constant key at each slice. All remaining deltas,
         // including route ties, are shared; ranks remain comparable across spends.
-        let solved = exact_dp::solve_exact::<KEY>(
+        let solved = exact_dp::solve_exact_compact::<KEY>(
             &std::array::from_fn(|_| ExactRational::zero()),
             &deltas,
             other.mins,
@@ -487,6 +488,7 @@ fn ar_bleed_candidates_with_reuse(
             budget,
             false,
             None,
+            true,
             should_continue,
         )?;
         for arc_spend in 0..=arc_capacity {
@@ -666,7 +668,7 @@ struct DpCacheKey {
     stage: DpCacheStage,
 }
 
-type DpAdditions = [Vec<Vec<u8>>; COMBAT_STAT_COUNT];
+type DpAdditions = exact_dp::DpAdditions;
 
 struct CachedDpResult {
     combat: Vec<Option<[u8; COMBAT_STAT_COUNT]>>,
@@ -675,7 +677,7 @@ struct CachedDpResult {
 }
 
 enum DpSolve {
-    Owned(exact_dp::DpResult),
+    Owned(exact_dp::CompactDpResult),
     Shared(Arc<CachedDpResult>),
 }
 
@@ -763,7 +765,7 @@ impl DpReuse {
         active: [bool; COMBAT_STAT_COUNT],
         budget: usize,
         primary_only: bool,
-        allowed: Option<&[Vec<Vec<u8>>; COMBAT_STAT_COUNT]>,
+        allowed: Option<&DpAdditions>,
         should_continue: &mut dyn FnMut() -> bool,
     ) -> Result<Arc<CachedDpResult>, SearchError> {
         if let Some(result) = self.cached(&key)? {
@@ -772,7 +774,7 @@ impl DpReuse {
             }
             return Ok(result);
         }
-        let result = exact_dp::solve_exact(
+        let result = exact_dp::solve_exact_compact(
             base,
             deltas,
             mins,
@@ -780,6 +782,7 @@ impl DpReuse {
             budget,
             primary_only,
             allowed,
+            true,
             should_continue,
         )?;
         let result = Arc::new(CachedDpResult {
@@ -822,7 +825,8 @@ fn solve_exact_with_reuse<const N: usize>(
     active: [bool; COMBAT_STAT_COUNT],
     budget: usize,
     primary_only: bool,
-    allowed: Option<&[Vec<Vec<u8>>; COMBAT_STAT_COUNT]>,
+    allowed: Option<&DpAdditions>,
+    need_ranks: bool,
     should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<DpSolve, SearchError> {
     match (reuse, key) {
@@ -838,7 +842,7 @@ fn solve_exact_with_reuse<const N: usize>(
             should_continue,
         )?)),
         _ => {
-            let result = exact_dp::solve_exact(
+            let result = exact_dp::solve_exact_compact(
                 base,
                 deltas,
                 mins,
@@ -846,6 +850,7 @@ fn solve_exact_with_reuse<const N: usize>(
                 budget,
                 primary_only,
                 allowed,
+                need_ranks,
                 should_continue,
             )?;
             Ok(DpSolve::Owned(result))
@@ -1782,60 +1787,73 @@ fn compute_work_unit_estimates(
     if !want_estimates {
         return Ok(None);
     }
+    let estimate_group = |group: &PreparedSearchGroup| -> Result<(f32, f32), SearchError> {
+        let prepared = &plan.weapons[group.prepared_idx];
+        let weapon = prepared.weapon;
+        let upgrade = *prepared
+            .upgrades
+            .last()
+            .ok_or("weapon has no eligible upgrades")?;
+        let mut best = 0.0_f32;
+        for stat in 0..COMBAT_STAT_COUNT {
+            let mut combat = group.search.mins;
+            combat[stat] += u16::from(group.search.maxs[stat] - combat[stat])
+                .min(group.search.remaining_free) as u8;
+            let stats = stats_with_combat(plan.request.current_stats, combat);
+            let ar = crate::math::estimate_ar(
+                weapon,
+                upgrade,
+                &stats,
+                effective_str_for_weapon(&plan.request, weapon, stats.str),
+                plan.data,
+            )?;
+            let score = if matches!(plan.request.objective, OptimizeObjective::MaxPhysicalAr) {
+                ar.physical
+            } else {
+                ar.total()
+            };
+            best = best.max(score);
+        }
+        let bleed = if plan.request.objective == OptimizeObjective::BleedThenAr {
+            let choices = group
+                .aow_indices
+                .iter()
+                .map(|&aow_idx| &prepared.aow_choices[aow_idx]);
+            max_bleed(
+                &group.search,
+                &plan.request,
+                prepared,
+                choices,
+                upgrade,
+                plan.data,
+            )?
+            .map_or(Ok(0.0), |bleed| project(&bleed))?
+        } else {
+            0.0
+        };
+        Ok((bleed, best))
+    };
     // Float estimates only schedule work; every pruning decision uses exact bounds.
-    let estimates = plan
-        .groups
-        .iter()
-        .map(|group| {
+    let mut estimates = Vec::with_capacity(plan.groups.len());
+    if rayon::current_num_threads() > 1 && plan.groups.len() >= 128 {
+        for chunk in plan.groups.chunks(prepare_weapon_chunk()) {
             if !should_continue() {
                 return Err(SearchError::Cancelled);
             }
-            let prepared = &plan.weapons[group.prepared_idx];
-            let weapon = prepared.weapon;
-            let upgrade = *prepared
-                .upgrades
-                .last()
-                .ok_or("weapon has no eligible upgrades")?;
-            let mut best = 0.0_f32;
-            for stat in 0..COMBAT_STAT_COUNT {
-                let mut combat = group.search.mins;
-                combat[stat] += u16::from(group.search.maxs[stat] - combat[stat])
-                    .min(group.search.remaining_free) as u8;
-                let stats = stats_with_combat(plan.request.current_stats, combat);
-                let ar = crate::math::estimate_ar(
-                    weapon,
-                    upgrade,
-                    &stats,
-                    effective_str_for_weapon(&plan.request, weapon, stats.str),
-                    plan.data,
-                )?;
-                let score = if matches!(plan.request.objective, OptimizeObjective::MaxPhysicalAr) {
-                    ar.physical
-                } else {
-                    ar.total()
-                };
-                best = best.max(score);
+            let batch: Vec<Result<(f32, f32), SearchError>> =
+                chunk.par_iter().map(estimate_group).collect();
+            for item in batch {
+                estimates.push(item?);
             }
-            let bleed = if plan.request.objective == OptimizeObjective::BleedThenAr {
-                let choices = group
-                    .aow_indices
-                    .iter()
-                    .map(|&aow_idx| &prepared.aow_choices[aow_idx]);
-                max_bleed(
-                    &group.search,
-                    &plan.request,
-                    prepared,
-                    choices,
-                    upgrade,
-                    plan.data,
-                )?
-                .map_or(Ok(0.0), |bleed| project(&bleed))?
-            } else {
-                0.0
-            };
-            Ok((bleed, best))
-        })
-        .collect::<Result<Vec<_>, SearchError>>()?;
+        }
+    } else {
+        for group in &plan.groups {
+            if !should_continue() {
+                return Err(SearchError::Cancelled);
+            }
+            estimates.push(estimate_group(group)?);
+        }
+    }
     Ok(Some(estimates))
 }
 
@@ -1880,42 +1898,50 @@ fn build_search_work_units_with_estimates(
     if let Some(estimates) = estimates {
         if plan.request.objective.scores_skill() {
             let full_sequence = plan.request.objective == OptimizeObjective::AowFullSequence;
-            let mut keyed_units: Vec<((f32, f32), SearchWorkUnit)> = units
-                .into_iter()
-                .map(|unit| {
-                    let group = &plan.groups[unit.group_idx];
-                    let prepared = &plan.weapons[group.prepared_idx];
-                    let (_, best_ar) = estimates[unit.group_idx];
-                    let mut rough_skill = 0.0_f32;
-                    for &aow_idx in &group.aow_indices[unit.aow_start..unit.aow_end] {
-                        let choice = &prepared.aow_choices[aow_idx];
-                        let mut choice_estimate = 0.0_f32;
-                        for row in choice.attack_rows.iter() {
-                            if row.is_lacking_fp {
-                                continue;
-                            }
-                            let mv_sum: f32 = row.motion_values.iter().sum::<f32>() / 100.0;
-                            let fixed_sum: f32 = if row.uses_fixed_attack_base() {
-                                row.attack_base.iter().sum()
-                            } else {
-                                0.0
-                            };
-                            let row_est = best_ar * mv_sum + fixed_sum;
-                            if full_sequence {
-                                choice_estimate += row_est;
-                            } else {
-                                choice_estimate = choice_estimate.max(row_est);
-                            }
+            let key_unit = |unit: SearchWorkUnit| {
+                let group = &plan.groups[unit.group_idx];
+                let prepared = &plan.weapons[group.prepared_idx];
+                let (_, best_ar) = estimates[unit.group_idx];
+                let mut rough_skill = 0.0_f32;
+                for &aow_idx in &group.aow_indices[unit.aow_start..unit.aow_end] {
+                    let choice = &prepared.aow_choices[aow_idx];
+                    let mut choice_estimate = 0.0_f32;
+                    for row in choice.attack_rows.iter() {
+                        if row.is_lacking_fp {
+                            continue;
                         }
-                        rough_skill = rough_skill.max(choice_estimate);
+                        let mv_sum: f32 = row.motion_values.iter().sum::<f32>() / 100.0;
+                        let fixed_sum: f32 = if row.uses_fixed_attack_base() {
+                            row.attack_base.iter().sum()
+                        } else {
+                            0.0
+                        };
+                        let row_est = best_ar * mv_sum + fixed_sum;
+                        if full_sequence {
+                            choice_estimate += row_est;
+                        } else {
+                            choice_estimate = choice_estimate.max(row_est);
+                        }
                     }
-                    ((rough_skill, best_ar), unit)
-                })
-                .collect();
-            keyed_units.sort_by(|(left, _), (right, _)| {
+                    rough_skill = rough_skill.max(choice_estimate);
+                }
+                ((rough_skill, best_ar), unit)
+            };
+            let cmp = |(left, _): &((f32, f32), SearchWorkUnit),
+                       (right, _): &((f32, f32), SearchWorkUnit)| {
                 right.0.total_cmp(&left.0).then(right.1.total_cmp(&left.1))
-            });
-            units = keyed_units.into_iter().map(|(_, unit)| unit).collect();
+            };
+            if multi_thread && units.len() >= 512 {
+                let mut keyed_units: Vec<((f32, f32), SearchWorkUnit)> =
+                    units.into_par_iter().map(key_unit).collect();
+                keyed_units.par_sort_by(cmp);
+                units = keyed_units.into_iter().map(|(_, unit)| unit).collect();
+            } else {
+                let mut keyed_units: Vec<((f32, f32), SearchWorkUnit)> =
+                    units.into_iter().map(key_unit).collect();
+                keyed_units.sort_by(cmp);
+                units = keyed_units.into_iter().map(|(_, unit)| unit).collect();
+            }
         } else {
             units.sort_by(|left, right| {
                 let (left, right) = (estimates[left.group_idx], estimates[right.group_idx]);
@@ -1952,6 +1978,70 @@ fn score_cutoff<'a>(
     global.max(group)
 }
 
+struct SharedCutoff<'a> {
+    candidates: &'a Mutex<Vec<ScoredCandidate>>,
+    version: &'a AtomicU64,
+}
+
+impl SharedCutoff<'_> {
+    fn refresh(
+        &self,
+        plan: &PreparedSearchPlan<'_>,
+        unit: SearchWorkUnit,
+        group_mode: ResultGroupMode,
+        local_version: &mut u64,
+        cutoff: &mut Option<ObjectiveKey>,
+    ) -> Result<(), String> {
+        let current_version = self.version.load(Ordering::Acquire);
+        if current_version == *local_version {
+            return Ok(());
+        }
+        let shared = self
+            .candidates
+            .lock()
+            .map_err(|_| "failed to lock parallel top-K candidates".to_string())?;
+        if let Some(next) = score_cutoff(plan, unit, &shared, group_mode)
+            && cutoff.as_ref().is_none_or(|existing| next > existing)
+        {
+            *cutoff = Some(next.clone());
+        }
+        *local_version = current_version;
+        Ok(())
+    }
+}
+
+struct CachedArBound {
+    box_base: OnceLock<Result<ExactRational, String>>,
+    uch_base: OnceLock<Option<ScaledBound>>,
+}
+
+struct ArBoundCache {
+    offsets: Vec<usize>,
+    slots: Vec<CachedArBound>,
+}
+
+impl ArBoundCache {
+    fn new(plan: &PreparedSearchPlan<'_>) -> Self {
+        let mut offsets = Vec::with_capacity(plan.groups.len());
+        let mut total = 0_usize;
+        for group in &plan.groups {
+            offsets.push(total);
+            total += plan.weapons[group.prepared_idx].upgrades.len();
+        }
+        let slots = (0..total)
+            .map(|_| CachedArBound {
+                box_base: OnceLock::new(),
+                uch_base: OnceLock::new(),
+            })
+            .collect();
+        Self { offsets, slots }
+    }
+
+    fn slot(&self, group_idx: usize, upgrade_idx: usize) -> &CachedArBound {
+        &self.slots[self.offsets[group_idx] + upgrade_idx]
+    }
+}
+
 fn score_serial(
     plan: &PreparedSearchPlan<'_>,
     work_units: &[SearchWorkUnit],
@@ -1964,8 +2054,9 @@ fn score_serial(
     let mut candidates = Vec::<ScoredCandidate>::with_capacity(request.top_k.min(work_units.len()));
     for unit in work_units {
         let cutoff = score_cutoff(plan, *unit, &candidates, group_mode);
-        let mut unit_results =
-            search_dp_work_unit(plan, *unit, group_mode, progress, cutoff, reuse)?;
+        let mut unit_results = search_dp_work_unit_inner(
+            plan, *unit, group_mode, progress, cutoff, None, None, reuse,
+        )?;
         merge_scored_top_k(
             &mut candidates,
             unit_results.drain(..),
@@ -2000,21 +2091,28 @@ fn score_parallel(
     // Keep serial's exact top-K cutoff visible across Rayon workers. Top-K merging is
     // order-independent, so the shared list is the whole result.
     let shared_candidates = Mutex::new(Vec::<ScoredCandidate>::new());
+    let cutoff_version = AtomicU64::new(0);
+    let shared_cutoff = SharedCutoff {
+        candidates: &shared_candidates,
+        version: &cutoff_version,
+    };
+    let ar_bound_cache = (matches!(group_mode, ResultGroupMode::Loadout)
+        && matches!(
+            request.objective,
+            OptimizeObjective::MaxAr | OptimizeObjective::MaxPhysicalAr
+        )
+        && work_units.len() > plan.groups.len())
+    .then(|| ArBoundCache::new(plan));
     work_units.par_iter().try_for_each(|unit| {
         let mut local_progress = ParallelLocalProgress::new(Arc::clone(&progress));
-        // Completed units are already shared; copy only the exact cutoff.
-        let cutoff = {
-            let shared = shared_candidates
-                .lock()
-                .map_err(|_| "failed to lock parallel top-K candidates".to_string())?;
-            score_cutoff(plan, *unit, &shared, group_mode).cloned()
-        };
-        let result = search_dp_work_unit(
+        let result = search_dp_work_unit_inner(
             plan,
             *unit,
             group_mode,
             &mut local_progress,
-            cutoff.as_ref(),
+            None,
+            Some(&shared_cutoff),
+            ar_bound_cache.as_ref(),
             reuse,
         );
         let finish_result = local_progress.finish();
@@ -2035,6 +2133,7 @@ fn score_parallel(
             group_mode,
             request.top_k,
         );
+        cutoff_version.fetch_add(1, Ordering::Release);
         Ok(())
     })?;
     let candidates = shared_candidates
@@ -2171,12 +2270,352 @@ where
     Ok(candidates)
 }
 
+fn compute_unit_max_buff(
+    prepared: &PreparedWeapon<'_>,
+    aow_indices: &[usize],
+    physical_only: bool,
+) -> Result<ExactRational, String> {
+    let mut maximum = ExactRational::zero();
+    for &aow_idx in aow_indices {
+        if let Some(ash) = prepared.aow_choices[aow_idx].aow {
+            let exact = ash.buff_exact();
+            let buff = if physical_only {
+                exact.physical.clone()?
+            } else {
+                exact.total.clone()?
+            };
+            if buff > maximum {
+                maximum = buff;
+            }
+        }
+    }
+    Ok(maximum)
+}
+
+fn choice_ar_buff(choice: &AowChoice<'_>, physical_only: bool) -> Result<ExactRational, String> {
+    match choice.aow {
+        Some(ash) => {
+            let exact = ash.buff_exact();
+            if physical_only {
+                exact.physical.clone()
+            } else {
+                exact.total.clone()
+            }
+        }
+        None => Ok(ExactRational::zero()),
+    }
+}
+
+fn compute_ar_box_base(
+    search: &RelevantStatSearch,
+    request: &OptimizeRequest,
+    prepared: &PreparedWeapon<'_>,
+    upgrade: u8,
+    data: &GameData,
+    physical_only: bool,
+    curve_maxima: &mut crate::math::exact::CurveMaxima,
+) -> Result<ExactRational, String> {
+    let mut mins = search.mins.map(u16::from);
+    let maxima = formula_max_stats(search, request, prepared.weapon);
+    mins[0] = effective_str_for_weapon(request, prepared.weapon, search.mins[0]);
+    let upper = crate::math::exact::exact_ar_upper_bound(
+        prepared.weapon,
+        upgrade,
+        data,
+        mins,
+        maxima,
+        curve_maxima,
+    )?;
+    Ok(if physical_only {
+        upper[0].clone()
+    } else {
+        sum_components(&upper)
+    })
+}
+
+fn compute_ar_uch_base(
+    search: &RelevantStatSearch,
+    prepared: &PreparedWeapon<'_>,
+    upgrade: u8,
+    data: &GameData,
+    two_handing: bool,
+    physical_only: bool,
+) -> Option<ScaledBound> {
+    let caps: [u8; COMBAT_STAT_COUNT] = std::array::from_fn(|i| search.maxs[i] - search.mins[i]);
+    uch_ar_base_bound(
+        prepared.weapon,
+        upgrade,
+        data,
+        search.mins,
+        caps,
+        search.active,
+        usize::from(search.min_active_spend()),
+        usize::from(search.max_active_spend()),
+        two_handing,
+        physical_only,
+    )
+}
+
+#[derive(Clone, Default)]
+struct LocalArBound {
+    box_base: Option<ExactRational>,
+    uch_base: Option<Option<ScaledBound>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ar_upgrade_pruned_two_stage(
+    search: &RelevantStatSearch,
+    request: &OptimizeRequest,
+    prepared: &PreparedWeapon<'_>,
+    upgrade: u8,
+    data: &GameData,
+    two_handing: bool,
+    physical_only: bool,
+    buff: &ExactRational,
+    world_multiplier: &ExactRational,
+    cutoff_score: &ExactRational,
+    curve_maxima: &mut crate::math::exact::CurveMaxima,
+    local: &mut LocalArBound,
+    shared_slot: Option<&CachedArBound>,
+) -> Result<bool, String> {
+    // If UCH was already computed for this upgrade, test it directly.
+    if let Some(uch) = local.uch_base {
+        return Ok(uch.is_some_and(|base| {
+            scaled_ar_with_buff_lt_cutoff(base, buff, world_multiplier, cutoff_score)
+        }));
+    }
+    if let Some(slot) = shared_slot
+        && let Some(&uch) = slot.uch_base.get()
+    {
+        local.uch_base = Some(uch);
+        return Ok(uch.is_some_and(|base| {
+            scaled_ar_with_buff_lt_cutoff(base, buff, world_multiplier, cutoff_score)
+        }));
+    }
+
+    // Stage 1: box upper bound (reuse cached value when available).
+    let box_base = match &local.box_base {
+        Some(base) => base.clone(),
+        None => {
+            let base = match shared_slot {
+                Some(slot) => slot
+                    .box_base
+                    .get_or_init(|| {
+                        let mut slot_curve_maxima =
+                            std::array::from_fn(|_| std::array::from_fn(|_| None));
+                        compute_ar_box_base(
+                            search,
+                            request,
+                            prepared,
+                            upgrade,
+                            data,
+                            physical_only,
+                            &mut slot_curve_maxima,
+                        )
+                    })
+                    .clone()?,
+                None => compute_ar_box_base(
+                    search,
+                    request,
+                    prepared,
+                    upgrade,
+                    data,
+                    physical_only,
+                    curve_maxima,
+                )?,
+            };
+            local.box_base = Some(base.clone());
+            base
+        }
+    };
+    if (box_base + buff) * world_multiplier < *cutoff_score {
+        return Ok(true);
+    }
+
+    // Stage 2: budget-aware integer UCH bound.
+    let uch = match shared_slot {
+        Some(slot) => *slot.uch_base.get_or_init(|| {
+            compute_ar_uch_base(search, prepared, upgrade, data, two_handing, physical_only)
+        }),
+        None => compute_ar_uch_base(search, prepared, upgrade, data, two_handing, physical_only),
+    };
+    local.uch_base = Some(uch);
+    Ok(uch.is_some_and(|base| {
+        scaled_ar_with_buff_lt_cutoff(base, buff, world_multiplier, cutoff_score)
+    }))
+}
+
+fn bleed_curve_nondecreasing(
+    weapon: &Weapon,
+    upgrade: u8,
+    lo: u8,
+    hi: u8,
+    data: &GameData,
+) -> bool {
+    let Some(reinforce) = data.reinforce_level(weapon.reinforce_type, upgrade) else {
+        return false;
+    };
+    if reinforce.scaling_mult[STAT_ARC] < 0.0 {
+        return false;
+    }
+    let curve = |arc: u8| data.calc_curve_value(weapon.status_curve_ids.blood, u16::from(arc));
+    if curve(lo).is_none() {
+        return false;
+    }
+    ((lo + 1)..=hi).all(|arc| match (curve(arc - 1), curve(arc)) {
+        (Some(lower), Some(upper)) => lower <= upper,
+        _ => false,
+    })
+}
+
+/// When `max_bleed == cutoff.score` on a verified non-decreasing bleed curve, restricts
+/// `mins[STAT_ARC]` to the lowest ARC reaching `cutoff.score` (shrinking `remaining_free`
+/// and recomputing `[p_min', p_max']`) and checks `uch_ar_base_bound + buff` against
+/// `cutoff.ar_total`. Fails closed (`Ok(false)`) whenever monotonicity or UCH cannot apply.
+#[allow(clippy::too_many_arguments)]
+fn bleed_tie_ar_pruned<'a, 'c>(
+    search: &RelevantStatSearch,
+    request: &OptimizeRequest,
+    prepared: &PreparedWeapon<'a>,
+    choices: impl Iterator<Item = &'c AowChoice<'a>>,
+    upgrade: u8,
+    data: &GameData,
+    two_handing: bool,
+    world_multiplier: &ExactRational,
+    cutoff: &ObjectiveKey,
+) -> Result<bool, String>
+where
+    'a: 'c,
+{
+    let weapon = prepared.weapon;
+    let lo = search.mins[STAT_ARC];
+    let hi = formula_max_stats(search, request, weapon)[STAT_ARC] as u8;
+    if !bleed_curve_nondecreasing(weapon, upgrade, lo, hi, data) {
+        return Ok(false);
+    }
+
+    let mut stats = stats_with_combat(request.current_stats, search.mins);
+    let mut min_arc_req: Option<u8> = None;
+    let mut max_tie_buff = ExactRational::zero();
+    let mut checked_effects: Vec<[u32; 4]> = Vec::new();
+    let mut effect_floors: Vec<([u32; 4], Option<u8>)> = Vec::new();
+    for choice in choices {
+        let effect: [u32; 4] = primary_effect_key(choice)[5..]
+            .try_into()
+            .expect("four bleed effect fields");
+        let floor = if let Some(pos) = checked_effects.iter().position(|e| *e == effect) {
+            effect_floors[pos].1
+        } else {
+            stats.arc = hi;
+            let max_at_hi =
+                crate::math::exact::exact_bleed(weapon, upgrade, &stats, data, choice.aow)?;
+            let floor = if max_at_hi < cutoff.score {
+                None
+            } else {
+                let mut left = lo;
+                let mut right = hi;
+                while left < right {
+                    let mid = left + (right - left) / 2;
+                    stats.arc = mid;
+                    if crate::math::exact::exact_bleed(weapon, upgrade, &stats, data, choice.aow)?
+                        >= cutoff.score
+                    {
+                        right = mid;
+                    } else {
+                        left = mid + 1;
+                    }
+                }
+                Some(left)
+            };
+            checked_effects.push(effect);
+            effect_floors.push((effect, floor));
+            floor
+        };
+        if let Some(floor) = floor {
+            min_arc_req = Some(match min_arc_req {
+                Some(prev) => prev.min(floor),
+                None => floor,
+            });
+            let buff = choice_ar_buff(choice, false)?;
+            if buff > max_tie_buff {
+                max_tie_buff = buff;
+            }
+        }
+    }
+
+    let Some(arc_req) = min_arc_req else {
+        return Ok(true);
+    };
+    let mut mins = search.mins;
+    mins[STAT_ARC] = mins[STAT_ARC].max(arc_req);
+    if mins[STAT_ARC] > search.maxs[STAT_ARC] {
+        return Ok(true);
+    }
+    let raise = usize::from(mins[STAT_ARC] - search.mins[STAT_ARC]);
+    if raise > usize::from(search.remaining_free) {
+        return Ok(true);
+    }
+    let remaining_free = usize::from(search.remaining_free) - raise;
+    let caps: [u8; COMBAT_STAT_COUNT] = std::array::from_fn(|i| search.maxs[i] - mins[i]);
+    let inactive_cap: usize = (0..COMBAT_STAT_COUNT)
+        .filter(|&i| !search.active[i])
+        .map(|i| usize::from(caps[i]))
+        .sum();
+    let active_cap: usize = (0..COMBAT_STAT_COUNT)
+        .filter(|&i| search.active[i])
+        .map(|i| usize::from(caps[i]))
+        .sum();
+    if remaining_free > active_cap + inactive_cap {
+        return Ok(true);
+    }
+    let p_min = remaining_free.saturating_sub(inactive_cap);
+    let p_max = remaining_free.min(active_cap);
+    let Some(base_uch) = uch_ar_base_bound(
+        weapon,
+        upgrade,
+        data,
+        mins,
+        caps,
+        search.active,
+        p_min,
+        p_max,
+        two_handing,
+        false,
+    ) else {
+        return Ok(false);
+    };
+    Ok(scaled_ar_with_buff_lt_cutoff(
+        base_uch,
+        &max_tie_buff,
+        world_multiplier,
+        &cutoff.ar_total,
+    ))
+}
+
+#[cfg(test)]
 fn search_dp_work_unit<P>(
     plan: &PreparedSearchPlan<'_>,
     unit: SearchWorkUnit,
     group_mode: ResultGroupMode,
     progress: &mut P,
     cutoff: Option<&ObjectiveKey>,
+    reuse: Option<&DpReuse>,
+) -> Result<Vec<ScoredCandidate>, SearchError>
+where
+    P: SearchProgress,
+{
+    search_dp_work_unit_inner(plan, unit, group_mode, progress, cutoff, None, None, reuse)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_dp_work_unit_inner<P>(
+    plan: &PreparedSearchPlan<'_>,
+    unit: SearchWorkUnit,
+    group_mode: ResultGroupMode,
+    progress: &mut P,
+    cutoff: Option<&ObjectiveKey>,
+    shared_cutoff: Option<&SharedCutoff<'_>>,
+    ar_bound_cache: Option<&ArBoundCache>,
     reuse: Option<&DpReuse>,
 ) -> Result<Vec<ScoredCandidate>, SearchError>
 where
@@ -2189,9 +2628,26 @@ where
     let reused_search = reuse.and_then(|reuse| reuse.max_search(&group.search));
     let dp_search = reused_search.as_ref().unwrap_or(&group.search);
     let skill_objective = request.objective.scores_skill();
+    let mut live_cutoff: Option<ObjectiveKey> = None;
+    let mut local_cutoff_version = 0_u64;
+    if let Some(shared) = shared_cutoff {
+        shared.refresh(
+            plan,
+            unit,
+            group_mode,
+            &mut local_cutoff_version,
+            &mut live_cutoff,
+        )?;
+    }
+    let current_cutoff = if shared_cutoff.is_some() {
+        live_cutoff.as_ref()
+    } else {
+        cutoff
+    };
     // A unit compares upgrades only when every one of its Ashes has positive routes.
     if skill_objective
-        && let (RangeRouteBounds::Recorded(record), Some(cutoff)) = (&plan.route_bounds, cutoff)
+        && let (RangeRouteBounds::Recorded(record), Some(cutoff)) =
+            (&plan.route_bounds, current_cutoff)
         && let Some(bounds) = aow_indices
             .iter()
             .map(|&aow_idx| record.ashes.get(&(group.prepared_idx, aow_idx)))
@@ -2204,12 +2660,97 @@ where
         progress.finish()?;
         return Ok(Vec::new());
     }
+
+    let two_handing = weapon_uses_two_handing(request, prepared.weapon);
+    let damage_multiplier_f32 = request.damage_multiplier();
+    let world_multiplier = model_coefficient(damage_multiplier_f32)?;
+    let max_ar_obj = matches!(
+        request.objective,
+        OptimizeObjective::MaxAr | OptimizeObjective::MaxPhysicalAr
+    );
+    let physical_only = matches!(request.objective, OptimizeObjective::MaxPhysicalAr);
+    let mut curve_maxima = std::array::from_fn(|_| std::array::from_fn(|_| None));
+    let mut buff_upper: Option<ExactRational> = None;
+    let mut local_ar_bounds: Vec<LocalArBound> = if max_ar_obj {
+        vec![LocalArBound::default(); prepared.upgrades.len()]
+    } else {
+        Vec::new()
+    };
+    let mut pre_pruned_upgrades: Vec<bool> = if max_ar_obj {
+        vec![false; prepared.upgrades.len()]
+    } else {
+        Vec::new()
+    };
+
+    // For MaxAr / MaxPhysicalAr, run two-stage box -> UCH AR pruning BEFORE buffP or
+    // lazy scalar-route compilation so pruned weapons never touch Ash route tables.
+    if max_ar_obj && let Some(bound) = current_cutoff {
+        let max_buff = compute_unit_max_buff(prepared, aow_indices, physical_only)?;
+        let mut any_survives = false;
+        let mut prev_pruned = false;
+        let mut ar_curves_nonnegative: Option<bool> = None;
+        for (upgrade_idx, &upgrade) in prepared.upgrades.iter().enumerate().rev() {
+            if prev_pruned
+                && damage_multiplier_f32 >= 0.0
+                && prepared
+                    .inputs_dominated_by_next
+                    .get(upgrade_idx)
+                    .copied()
+                    .unwrap_or(false)
+                && *ar_curves_nonnegative.get_or_insert_with(|| {
+                    let mut mins = group.search.mins.map(u16::from);
+                    let maxima = formula_max_stats(&group.search, request, prepared.weapon);
+                    mins[0] =
+                        effective_str_for_weapon(request, prepared.weapon, group.search.mins[0]);
+                    weapon_ar_dominance_inputs_nonnegative(
+                        prepared.weapon,
+                        plan.data,
+                        mins,
+                        maxima,
+                        physical_only,
+                    )
+                })
+            {
+                pre_pruned_upgrades[upgrade_idx] = true;
+                continue;
+            }
+            let shared_slot = ar_bound_cache.map(|cache| cache.slot(unit.group_idx, upgrade_idx));
+            if ar_upgrade_pruned_two_stage(
+                &group.search,
+                request,
+                prepared,
+                upgrade,
+                plan.data,
+                two_handing,
+                physical_only,
+                &max_buff,
+                &world_multiplier,
+                &bound.score,
+                &mut curve_maxima,
+                &mut local_ar_bounds[upgrade_idx],
+                shared_slot,
+            )? {
+                pre_pruned_upgrades[upgrade_idx] = true;
+                prev_pruned = true;
+            } else {
+                any_survives = true;
+                break;
+            }
+        }
+        buff_upper = Some(max_buff);
+        if !any_survives {
+            progress.advance(unit.candidate_count, unit.candidate_count, None)?;
+            progress.finish()?;
+            return Ok(Vec::new());
+        }
+    }
+
     let mut candidates: Vec<ScoredCandidate> =
         Vec::with_capacity(request.top_k.min(aow_indices.len()));
     let mut retained_aow_indices: Vec<usize> = aow_indices.to_vec();
 
     if matches!(group_mode, ResultGroupMode::WeaponOnly)
-        && request.damage_multiplier() > 0.0
+        && damage_multiplier_f32 > 0.0
         && request.objective.scores_ar()
     {
         // With the same bleed effect, flat buffs order the shared primary pair independently of stats.
@@ -2263,7 +2804,6 @@ where
         progress.advance(skipped, skipped, None)?;
     }
 
-    let two_handing = weapon_uses_two_handing(request, prepared.weapon);
     let mut route_sets = Vec::with_capacity(retained_aow_indices.len());
     for aow_idx in retained_aow_indices {
         progress.poll()?;
@@ -2280,16 +2820,32 @@ where
     // below skip lower levels early. Ranking is a total order, so visit order never changes
     // which candidate wins.
     // Upgrade-independent parts of the AR and route bounds, computed on first use.
-    let mut curve_maxima = std::array::from_fn(|_| std::array::from_fn(|_| None));
     let mut route_bound_cache = RouteBoundCache::default();
-    let mut buff_upper = None;
+    let search_raw_mins = group.search.mins.map(u16::from);
+    let search_raw_maxs: [u16; COMBAT_STAT_COUNT] = std::array::from_fn(|stat| {
+        u16::from(group.search.mins[stat])
+            + u16::from(group.search.maxs[stat] - group.search.mins[stat])
+                .min(group.search.remaining_free)
+    });
+    let search_eff_str_min =
+        effective_str_for_weapon(request, prepared.weapon, group.search.mins[0]);
+    let search_eff_str_max =
+        effective_str_for_weapon(request, prepared.weapon, search_raw_maxs[0] as u8);
+    let search_caps: [u8; COMBAT_STAT_COUNT] =
+        std::array::from_fn(|i| group.search.maxs[i] - group.search.mins[i]);
+    let search_exact_maxs = formula_max_stats(&group.search, request, prepared.weapon);
+    let search_p_min = usize::from(group.search.min_active_spend());
+    let search_p_max = usize::from(group.search.max_active_spend());
+    let record_routes = matches!(plan.route_bounds, RangeRouteBounds::Record(_));
+    let uch_route_p_min = if record_routes { 0 } else { search_p_min };
+
     // A lower upgrade whose every key component is pointwise at most the next higher one's
     // ranks below it: equal keys rank the higher upgrade first. With weapon grouping it cannot
     // place, since that upgrade was solved, pruned strictly below the threshold, or skipped the
     // same way. With loadout grouping each upgrade is its own group, so it cannot place below
     // `top_k` dominating upgrades; otherwise each Ash's result at the higher upgrade bounds it.
     let compare_upgrades = prepared.upgrades.len() > 1
-        && request.damage_multiplier() >= 0.0
+        && damage_multiplier_f32 >= 0.0
         && route_sets.iter().all(|(_, routes)| {
             routes
                 .iter()
@@ -2299,7 +2855,7 @@ where
     let mut arc_nonnegative = None;
     let mut dominating_upgrades = 0;
     let mut upper_keys: Vec<Option<UpgradeBound>> = route_sets.iter().map(|_| None).collect();
-    let recording = skill_objective && matches!(plan.route_bounds, RangeRouteBounds::Record(_));
+    let recording = skill_objective && record_routes;
     let mut recorded_bounds = Vec::new();
     // Per Ash: its largest route bound, the upgrades it was solved at, and those at which
     // every route was bounded.
@@ -2309,6 +2865,15 @@ where
         Vec::new()
     };
     for (upgrade_idx, &upgrade) in prepared.upgrades.iter().enumerate().rev() {
+        if let Some(shared) = shared_cutoff {
+            shared.refresh(
+                plan,
+                unit,
+                group_mode,
+                &mut local_cutoff_version,
+                &mut live_cutoff,
+            )?;
+        }
         let dominated = compare_upgrades
             && prepared
                 .inputs_dominated_by_next
@@ -2326,9 +2891,10 @@ where
         } else {
             0
         };
-        if dominated
+        if (dominated
             && (matches!(group_mode, ResultGroupMode::WeaponOnly)
-                || dominating_upgrades >= request.top_k)
+                || dominating_upgrades >= request.top_k))
+            || (max_ar_obj && pre_pruned_upgrades[upgrade_idx])
         {
             let count = group
                 .search
@@ -2337,48 +2903,38 @@ where
             progress.advance(count, count, None)?;
             continue;
         }
-        if let Some(cutoff) = cutoff.max(unit_cutoff(&candidates, group_mode, request.top_k))
-            && matches!(
-                request.objective,
-                OptimizeObjective::MaxAr | OptimizeObjective::MaxPhysicalAr
-            )
+        let current_cutoff = if shared_cutoff.is_some() {
+            live_cutoff.as_ref()
+        } else {
+            cutoff
+        };
+        if let Some(bound) = current_cutoff.max(unit_cutoff(&candidates, group_mode, request.top_k))
+            && max_ar_obj
         {
-            let mut mins = group.search.mins.map(u16::from);
-            let maxima = formula_max_stats(&group.search, request, prepared.weapon);
-            mins[0] = effective_str_for_weapon(request, prepared.weapon, group.search.mins[0]);
-            let upper = crate::math::exact::exact_ar_upper_bound(
-                prepared.weapon,
+            let max_buff = match &buff_upper {
+                Some(buff) => buff.clone(),
+                None => {
+                    let buff = compute_unit_max_buff(prepared, aow_indices, physical_only)?;
+                    buff_upper = Some(buff.clone());
+                    buff
+                }
+            };
+            let shared_slot = ar_bound_cache.map(|cache| cache.slot(unit.group_idx, upgrade_idx));
+            if ar_upgrade_pruned_two_stage(
+                &group.search,
+                request,
+                prepared,
                 upgrade,
                 plan.data,
-                mins,
-                maxima,
+                two_handing,
+                physical_only,
+                &max_buff,
+                &world_multiplier,
+                &bound.score,
                 &mut curve_maxima,
-            )?;
-            let physical_only = matches!(request.objective, OptimizeObjective::MaxPhysicalAr);
-            let base_upper = if physical_only {
-                upper[0].clone()
-            } else {
-                sum_components(&upper)
-            };
-            if buff_upper.is_none() {
-                let mut maximum = ExactRational::zero();
-                for &aow_idx in aow_indices {
-                    if let Some(ash) = prepared.aow_choices[aow_idx].aow {
-                        let exact = ash.buff_exact();
-                        let buff = if physical_only {
-                            exact.physical.clone()?
-                        } else {
-                            exact.total.clone()?
-                        };
-                        maximum = maximum.max(buff);
-                    }
-                }
-                buff_upper = Some(maximum);
-            }
-            let buff_upper = buff_upper.as_ref().expect("buff bound is computed");
-            if (base_upper + buff_upper) * model_coefficient(request.damage_multiplier())?
-                < cutoff.score
-            {
+                &mut local_ar_bounds[upgrade_idx],
+                shared_slot,
+            )? {
                 let count = group
                     .search
                     .candidate_count
@@ -2387,7 +2943,7 @@ where
                 continue;
             }
         }
-        if let Some(cutoff) = cutoff.max(unit_cutoff(&candidates, group_mode, request.top_k))
+        if let Some(bound) = current_cutoff.max(unit_cutoff(&candidates, group_mode, request.top_k))
             && request.objective == OptimizeObjective::BleedThenAr
             && let Some(maximum) = max_bleed(
                 &group.search,
@@ -2399,7 +2955,21 @@ where
                 upgrade,
                 plan.data,
             )?
-            && maximum < cutoff.score
+            && (maximum < bound.score
+                || (maximum == bound.score
+                    && bleed_tie_ar_pruned(
+                        &group.search,
+                        request,
+                        prepared,
+                        route_sets
+                            .iter()
+                            .map(|(aow_idx, _)| &prepared.aow_choices[*aow_idx]),
+                        upgrade,
+                        plan.data,
+                        two_handing,
+                        &world_multiplier,
+                        bound,
+                    )?))
         {
             let count = group
                 .search
@@ -2408,12 +2978,53 @@ where
             progress.advance(count, count, None)?;
             continue;
         }
+        let mut pruned_effects: Vec<[u32; 9]> = Vec::new();
+        let mut checked_effects: Vec<[u32; 9]> = Vec::new();
+        if max_ar_obj
+            && let Some(bound) =
+                current_cutoff.max(unit_cutoff(&candidates, group_mode, request.top_k))
+            && let Some(max_buff) = buff_upper.as_ref()
+        {
+            let shared_slot = ar_bound_cache.map(|cache| cache.slot(unit.group_idx, upgrade_idx));
+            for &(aow_idx, _) in &route_sets {
+                let choice = &prepared.aow_choices[aow_idx];
+                let effect_key = primary_effect_key(choice);
+                if checked_effects.contains(&effect_key) {
+                    continue;
+                }
+                checked_effects.push(effect_key);
+                let effect_buff = choice_ar_buff(choice, physical_only)?;
+                if effect_buff < *max_buff
+                    && ar_upgrade_pruned_two_stage(
+                        &group.search,
+                        request,
+                        prepared,
+                        upgrade,
+                        plan.data,
+                        two_handing,
+                        physical_only,
+                        &effect_buff,
+                        &world_multiplier,
+                        &bound.score,
+                        &mut curve_maxima,
+                        &mut local_ar_bounds[upgrade_idx],
+                        shared_slot,
+                    )?
+                {
+                    pruned_effects.push(effect_key);
+                }
+            }
+        }
         let mut primary_plans = HashMap::new();
         if share_primary {
             for &(aow_idx, _) in &route_sets {
                 let choice = &prepared.aow_choices[aow_idx];
+                let effect_key = primary_effect_key(choice);
+                if pruned_effects.contains(&effect_key) {
+                    continue;
+                }
                 if let std::collections::hash_map::Entry::Vacant(entry) =
-                    primary_plans.entry(primary_effect_key(choice))
+                    primary_plans.entry(effect_key)
                 {
                     entry.insert(prepare_primary_allocations(
                         &group.search,
@@ -2442,16 +3053,40 @@ where
         };
         for (position, &(aow_idx, ref route_set)) in route_sets.iter().enumerate() {
             progress.poll()?;
+            if let Some(shared) = shared_cutoff {
+                shared.refresh(
+                    plan,
+                    unit,
+                    group_mode,
+                    &mut local_cutoff_version,
+                    &mut live_cutoff,
+                )?;
+            }
             if recording {
                 ash_bounds[position].1 += 1;
             }
             let aow_choice = &prepared.aow_choices[aow_idx];
+            let effect_key = primary_effect_key(aow_choice);
+            if pruned_effects.contains(&effect_key) {
+                upper_keys[position] = Some(UpgradeBound::CannotPlace);
+                progress.advance(
+                    group.search.candidate_count,
+                    group.search.candidate_count,
+                    None,
+                )?;
+                continue;
+            }
             let routes = route_set.as_ref();
-            let primary = primary_plans.get(&primary_effect_key(aow_choice));
+            let primary = primary_plans.get(&effect_key);
             // A setup whose key is strictly below the K-th one this unit or earlier units kept,
             // or (per weapon) below that weapon's best, cannot appear. Ties are still solved,
             // so tie order is unchanged.
-            let threshold = cutoff.max(unit_cutoff(&candidates, group_mode, request.top_k));
+            let current_cutoff = if shared_cutoff.is_some() {
+                live_cutoff.as_ref()
+            } else {
+                cutoff
+            };
+            let threshold = current_cutoff.max(unit_cutoff(&candidates, group_mode, request.top_k));
             let upper_key = upper_keys[position].take().filter(|_| dominated);
             if let Some(upper) = upper_key
                 && match upper {
@@ -2552,30 +3187,144 @@ where
                             pruned = true;
                             continue;
                         }
-                        let bound = crate::math::exact::exact_scalar_route_upper_bound(
-                            route,
-                            prepared.weapon,
-                            upgrade,
-                            request.damage_multiplier(),
-                            plan.data,
-                            group.search.mins.map(u16::from),
-                            formula_max_stats(dp_search, request, prepared.weapon),
-                            &mut route_bound_cache,
-                        )?;
-                        let prune = below(&bound, threshold);
-                        if recording {
-                            let changeable = if first_hit { &bound.0 } else { &bound.1 };
-                            let largest = &mut ash_bounds[position].0;
-                            if changeable > largest {
-                                *largest = changeable.clone();
+                        if !record_routes {
+                            // Stage 1: zero-allocation integer box bound for only the needed component.
+                            let box_pruned = match fast_scalar_route_box_bound(
+                                prepared.weapon,
+                                upgrade,
+                                route,
+                                plan.data,
+                                search_raw_mins,
+                                search_raw_maxs,
+                                search_eff_str_min,
+                                search_eff_str_max,
+                                two_handing,
+                                damage_multiplier_f32,
+                                first_hit,
+                                !first_hit,
+                                &mut route_bound_cache.fast,
+                            ) {
+                                Some(fast) => {
+                                    let sel = if first_hit {
+                                        fast.first_hit
+                                    } else {
+                                        fast.full_sequence
+                                    };
+                                    sel.is_some_and(|sb| sb.lt_exact(threshold))
+                                }
+                                None => {
+                                    let bound =
+                                        crate::math::exact::exact_scalar_route_upper_bound_need(
+                                            route,
+                                            prepared.weapon,
+                                            upgrade,
+                                            damage_multiplier_f32,
+                                            plan.data,
+                                            search_raw_mins,
+                                            search_exact_maxs,
+                                            first_hit,
+                                            !first_hit,
+                                            &mut route_bound_cache,
+                                        )?;
+                                    below(&bound, threshold)
+                                }
+                            };
+                            if box_pruned {
+                                pruned = true;
+                                continue;
                             }
-                        }
-                        if matches!(plan.route_bounds, RangeRouteBounds::Record(_)) {
+                            // Stage 2: budget-aware integer UCH route upper bound.
+                            if let Some(uch) = uch_route_upper_bound(
+                                route,
+                                prepared.weapon,
+                                upgrade,
+                                plan.data,
+                                group.search.mins,
+                                search_caps,
+                                group.search.active,
+                                uch_route_p_min,
+                                search_p_max,
+                                two_handing,
+                                first_hit,
+                                damage_multiplier_f32,
+                            ) && uch.lt_exact(threshold)
+                            {
+                                pruned = true;
+                                continue;
+                            }
+                        } else {
+                            // Recording bounds valid for all lower levels (p_min = 0 for UCH).
+                            let mut bound = match fast_scalar_route_box_bound(
+                                prepared.weapon,
+                                upgrade,
+                                route,
+                                plan.data,
+                                search_raw_mins,
+                                search_raw_maxs,
+                                search_eff_str_min,
+                                search_eff_str_max,
+                                two_handing,
+                                damage_multiplier_f32,
+                                true,
+                                true,
+                                &mut route_bound_cache.fast,
+                            ) {
+                                Some(fast) => (
+                                    fast.first_hit.expect("requested first_hit").to_exact(),
+                                    fast.full_sequence
+                                        .expect("requested full_sequence")
+                                        .to_exact(),
+                                ),
+                                None => crate::math::exact::exact_scalar_route_upper_bound(
+                                    route,
+                                    prepared.weapon,
+                                    upgrade,
+                                    damage_multiplier_f32,
+                                    plan.data,
+                                    search_raw_mins,
+                                    search_exact_maxs,
+                                    &mut route_bound_cache,
+                                )?,
+                            };
+                            let mut prune = below(&bound, threshold);
+                            if !prune
+                                && let Some(uch) = uch_route_upper_bound(
+                                    route,
+                                    prepared.weapon,
+                                    upgrade,
+                                    plan.data,
+                                    group.search.mins,
+                                    search_caps,
+                                    group.search.active,
+                                    0,
+                                    search_p_max,
+                                    two_handing,
+                                    first_hit,
+                                    damage_multiplier_f32,
+                                )
+                            {
+                                let uch_exact = uch.to_exact();
+                                if first_hit {
+                                    if uch_exact < bound.0 {
+                                        bound.0 = uch_exact;
+                                    }
+                                } else if uch_exact < bound.1 {
+                                    bound.1 = uch_exact;
+                                }
+                                prune = below(&bound, threshold);
+                            }
+                            if recording {
+                                let changeable = if first_hit { &bound.0 } else { &bound.1 };
+                                let largest = &mut ash_bounds[position].0;
+                                if changeable > largest {
+                                    *largest = changeable.clone();
+                                }
+                            }
                             recorded_bounds.push((key, bound));
-                        }
-                        if prune {
-                            pruned = true;
-                            continue;
+                            if prune {
+                                pruned = true;
+                                continue;
+                            }
                         }
                     }
                     let candidate = best_objective_allocation(
@@ -2776,14 +3525,17 @@ fn formula_max_stats(
 /// ARC's status-curve value, and each f32 step and floor of its evaluation is
 /// nondecreasing in that value when the reinforcement scaling is nonnegative, so ARC's
 /// largest curve value in its interval attains the maximum. `None` leaves pruning off.
-fn max_bleed<'a>(
+fn max_bleed<'a, 'c>(
     search: &RelevantStatSearch,
     request: &OptimizeRequest,
     prepared: &PreparedWeapon<'a>,
-    choices: impl Iterator<Item = &'a AowChoice<'a>>,
+    choices: impl Iterator<Item = &'c AowChoice<'a>>,
     upgrade: u8,
     data: &GameData,
-) -> Result<Option<ExactRational>, SearchError> {
+) -> Result<Option<ExactRational>, SearchError>
+where
+    'a: 'c,
+{
     let weapon = prepared.weapon;
     if data
         .reinforce_level(weapon.reinforce_type, upgrade)
@@ -2941,6 +3693,8 @@ fn prepare_primary_allocations<P: SearchProgress>(
             }
         }
         let mut poll_error = None;
+        let single_spend = search.min_active_spend() == search.max_active_spend();
+        let need_ranks = reuse.is_some() || !single_spend;
         let solved = solve_exact_with_reuse(
             reuse,
             key.clone(),
@@ -2951,6 +3705,7 @@ fn prepare_primary_allocations<P: SearchProgress>(
             budget,
             true,
             None,
+            need_ranks,
             &mut || poll_continues(progress, &mut poll_error),
         )
         .map_err(|error| poll_error.take().unwrap_or(error))?;
@@ -2964,16 +3719,26 @@ fn prepare_primary_allocations<P: SearchProgress>(
         }
         (preparation, solved)
     };
-    let (_, std::cmp::Reverse(best_combat)) = (search.min_active_spend()
-        ..=search.max_active_spend())
-        .filter_map(|spent| {
-            let rank = solved.ranks()[usize::from(spent)]?;
-            let mut combat = solved.combat()[usize::from(spent)]?;
-            fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
-            Some((rank, std::cmp::Reverse(combat)))
-        })
-        .max()
-        .ok_or_else(|| "stat optimizer could not satisfy the stat budget".to_string())?;
+    let single_spend = search.min_active_spend() == search.max_active_spend();
+    let best_combat = if single_spend && solved.ranks().is_empty() {
+        let spent = search.min_active_spend();
+        let mut combat = solved.combat()[usize::from(spent)]
+            .ok_or_else(|| "stat optimizer could not satisfy the stat budget".to_string())?;
+        fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
+        combat
+    } else {
+        let (_, std::cmp::Reverse(best_combat)) = (search.min_active_spend()
+            ..=search.max_active_spend())
+            .filter_map(|spent| {
+                let rank = solved.ranks()[usize::from(spent)]?;
+                let mut combat = solved.combat()[usize::from(spent)]?;
+                fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
+                Some((rank, std::cmp::Reverse(combat)))
+            })
+            .max()
+            .ok_or_else(|| "stat optimizer could not satisfy the stat budget".to_string())?;
+        best_combat
+    };
     let best_primary = Some(evaluate_allocation_with_formulas(
         best_combat,
         request,
@@ -2986,8 +3751,18 @@ fn prepare_primary_allocations<P: SearchProgress>(
         None,
     )?);
     let (additions, ranks) = solved.into_shared_parts();
-    let exact_unique_combat =
-        exact_unique_primary_allocation(search, progress, &ranks, &additions)?;
+    let exact_unique_combat = if single_spend && ranks.is_empty() {
+        let spent = search.min_active_spend();
+        let active_stats = (0..COMBAT_STAT_COUNT)
+            .filter(|&stat_idx| search.active[stat_idx])
+            .collect::<Vec<_>>();
+        unique_primary_combat(search, &additions, &active_stats, spent).map(|mut combat| {
+            fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
+            combat
+        })
+    } else {
+        exact_unique_primary_allocation(search, progress, &ranks, &additions)?
+    };
     let (base, values) = match Arc::try_unwrap(preparation) {
         Ok(preparation) => (preparation.base, preparation.values),
         Err(preparation) => (preparation.base.clone(), preparation.values.clone()),
@@ -3006,7 +3781,7 @@ fn exact_unique_primary_allocation<P: SearchProgress>(
     search: &RelevantStatSearch,
     progress: &mut P,
     ranks: &[Option<usize>],
-    additions: &[Vec<Vec<u8>>; COMBAT_STAT_COUNT],
+    additions: &DpAdditions,
 ) -> Result<Option<[u8; COMBAT_STAT_COUNT]>, SearchError> {
     if search.remaining_free == 0 {
         return Ok(None);
@@ -3042,18 +3817,29 @@ fn exact_unique_primary_allocation<P: SearchProgress>(
 
 fn unique_primary_combat(
     search: &RelevantStatSearch,
-    additions: &[Vec<Vec<u8>>; COMBAT_STAT_COUNT],
+    additions: &DpAdditions,
     active_stats: &[usize],
     spent: u16,
 ) -> Option<[u8; COMBAT_STAT_COUNT]> {
     let mut combat = search.mins;
     let mut destination = usize::from(spent);
     for &stat_idx in active_stats.iter().rev() {
-        let additions = &additions[stat_idx][destination];
-        let [add] = additions.as_slice() else {
-            return None;
+        let add = match &additions[stat_idx] {
+            StatAdditions::Empty => return None,
+            StatAdditions::Mask(masks) => {
+                let mask = *masks.get(destination)?;
+                if !mask.is_power_of_two() {
+                    return None;
+                }
+                mask.trailing_zeros() as usize
+            }
+            StatAdditions::Sparse(vecs) => {
+                let [add] = vecs.get(destination)?.as_slice() else {
+                    return None;
+                };
+                usize::from(*add)
+            }
         };
-        let add = usize::from(*add);
         combat[stat_idx] = search.mins[stat_idx] + add as u8;
         destination -= add;
     }
@@ -3250,6 +4036,8 @@ where
                 }
                 route_values = Some(values);
                 let mut poll_error = None;
+                let single_spend = search.min_active_spend() == search.max_active_spend();
+                let need_ranks = reuse.is_some() || !single_spend;
                 solve_exact_with_reuse(
                     reuse,
                     key,
@@ -3260,14 +4048,30 @@ where
                     budget,
                     true,
                     None,
+                    need_ranks,
                     &mut || poll_continues(progress, &mut poll_error),
                 )
                 .map_err(|error| poll_error.take().unwrap_or(error))?
             }
         };
-        if let Some(combat) =
+        let single_spend = search.min_active_spend() == search.max_active_spend();
+        let unique_combat = if single_spend && solved.ranks().is_empty() {
+            let spent = search.min_active_spend();
+            let active_stats = (0..COMBAT_STAT_COUNT)
+                .filter(|&stat_idx| search.active[stat_idx])
+                .collect::<Vec<_>>();
+            solved.combat()[usize::from(spent)].and_then(|_| {
+                unique_primary_combat(search, solved.additions(), &active_stats, spent).map(
+                    |mut combat| {
+                        fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
+                        combat
+                    },
+                )
+            })
+        } else {
             exact_unique_primary_allocation(search, progress, solved.ranks(), solved.additions())?
-        {
+        };
+        if let Some(combat) = unique_combat {
             return Ok(evaluate_objective_allocation(
                 combat, request, prepared, aow_choice, upgrade, route, data,
             )?);
@@ -3400,6 +4204,8 @@ where
                 }
             }
             let mut poll_error = None;
+            let single_spend = search.min_active_spend() == search.max_active_spend();
+            let need_ranks = reuse.is_some() || !single_spend;
             solve_exact_with_reuse(
                 reuse,
                 key,
@@ -3412,27 +4218,37 @@ where
                 primary
                     .map(|plan| plan.additions.as_ref())
                     .or_else(|| route_primary.as_ref().map(|plan| plan.additions())),
+                need_ranks,
                 &mut || poll_continues(progress, &mut poll_error),
             )
             .map_err(|error| poll_error.take().unwrap_or(error))?
         }
     };
-    let mut best = None;
-    for spent in search.min_active_spend()..=search.max_active_spend() {
-        progress.poll()?;
-        let Some(mut combat) = solved.combat()[usize::from(spent)] else {
-            continue;
-        };
+    let single_spend = search.min_active_spend() == search.max_active_spend();
+    let combat = if single_spend && solved.ranks().is_empty() {
+        let spent = search.min_active_spend();
+        let mut combat = solved.combat()[usize::from(spent)]
+            .ok_or_else(|| "stat optimizer could not satisfy the stat budget".to_string())?;
         fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
-        let rank = solved.ranks()[usize::from(spent)].expect("reachable DP state has a rank");
-        if best.as_ref().is_none_or(|&(current_rank, current_combat)| {
-            rank > current_rank || rank == current_rank && combat < current_combat
-        }) {
-            best = Some((rank, combat));
+        combat
+    } else {
+        let mut best = None;
+        for spent in search.min_active_spend()..=search.max_active_spend() {
+            progress.poll()?;
+            let Some(mut combat) = solved.combat()[usize::from(spent)] else {
+                continue;
+            };
+            fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
+            let rank = solved.ranks()[usize::from(spent)].expect("reachable DP state has a rank");
+            if best.as_ref().is_none_or(|&(current_rank, current_combat)| {
+                rank > current_rank || rank == current_rank && combat < current_combat
+            }) {
+                best = Some((rank, combat));
+            }
         }
-    }
-    let (_, combat) =
-        best.ok_or_else(|| "stat optimizer could not satisfy the stat budget".to_string())?;
+        best.ok_or_else(|| "stat optimizer could not satisfy the stat budget".to_string())?
+            .1
+    };
     Ok(evaluate(combat)?)
 }
 
@@ -3578,7 +4394,7 @@ fn coupled_route_allocation<P: SearchProgress>(
         }
     }
     let mut poll_error = None;
-    let solved = exact_dp::solve_exact::<KEY>(
+    let solved = exact_dp::solve_exact_compact::<KEY>(
         &std::array::from_fn(|_| ExactRational::zero()),
         &deltas,
         search.mins,
@@ -3586,6 +4402,7 @@ fn coupled_route_allocation<P: SearchProgress>(
         budget,
         false,
         None,
+        false,
         &mut || poll_continues(progress, &mut poll_error),
     )
     .map_err(|error| poll_error.take().unwrap_or(error))?;
@@ -3679,7 +4496,7 @@ fn coupled_route_allocation<P: SearchProgress>(
                 (u16::from(low), u16::from(high))
             }
         };
-        let normalized = coupled::normalize(&coupled::exact_components(
+        let exact = coupled::exact_components(
             heads,
             (first, full),
             &route_free_base,
@@ -3687,12 +4504,12 @@ fn coupled_route_allocation<P: SearchProgress>(
             search.mins,
             &tails,
             reachable,
-        )?);
+        )?;
         let coupled_stats: Vec<usize> = (0..COMBAT_STAT_COUNT)
             .filter(|&stat| enumerated.active[stat])
             .collect();
         let effective = |strength| effective_str_for_weapon(request, prepared.weapon, strength);
-        let best = match coupled::narrow(&normalized) {
+        let best = match coupled::normalize_i256_fast(&exact) {
             Some(wide) => coupled::best_allocation(
                 &wide,
                 &enumerated,
@@ -3701,14 +4518,27 @@ fn coupled_route_allocation<P: SearchProgress>(
                 effective,
                 progress,
             )?,
-            None => coupled::best_allocation(
-                &normalized,
-                &enumerated,
-                &coupled_stats,
-                &combats,
-                effective,
-                progress,
-            )?,
+            None => {
+                let normalized = coupled::normalize(&exact);
+                match coupled::narrow(&normalized) {
+                    Some(wide) => coupled::best_allocation(
+                        &wide,
+                        &enumerated,
+                        &coupled_stats,
+                        &combats,
+                        effective,
+                        progress,
+                    )?,
+                    None => coupled::best_allocation(
+                        &normalized,
+                        &enumerated,
+                        &coupled_stats,
+                        &combats,
+                        effective,
+                        progress,
+                    )?,
+                }
+            }
         };
         return Ok(evaluate(
             best.ok_or_else(|| "no feasible skill allocation".to_string())?,
@@ -4011,10 +4841,10 @@ fn better_objective_allocation(
     candidate.key > current.key || candidate.key == current.key && candidate.combat < current.combat
 }
 
-fn exact_candidate(
+fn exact_candidate<'a>(
     request: &OptimizeRequest,
-    data: &GameData,
-    weapons: &[PreparedWeapon<'_>],
+    data: &'a GameData,
+    weapons: &[PreparedWeapon<'a>],
     prepared_idx: usize,
     aow_idx: usize,
     upgrade: u8,
@@ -4210,10 +5040,10 @@ fn materialize_scored_candidates_with_cancel(
     Ok(results)
 }
 
-fn evaluate_fixed_loadout_upgrade(
+fn evaluate_fixed_loadout_upgrade<'a>(
     request: &OptimizeRequest,
-    data: &GameData,
-    weapons: &[PreparedWeapon<'_>],
+    data: &'a GameData,
+    weapons: &[PreparedWeapon<'a>],
     upgrade: u8,
     stats: Stats,
     should_continue: &mut dyn FnMut() -> bool,
@@ -4460,6 +5290,96 @@ fn calculate_bleed_with_buffs(
         data,
         aow_choice.aow,
     )
+}
+
+fn weapon_ar_dominance_inputs_nonnegative(
+    weapon: &Weapon,
+    data: &GameData,
+    mins: [u16; COMBAT_STAT_COUNT],
+    maxima: [u16; COMBAT_STAT_COUNT],
+    physical_only: bool,
+) -> bool {
+    let Some(plain) = data.attack_element(weapon.attack_element_correct_id) else {
+        return false;
+    };
+    let ext = data.attack_element_ext(weapon.attack_element_correct_id);
+    let max_dmg = if physical_only {
+        1
+    } else {
+        crate::model::DAMAGE_TYPE_COUNT
+    };
+    (0..max_dmg).all(|damage_idx| {
+        let base = weapon.base[damage_idx];
+        if base == 0.0 {
+            return true;
+        }
+        if !base.is_finite() || base < 0.0 {
+            return false;
+        }
+        let curve_id = weapon.damage_curve_ids[damage_idx];
+        (0..COMBAT_STAT_COUNT).all(|stat_idx| {
+            let coeff_nonnegative = match ext {
+                Some(record) => {
+                    if !record.stat_scales(stat_idx, damage_idx) {
+                        true
+                    } else if let Some(overwrite) = record.overwrite_rate(stat_idx, damage_idx) {
+                        overwrite.is_finite() && overwrite >= 0.0
+                    } else {
+                        let scaling = weapon.scaling[stat_idx];
+                        let influence = record.influence_rate(stat_idx, damage_idx);
+                        scaling.is_finite()
+                            && scaling >= 0.0
+                            && influence.is_finite()
+                            && influence >= 0.0
+                    }
+                }
+                None => {
+                    if !plain.scales[stat_idx][damage_idx] {
+                        true
+                    } else {
+                        let scaling = weapon.scaling[stat_idx];
+                        scaling.is_finite() && scaling >= 0.0
+                    }
+                }
+            };
+            coeff_nonnegative
+                && data
+                    .calc_curve_max_ceil_q32(curve_id, mins[stat_idx], maxima[stat_idx])
+                    .is_some()
+        })
+    })
+}
+
+#[cfg(test)]
+mod dominance_tests {
+    use super::*;
+    use crate::data::{VANILLA_PROFILE_ID, load_embedded_game_profile};
+
+    #[test]
+    fn negative_scaling_disables_ar_dominance_chain_skip() {
+        let data = load_embedded_game_profile(VANILLA_PROFILE_ID).expect("vanilla");
+        let mut weapon = data
+            .weapons
+            .iter()
+            .find(|w| w.name == "Claymore" && w.affinity == "Standard")
+            .expect("claymore")
+            .clone();
+        let mins = [16_u16; COMBAT_STAT_COUNT];
+        let maxima = [20_u16; COMBAT_STAT_COUNT];
+        assert!(weapon_ar_dominance_inputs_nonnegative(
+            &weapon, &data, mins, maxima, false
+        ));
+
+        // Negative scaling on an active stat (STR -> Physical) must prevent chain-skipping
+        // even when reinforce multipliers increase with upgrade level.
+        weapon.scaling[0] = -0.5;
+        assert!(!weapon_ar_dominance_inputs_nonnegative(
+            &weapon, &data, mins, maxima, true
+        ));
+        assert!(!weapon_ar_dominance_inputs_nonnegative(
+            &weapon, &data, mins, maxima, false
+        ));
+    }
 }
 
 #[cfg(test)]

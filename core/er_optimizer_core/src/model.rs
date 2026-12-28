@@ -2,6 +2,10 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::OnceLock;
 
+use num_bigint::BigInt;
+use num_integer::Integer;
+use num_traits::{ToPrimitive, Zero};
+
 use crate::math::exact::rational;
 use crate::math::exact_value::ExactRational;
 
@@ -631,6 +635,104 @@ impl DataRules {
     }
 }
 
+/// Bit-exact `ceil(value * 2^shift)` for finite nonnegative `f32`, with zero downward rounding.
+/// Returns `None` for negative, non-finite, or overflowing values.
+pub(crate) fn f32_ceil_scaled_u64(value: f32, shift: u32) -> Option<u64> {
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let bits = value.to_bits();
+    let exp_bits = (bits >> 23) & 0xff;
+    let frac = bits & 0x007f_ffff;
+    let (mantissa, exp): (u128, i32) = if exp_bits == 0 {
+        if frac == 0 {
+            return Some(0);
+        }
+        (u128::from(frac), -149)
+    } else {
+        (u128::from(frac | (1 << 23)), exp_bits as i32 - 150)
+    };
+    let total_exp = i64::from(exp) + i64::from(shift);
+    if total_exp >= 0 {
+        if total_exp >= 64 {
+            return None;
+        }
+        let val = mantissa.checked_shl(total_exp as u32)?;
+        u64::try_from(val).ok()
+    } else {
+        let rshift = (-total_exp) as u64;
+        if rshift >= 24 {
+            // 0 < mantissa / 2^rshift < 1 because 1 <= mantissa < 2^24.
+            Some(1)
+        } else {
+            let r = rshift as u32;
+            let mask = (1_u128 << r) - 1;
+            let q = mantissa >> r;
+            let rem = mantissa & mask;
+            u64::try_from(if rem != 0 { q + 1 } else { q }).ok()
+        }
+    }
+}
+
+/// Bit-exact `ceil(value * 2^shift)` as `i128` for any `ExactRational` (positive, zero, or
+/// negative), rounding toward `+infinity` with zero downward rounding.
+/// Returns `None` if the result does not fit in `i128`.
+#[allow(dead_code)] // Wired into optimizer.rs by Lane 2E.
+pub(crate) fn exact_ceil_scaled_i128(value: &ExactRational, shift: u32) -> Option<i128> {
+    if value.is_zero() {
+        return Some(0);
+    }
+    if let Some(ratio) = value.small() {
+        let numer = *ratio.numer();
+        let denom = *ratio.denom();
+        // `ExactRational::Small` guarantees denom > 0 and numer != i128::MIN.
+        if (denom as u128).is_power_of_two() {
+            let dz = denom.trailing_zeros();
+            let exp = i64::from(shift) - i64::from(dz);
+            if exp >= 0 {
+                if exp >= 127 {
+                    return None;
+                }
+                let sh = exp as u32;
+                if numer.unsigned_abs() <= (i128::MAX as u128) >> sh {
+                    return Some(numer << sh);
+                }
+                return None;
+            }
+            let rshift = (-exp) as u64;
+            if numer > 0 {
+                if rshift >= 128 {
+                    return Some(1);
+                }
+                let r = rshift as u32;
+                let mask = (1_u128 << r) - 1;
+                let q = numer >> r;
+                return Some(if ((numer as u128) & mask) != 0 {
+                    q + 1
+                } else {
+                    q
+                });
+            }
+            let mag = numer.unsigned_abs();
+            if rshift >= 128 {
+                return Some(0);
+            }
+            let q = mag >> (rshift as u32);
+            return i128::try_from(q).ok().and_then(i128::checked_neg);
+        }
+        if shift < 127 && numer.unsigned_abs() <= (i128::MAX as u128) >> shift {
+            let scaled = numer << shift;
+            return Some(Integer::div_ceil(&scaled, &denom));
+        }
+        let big_num = BigInt::from(numer) << (shift as usize);
+        let big_den = BigInt::from(denom);
+        return big_num.div_ceil(&big_den).to_i128();
+    }
+    let big = value.to_big();
+    let big_num = big.numer() << (shift as usize);
+    big_num.div_ceil(big.denom()).to_i128()
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct CalcCurveMeta {
     /// Start index of the maximal contiguous valid nondecreasing run ending at each stat index.
@@ -639,12 +741,16 @@ pub(crate) struct CalcCurveMeta {
     run_start: Vec<u16>,
     /// Precomputed exact rational values for valid entries; `None` for invalid/missing entries.
     exact: Vec<Option<crate::math::exact_value::ExactRational>>,
+    /// Precomputed `ceil(gamma(x) * 2^32)` from exact `f32` bits; `None` for invalid/overflowing.
+    #[allow(dead_code)] // Wired into optimizer.rs by Lane 2E.
+    pub(crate) ceil_q32: Vec<Option<u64>>,
 }
 
 impl CalcCurveMeta {
     pub(crate) fn from_curve(curve: &[Option<f32>]) -> Self {
         let mut run_start = Vec::with_capacity(curve.len());
         let mut exact = Vec::with_capacity(curve.len());
+        let mut ceil_q32 = Vec::with_capacity(curve.len());
         let mut prev_value: Option<f32> = None;
         let mut prev_run_start: u16 = u16::MAX;
         for (idx, entry) in curve.iter().enumerate() {
@@ -658,18 +764,24 @@ impl CalcCurveMeta {
                     };
                     run_start.push(start);
                     exact.push(crate::math::exact::rational(*value, "calc-correct curve").ok());
+                    ceil_q32.push(f32_ceil_scaled_u64(*value, 32));
                     prev_value = Some(*value);
                     prev_run_start = start;
                 }
                 _ => {
                     run_start.push(u16::MAX);
                     exact.push(None);
+                    ceil_q32.push(None);
                     prev_value = None;
                     prev_run_start = u16::MAX;
                 }
             }
         }
-        Self { run_start, exact }
+        Self {
+            run_start,
+            exact,
+            ceil_q32,
+        }
     }
 
     pub(crate) fn monotone_max(
@@ -687,6 +799,32 @@ impl CalcCurveMeta {
         } else {
             None
         }
+    }
+
+    #[allow(dead_code)] // Wired into optimizer.rs by Lane 2E.
+    pub(crate) fn ceil_q32_at(&self, stat_value: u16) -> Option<u64> {
+        *self.ceil_q32.get(usize::from(stat_value))?
+    }
+
+    #[allow(dead_code)] // Wired into optimizer.rs by Lane 2E.
+    pub(crate) fn max_ceil_q32_in_range(&self, low: u16, high: u16) -> Option<u64> {
+        if low > high {
+            return None;
+        }
+        let hi = usize::from(high);
+        let start = *self.run_start.get(hi)?;
+        if start <= low {
+            // Monotone nondecreasing and valid on [low, hi]; ceil_q32 preserves order.
+            return *self.ceil_q32.get(hi)?;
+        }
+        let mut maximum = 0_u64;
+        for stat in usize::from(low)..=hi {
+            let value = (*self.ceil_q32.get(stat)?)?;
+            if value > maximum {
+                maximum = value;
+            }
+        }
+        Some(maximum)
     }
 }
 
@@ -811,6 +949,37 @@ impl GameData {
             .get(curve_id)
             .and_then(Option::as_ref)
             .and_then(|meta| meta.monotone_max(min_stat, max_stat))
+    }
+
+    #[allow(dead_code)] // Wired into optimizer.rs by Lane 2E.
+    pub(crate) fn calc_curve_ceil_q32(&self, curve_id: usize, stat_value: u16) -> Option<u64> {
+        if let Some(Some(meta)) = self.calc_curve_meta.get(curve_id) {
+            return meta.ceil_q32_at(stat_value);
+        }
+        f32_ceil_scaled_u64(self.calc_curve_value(curve_id, stat_value)?, 32)
+    }
+
+    #[allow(dead_code)] // Wired into optimizer.rs by Lane 2E.
+    pub(crate) fn calc_curve_max_ceil_q32(
+        &self,
+        curve_id: usize,
+        min_stat: u16,
+        max_stat: u16,
+    ) -> Option<u64> {
+        if let Some(Some(meta)) = self.calc_curve_meta.get(curve_id) {
+            return meta.max_ceil_q32_in_range(min_stat, max_stat);
+        }
+        if min_stat > max_stat {
+            return None;
+        }
+        let mut maximum = 0_u64;
+        for stat in min_stat..=max_stat {
+            let value = f32_ceil_scaled_u64(self.calc_curve_value(curve_id, stat)?, 32)?;
+            if value > maximum {
+                maximum = value;
+            }
+        }
+        Some(maximum)
     }
 
     #[cfg(test)]

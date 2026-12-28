@@ -450,6 +450,45 @@ pub(super) fn available_upgrades(
     (!out.is_empty()).then_some(out)
 }
 
+pub(super) struct LazyScalarRoutes<'a> {
+    attack_rows: Arc<[&'a AowAttackRow]>,
+    two_handing: bool,
+    compiled: OnceLock<Result<Option<Vec<ScalarAowRoute<'a>>>, SearchError>>,
+}
+
+impl<'a> std::fmt::Debug for LazyScalarRoutes<'a> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LazyScalarRoutes")
+            .field("row_count", &self.attack_rows.len())
+            .field("two_handing", &self.two_handing)
+            .field("compiled", &self.compiled.get().is_some())
+            .finish()
+    }
+}
+
+impl<'a> LazyScalarRoutes<'a> {
+    pub(super) fn new(attack_rows: Arc<[&'a AowAttackRow]>, two_handing: bool) -> Self {
+        Self {
+            attack_rows,
+            two_handing,
+            compiled: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn get(
+        &self,
+        data: &'a GameData,
+    ) -> Result<Option<&[ScalarAowRoute<'a>]>, SearchError> {
+        let result = self
+            .compiled
+            .get_or_init(|| handled_scalar_routes(&self.attack_rows, data, self.two_handing));
+        match result {
+            Ok(routes) => Ok(routes.as_deref()),
+            Err(error) => Err(error.clone()),
+        }
+    }
+}
+
 type AshTemplate<'a> = Vec<(
     &'a Aow,
     Arc<[&'a AowAttackRow]>,
@@ -564,7 +603,7 @@ pub(super) fn ash_templates<'a>(
                 .is_none_or(|name| aow.name.eq_ignore_ascii_case(name));
             let routes = selectable.then(|| {
                 let two_handing = weapon_uses_two_handing(request, weapon);
-                Arc::new(handled_scalar_routes(&rows, data, two_handing))
+                Arc::new(LazyScalarRoutes::new(rows.clone(), two_handing))
             });
             let unmodeled = rows_have_unmodeled_attack_power(&rows, data);
             ((aow_id, type_name), (rows, routes, unmodeled))

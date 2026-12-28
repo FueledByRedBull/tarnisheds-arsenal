@@ -57,3 +57,6 @@ data/_audit_*/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Lean 4 proof cache
+proofs/.lake/
