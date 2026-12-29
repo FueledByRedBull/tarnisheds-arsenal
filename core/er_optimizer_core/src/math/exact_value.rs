@@ -221,9 +221,7 @@ fn dyadic_add_sub(ln: i128, ld: i128, rn: i128, rd: i128, subtract: bool) -> Opt
     small_parts_are_safe(numer, denom).then(|| ExactRational::Small(Ratio::new_raw(numer, denom)))
 }
 
-fn cmp_small(left: &SmallRatio, right: &SmallRatio) -> Ordering {
-    let (ln, ld) = (*left.numer(), *left.denom());
-    let (rn, rd) = (*right.numer(), *right.denom());
+fn cmp_small_dyadic(ln: i128, ld: i128, rn: i128, rd: i128) -> Ordering {
     if ln == 0 {
         return 0.cmp(&rn);
     }
@@ -242,33 +240,57 @@ fn cmp_small(left: &SmallRatio, right: &SmallRatio) -> Ordering {
     if ld == rd {
         return ln.cmp(&rn);
     }
-    if (ld as u128).is_power_of_two() && (rd as u128).is_power_of_two() {
-        let (ln, ld) = reduce_powers_of_two(ln, ld);
-        let (rn, rd) = reduce_powers_of_two(rn, rd);
-        let ltz = ld.trailing_zeros();
-        let rtz = rd.trailing_zeros();
-        if ltz >= rtz {
-            return match checked_shl_i128(rn, ltz - rtz) {
-                Some(b) => ln.cmp(&b),
-                None => {
-                    if left_neg {
-                        Ordering::Greater
-                    } else {
-                        Ordering::Less
-                    }
-                }
-            };
-        }
-        return match checked_shl_i128(ln, rtz - ltz) {
-            Some(a) => a.cmp(&rn),
+    let (ln, ld) = reduce_powers_of_two(ln, ld);
+    let (rn, rd) = reduce_powers_of_two(rn, rd);
+    let ltz = ld.trailing_zeros();
+    let rtz = rd.trailing_zeros();
+    if ltz >= rtz {
+        return match checked_shl_i128(rn, ltz - rtz) {
+            Some(b) => ln.cmp(&b),
             None => {
                 if left_neg {
-                    Ordering::Less
-                } else {
                     Ordering::Greater
+                } else {
+                    Ordering::Less
                 }
             }
         };
+    }
+    match checked_shl_i128(ln, rtz - ltz) {
+        Some(a) => a.cmp(&rn),
+        None => {
+            if left_neg {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            }
+        }
+    }
+}
+
+fn cmp_small(left: &SmallRatio, right: &SmallRatio) -> Ordering {
+    let (ln, ld) = (*left.numer(), *left.denom());
+    let (rn, rd) = (*right.numer(), *right.denom());
+    if (ld as u128).is_power_of_two() && (rd as u128).is_power_of_two() {
+        return cmp_small_dyadic(ln, ld, rn, rd);
+    }
+    if ln == 0 {
+        return 0.cmp(&rn);
+    }
+    if rn == 0 {
+        return ln.cmp(&0);
+    }
+    let left_neg = ln < 0;
+    let right_neg = rn < 0;
+    if left_neg != right_neg {
+        return if left_neg {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        };
+    }
+    if ld == rd {
+        return ln.cmp(&rn);
     }
     left.cmp(right)
 }
@@ -1154,10 +1176,8 @@ mod kani_proofs {
         let rd = 1_i128 << rshift;
         kani::assume(small_parts_are_safe(ln, ld) && small_parts_are_safe(rn, rd));
 
-        let left = Ratio::new_raw(ln, ld);
-        let right = Ratio::new_raw(rn, rd);
-        let lr = cmp_small(&left, &right);
-        assert_eq!(cmp_small(&left, &left), Ordering::Equal);
+        let lr = cmp_small_dyadic(ln, ld, rn, rd);
+        assert_eq!(cmp_small_dyadic(ln, ld, ln, ld), Ordering::Equal);
         assert_eq!(lr, cmp_exact_dyadic(ln, lshift, rn, rshift));
 
         if ln < 0 && rn >= 0 {
