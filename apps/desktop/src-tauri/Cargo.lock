@@ -721,7 +721,7 @@ checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 
 [[package]]
 name = "er_optimizer_core"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "brotli",
  "brotli-decompressor",
@@ -2642,9 +2642,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures",
@@ -2898,7 +2898,7 @@ checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 
 [[package]]
 name = "tarnisheds-arsenal-desktop"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "er_optimizer_core",
  "serde",
