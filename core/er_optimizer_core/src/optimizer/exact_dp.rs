@@ -3714,13 +3714,14 @@ mod kani_proofs {
         let val: i128 = kani::any();
 
         let mut flat = FlatSmallDeltas::new(stat_lens, k_count);
-        let flat_idx = k_idx * flat.total_values + flat.stat_offsets[stat] + add;
+        let stat_offset = flat.stat_offsets[stat];
+        let flat_idx = k_idx * flat.total_values + stat_offset + add;
         assert!(flat_idx < flat.data.len());
         assert_eq!(flat.stat_lens(), stat_lens);
         assert_eq!(flat.col(k_idx).len(), flat.total_values);
         assert_eq!(flat.stat_slice(k_idx, stat).len(), len);
 
-        flat.col_mut(k_idx)[flat.stat_offsets[stat] + add] = val;
+        flat.col_mut(k_idx)[stat_offset + add] = val;
         assert_eq!(flat.stat_slice(k_idx, stat)[add], val);
         assert_eq!(flat.data[flat_idx], val);
     }
