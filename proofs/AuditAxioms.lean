@@ -108,7 +108,7 @@ import EldenRingOpt
 #print axioms EldenRingOpt.dp_active_one_equiv
 #print axioms EldenRingOpt.dp_active_two_equiv
 
--- PruningBounds.lean (19)
+-- PruningBounds.lean (24)
 #print axioms EldenRingOpt.indep_upper_bound_sound
 #print axioms EldenRingOpt.submultiset_sum_le_topKSum
 #print axioms EldenRingOpt.concave_hull_greedy_upper_bound
@@ -128,6 +128,11 @@ import EldenRingOpt
 #print axioms EldenRingOpt.andrewHull_antitone
 #print axioms EldenRingOpt.andrewHull_upper_bound
 #print axioms EldenRingOpt.greedy_seg_cap_neg_dy_optimal
+#print axioms EldenRingOpt.k1_loadout_flat_buff_dominates
+#print axioms EldenRingOpt.k1_min_bleed_same_floor_safe
+#print axioms EldenRingOpt.bleed_arc_interval_max_dominates
+#print axioms EldenRingOpt.bleed_effect_pointwise_dominates
+#print axioms EldenRingOpt.bleed_arc_first_qualifying_sound
 
 -- CoupledAndLowerBounds.lean (21)
 #print axioms EldenRingOpt.corrBonus_nil

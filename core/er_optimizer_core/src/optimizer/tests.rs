@@ -4855,7 +4855,7 @@ fn ordered_materialization_matches_ranked_insertion_for_ties_groups_and_limits()
                     scalar_routes: None,
                 })
                 .collect(),
-            upgrades: vec![0, 25],
+            upgrades: UpgradeList::from_vec(vec![0, 25]),
             inputs_dominated_by_next: vec![false],
             arc_floor: 0,
         })

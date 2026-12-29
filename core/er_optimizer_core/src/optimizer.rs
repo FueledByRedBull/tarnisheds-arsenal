@@ -52,8 +52,9 @@ struct AowChoice<'a> {
     skill_name: Option<&'a str>,
     // Shared with every weapon whose template selected the same rows.
     attack_rows: Arc<[&'a AowAttackRow]>,
-    // `Some` shares routes compiled once per Ash, weapon type and handling during
-    // preparation; `None` (native skills, unselectable Ashes) compiles them where scored.
+    // `Some` shares routes compiled once per Ash/native skill, weapon type and handling
+    // during preparation; `None` (unselectable Ashes, standalone test lookups) compiles them
+    // where scored.
     scalar_routes: Option<SharedScalarRoutes<'a>>,
 }
 
@@ -106,7 +107,7 @@ struct CombatConstraints {
 struct PreparedWeapon<'a> {
     weapon: &'a Weapon,
     aow_choices: Vec<AowChoice<'a>>,
-    upgrades: Vec<u8>,
+    upgrades: UpgradeList,
     /// Whether each upgrade's upgrade-dependent inputs are bounded by the next upgrade's
     /// (`upgrade_inputs_dominated`); one entry per adjacent pair of `upgrades`.
     inputs_dominated_by_next: Vec<bool>,
@@ -115,11 +116,26 @@ struct PreparedWeapon<'a> {
     arc_floor: u8,
 }
 
-#[derive(Clone, Debug)]
+type SharedRetainedAows = Arc<OnceLock<Arc<[usize]>>>;
+
+#[derive(Clone)]
 struct PreparedSearchGroup {
     prepared_idx: usize,
     search: RelevantStatSearch,
     aow_indices: Vec<usize>,
+    /// Lazily populated flat-AR-undominated Ash indices when `flat_ar_dominance_applies` holds;
+    /// initialized on first surviving weapon evaluation and shared across lower range levels.
+    retained_aow_indices: Option<SharedRetainedAows>,
+}
+
+impl std::fmt::Debug for PreparedSearchGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedSearchGroup")
+            .field("prepared_idx", &self.prepared_idx)
+            .field("search", &self.search)
+            .field("aow_indices", &self.aow_indices)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1135,8 +1151,7 @@ fn build_prepared_plan<'a>(
 ) -> Result<PreparedSearchPlan<'a>, SearchError> {
     // Each Ash choice's stat search depends only on its weapon, so weapons resolve and group
     // their choices in parallel (with per-thread count memos); groups keep weapon order.
-    let mut weapon_groups: Vec<Vec<(RelevantStatSearch, Vec<usize>)>> =
-        Vec::with_capacity(weapons.len());
+    let mut weapon_groups: Vec<Vec<PreparedGroupInput>> = Vec::with_capacity(weapons.len());
     for chunk in weapons.chunks(prepare_weapon_chunk()) {
         if !should_continue() {
             return Err(SearchError::Cancelled);
@@ -1146,7 +1161,7 @@ fn build_prepared_plan<'a>(
             |distribution_counts, prepared| {
                 // A weapon's search depends only on its active stats, which it records, so
                 // choices sharing them join that group without rebuilding the search.
-                let mut groups: Vec<(RelevantStatSearch, Vec<usize>)> = Vec::new();
+                let mut groups: Vec<PreparedGroupInput> = Vec::new();
                 let mut infeasible: Vec<[bool; COMBAT_STAT_COUNT]> = Vec::new();
                 let (base_active, weapon_bleed) = weapon_base_active_stats(prepared, data);
                 for (aow_idx, aow_choice) in prepared.aow_choices.iter().enumerate() {
@@ -1157,9 +1172,9 @@ fn build_prepared_plan<'a>(
                         base_active,
                         weapon_bleed,
                     );
-                    if let Some((_, aow_indices)) = groups
+                    if let Some((_, aow_indices, _)) = groups
                         .iter_mut()
-                        .find(|(search, _)| search.active == active)
+                        .find(|(search, _, _)| search.active == active)
                     {
                         aow_indices.push(aow_idx);
                     } else if !infeasible.contains(&active) {
@@ -1170,7 +1185,7 @@ fn build_prepared_plan<'a>(
                             active,
                             distribution_counts,
                         ) {
-                            Some(search) => groups.push((search, vec![aow_idx])),
+                            Some(search) => groups.push((search, vec![aow_idx], None)),
                             None => infeasible.push(active),
                         }
                     }
@@ -1202,7 +1217,11 @@ fn level_plan_from<'a>(
             group.search.active,
             &mut distribution_counts,
         ) {
-            weapon_groups[group.prepared_idx].push((search, group.aow_indices.clone()));
+            weapon_groups[group.prepared_idx].push((
+                search,
+                group.aow_indices.clone(),
+                group.retained_aow_indices.clone(),
+            ));
         }
     }
     assemble_prepared_plan(
@@ -1214,18 +1233,22 @@ fn level_plan_from<'a>(
     )
 }
 
+type PreparedGroupInput = (RelevantStatSearch, Vec<usize>, Option<SharedRetainedAows>);
+
 fn assemble_prepared_plan<'a>(
     request: &OptimizeRequest,
     data: &'a GameData,
     weapons: Arc<[PreparedWeapon<'a>]>,
-    weapon_groups: Vec<Vec<(RelevantStatSearch, Vec<usize>)>>,
+    weapon_groups: Vec<Vec<PreparedGroupInput>>,
     should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<PreparedSearchPlan<'a>, SearchError> {
+    let group_mode = result_group_mode(request);
+    let cache_flat_ar_retained = flat_ar_dominance_applies(group_mode, request);
     let mut groups: Vec<PreparedSearchGroup> = Vec::new();
     let mut stat_candidates = 0_u64;
     let mut combinations = 0_u64;
     for (prepared_idx, (prepared, weapon_groups)) in weapons.iter().zip(weapon_groups).enumerate() {
-        for (search, aow_indices) in weapon_groups {
+        for (search, aow_indices, cached_retained) in weapon_groups {
             let choices = aow_indices.len() as u64;
             stat_candidates =
                 stat_candidates.saturating_add(search.candidate_count.saturating_mul(choices));
@@ -1235,10 +1258,16 @@ fn assemble_prepared_plan<'a>(
                     .saturating_mul(prepared.upgrades.len() as u64)
                     .saturating_mul(choices),
             );
+            let retained_aow_indices = if cache_flat_ar_retained {
+                Some(cached_retained.unwrap_or_else(|| Arc::new(OnceLock::new())))
+            } else {
+                None
+            };
             groups.push(PreparedSearchGroup {
                 prepared_idx,
                 search,
                 aow_indices,
+                retained_aow_indices,
             });
         }
     }
@@ -1266,16 +1295,34 @@ fn assemble_prepared_plan<'a>(
         estimate,
         route_bounds: RangeRouteBounds::Off,
     };
-    let split_ar_aows = rayon::current_num_threads() > 1
-        && matches!(result_group_mode(request), ResultGroupMode::Loadout);
+    let split_ar_aows =
+        rayon::current_num_threads() > 1 && matches!(group_mode, ResultGroupMode::Loadout);
     let estimates = compute_work_unit_estimates(&plan, should_continue)?;
-    plan.fine_work_units =
-        build_search_work_units_with_estimates(&plan, true, estimates.as_deref());
-    plan.serial_work_units = if request.objective.scores_skill() || split_ar_aows {
-        build_search_work_units_with_estimates(&plan, false, estimates.as_deref())
-    } else {
-        plan.fine_work_units.clone()
-    };
+    let fine_work_units = build_search_work_units_with_estimates(&plan, true, estimates.as_deref());
+    #[cfg(test)]
+    {
+        plan.serial_work_units = if request.objective.scores_skill() || split_ar_aows {
+            build_search_work_units_with_estimates(&plan, false, estimates.as_deref())
+        } else {
+            fine_work_units.clone()
+        };
+        plan.fine_work_units = fine_work_units;
+    }
+    #[cfg(not(test))]
+    {
+        let total = fine_work_units
+            .iter()
+            .map(|unit| unit.candidate_count)
+            .sum::<u64>();
+        if should_use_parallel_search(total, fine_work_units.len()) {
+            plan.fine_work_units = fine_work_units;
+        } else if request.objective.scores_skill() || split_ar_aows {
+            plan.serial_work_units =
+                build_search_work_units_with_estimates(&plan, false, estimates.as_deref());
+        } else {
+            plan.serial_work_units = fine_work_units;
+        }
+    }
     Ok(plan)
 }
 
@@ -1702,8 +1749,28 @@ fn score_prepared_erased(
         return Ok(Vec::new());
     }
 
-    let fine_work_units = &plan.fine_work_units;
-    let total = fine_work_units
+    let (use_parallel, active_units) = if !plan.fine_work_units.is_empty() {
+        let total = plan
+            .fine_work_units
+            .iter()
+            .map(|unit| unit.candidate_count)
+            .sum::<u64>();
+        if should_use_parallel_search(total, plan.fine_work_units.len()) {
+            (true, &plan.fine_work_units)
+        } else {
+            (
+                false,
+                if !plan.serial_work_units.is_empty() {
+                    &plan.serial_work_units
+                } else {
+                    &plan.fine_work_units
+                },
+            )
+        }
+    } else {
+        (false, &plan.serial_work_units)
+    };
+    let total = active_units
         .iter()
         .map(|unit| unit.candidate_count)
         .sum::<u64>();
@@ -1711,10 +1778,10 @@ fn score_prepared_erased(
         return Ok(Vec::new());
     }
 
-    let mut candidates = if should_use_parallel_search(total, fine_work_units.len()) {
+    let mut candidates = if use_parallel {
         score_parallel(
             plan,
-            fine_work_units,
+            active_units,
             group_mode,
             total,
             progress_every,
@@ -1725,13 +1792,7 @@ fn score_prepared_erased(
     } else {
         let mut progress =
             SerialSearchProgress::from_refs(total, progress_every, progress_cb, should_continue);
-        score_serial(
-            plan,
-            &plan.serial_work_units,
-            group_mode,
-            &mut progress,
-            reuse,
-        )?
+        score_serial(plan, active_units, group_mode, &mut progress, reuse)?
     };
     // Minimum AR is accepted only with Max AR, where the score is the exact total AR, so
     // every loadout below it ranks after every loadout that meets it: dropping that suffix
@@ -1787,34 +1848,77 @@ fn compute_work_unit_estimates(
     if !want_estimates {
         return Ok(None);
     }
+    // `mins`, `maxs`, and `remaining_free` depend only on `(prepared_idx, arc_floor)` and not
+    // on `active`, so compute the 5-probe `estimate_ar` best score once per prepared weapon.
+    let mut first_group_for_weapon = vec![None; plan.weapons.len()];
+    let mut unique_weapon_groups = Vec::new();
+    for (group_idx, group) in plan.groups.iter().enumerate() {
+        if first_group_for_weapon[group.prepared_idx].is_none() {
+            first_group_for_weapon[group.prepared_idx] = Some(group_idx);
+            unique_weapon_groups.push((group.prepared_idx, group_idx));
+        }
+    }
+    let estimate_weapon_ar =
+        |(prepared_idx, group_idx): (usize, usize)| -> Result<(usize, f32), SearchError> {
+            let group = &plan.groups[group_idx];
+            let prepared = &plan.weapons[prepared_idx];
+            let weapon = prepared.weapon;
+            let upgrade = *prepared
+                .upgrades
+                .last()
+                .ok_or("weapon has no eligible upgrades")?;
+            let mut best = 0.0_f32;
+            for stat in 0..COMBAT_STAT_COUNT {
+                let mut combat = group.search.mins;
+                combat[stat] += u16::from(group.search.maxs[stat] - combat[stat])
+                    .min(group.search.remaining_free) as u8;
+                let stats = stats_with_combat(plan.request.current_stats, combat);
+                let ar = crate::math::estimate_ar(
+                    weapon,
+                    upgrade,
+                    &stats,
+                    effective_str_for_weapon(&plan.request, weapon, stats.str),
+                    plan.data,
+                )?;
+                let score = if matches!(plan.request.objective, OptimizeObjective::MaxPhysicalAr) {
+                    ar.physical
+                } else {
+                    ar.total()
+                };
+                best = best.max(score);
+            }
+            Ok((prepared_idx, best))
+        };
+    let mut weapon_best_ar = vec![0.0_f32; plan.weapons.len()];
+    if rayon::current_num_threads() > 1 && unique_weapon_groups.len() >= 128 {
+        for chunk in unique_weapon_groups.chunks(prepare_weapon_chunk()) {
+            if !should_continue() {
+                return Err(SearchError::Cancelled);
+            }
+            let batch: Vec<Result<(usize, f32), SearchError>> =
+                chunk.par_iter().copied().map(estimate_weapon_ar).collect();
+            for item in batch {
+                let (prepared_idx, best) = item?;
+                weapon_best_ar[prepared_idx] = best;
+            }
+        }
+    } else {
+        for entry in unique_weapon_groups {
+            if !should_continue() {
+                return Err(SearchError::Cancelled);
+            }
+            let (prepared_idx, best) = estimate_weapon_ar(entry)?;
+            weapon_best_ar[prepared_idx] = best;
+        }
+    }
     let estimate_group = |group: &PreparedSearchGroup| -> Result<(f32, f32), SearchError> {
         let prepared = &plan.weapons[group.prepared_idx];
-        let weapon = prepared.weapon;
-        let upgrade = *prepared
-            .upgrades
-            .last()
-            .ok_or("weapon has no eligible upgrades")?;
-        let mut best = 0.0_f32;
-        for stat in 0..COMBAT_STAT_COUNT {
-            let mut combat = group.search.mins;
-            combat[stat] += u16::from(group.search.maxs[stat] - combat[stat])
-                .min(group.search.remaining_free) as u8;
-            let stats = stats_with_combat(plan.request.current_stats, combat);
-            let ar = crate::math::estimate_ar(
-                weapon,
-                upgrade,
-                &stats,
-                effective_str_for_weapon(&plan.request, weapon, stats.str),
-                plan.data,
-            )?;
-            let score = if matches!(plan.request.objective, OptimizeObjective::MaxPhysicalAr) {
-                ar.physical
-            } else {
-                ar.total()
-            };
-            best = best.max(score);
-        }
+        let best = weapon_best_ar[group.prepared_idx];
         let bleed = if plan.request.objective == OptimizeObjective::BleedThenAr {
+            let upgrade = *prepared
+                .upgrades
+                .last()
+                .ok_or("weapon has no eligible upgrades")?;
             let choices = group
                 .aow_indices
                 .iter()
@@ -2445,6 +2549,74 @@ fn ar_upgrade_pruned_two_stage(
     }))
 }
 
+/// Exact bleed buildup table over reachable ARC values `lo..=hi` for one weapon, upgrade,
+/// and 4-field Ash bleed effect. Preserves all gameplay floors and `f32` rounding identically
+/// to `exact_bleed`, and remains sound on non-monotone curves.
+struct BleedArcTable {
+    lo: u8,
+    values: Vec<ExactRational>,
+    max: ExactRational,
+}
+
+impl BleedArcTable {
+    fn build(
+        weapon: &Weapon,
+        upgrade: u8,
+        base_stats: Stats,
+        lo: u8,
+        hi: u8,
+        data: &GameData,
+        aow: Option<&Aow>,
+    ) -> Result<Self, String> {
+        let mut stats = base_stats;
+        let len = usize::from(hi.saturating_sub(lo)) + 1;
+        let mut values = Vec::with_capacity(len);
+        let mut max = ExactRational::zero();
+        for arc in lo..=hi {
+            stats.arc = arc;
+            let bleed = crate::math::exact::exact_bleed(weapon, upgrade, &stats, data, aow)?;
+            if arc == lo || bleed > max {
+                max = bleed.clone();
+            }
+            values.push(bleed);
+        }
+        Ok(Self { lo, values, max })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn first_qualifying_arc(&self, cutoff: &ExactRational) -> Option<u8> {
+        self.values
+            .iter()
+            .position(|value| value >= cutoff)
+            .map(|offset| self.lo + offset as u8)
+    }
+
+    /// True iff `self` strictly dominates `other` on every ARC in `lo..=hi` for `BleedThenAr`
+    /// with positive `world_multiplier`:
+    /// - `self[i] >= other[i]` for all `i`, AND
+    /// - either `self[i] > other[i]` for ALL `i`, OR `self_buff > other_buff`.
+    fn dominates(
+        &self,
+        other: &Self,
+        self_buff: &ExactRational,
+        other_buff: &ExactRational,
+    ) -> bool {
+        debug_assert!(!self.values.is_empty());
+        debug_assert_eq!(self.lo, other.lo);
+        debug_assert_eq!(self.values.len(), other.values.len());
+        let mut strictly_better_all = true;
+        for (a, b) in self.values.iter().zip(&other.values) {
+            if a < b {
+                return false;
+            }
+            if a == b {
+                strictly_better_all = false;
+            }
+        }
+        strictly_better_all || self_buff > other_buff
+    }
+}
+
 fn bleed_curve_nondecreasing(
     weapon: &Weapon,
     upgrade: u8,
@@ -2468,82 +2640,314 @@ fn bleed_curve_nondecreasing(
     })
 }
 
-/// When `max_bleed == cutoff.score` on a verified non-decreasing bleed curve, restricts
-/// `mins[STAT_ARC]` to the lowest ARC reaching `cutoff.score` (shrinking `remaining_free`
-/// and recomputing `[p_min', p_max']`) and checks `uch_ar_base_bound + buff` against
-/// `cutoff.ar_total`. Fails closed (`Ok(false)`) whenever monotonicity or UCH cannot apply.
+struct BleedEffectBucket<'a> {
+    effect: [u32; 4],
+    sample_aow: Option<&'a Aow>,
+    max: ExactRational,
+    /// Populated eagerly when the bleed curve is not verified non-decreasing, or lazily on
+    /// demand when pointwise dominance compares >= 2 surviving buckets.
+    table: Option<BleedArcTable>,
+    max_buff: ExactRational,
+}
+
+impl<'a> BleedEffectBucket<'a> {
+    fn ensure_table(
+        &mut self,
+        weapon: &Weapon,
+        upgrade: u8,
+        base_stats: Stats,
+        lo: u8,
+        hi: u8,
+        data: &GameData,
+    ) -> Result<&BleedArcTable, String> {
+        if self.table.is_none() {
+            self.table = Some(BleedArcTable::build(
+                weapon,
+                upgrade,
+                base_stats,
+                lo,
+                hi,
+                data,
+                self.sample_aow,
+            )?);
+        }
+        Ok(self.table.as_ref().expect("table initialized"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn first_qualifying_arc(
+        &self,
+        cutoff: &ExactRational,
+        weapon: &Weapon,
+        upgrade: u8,
+        base_stats: Stats,
+        lo: u8,
+        hi: u8,
+        data: &GameData,
+    ) -> Result<Option<u8>, String> {
+        if let Some(table) = &self.table {
+            return Ok(table.first_qualifying_arc(cutoff));
+        }
+        // Fast path: bucket was built on a verified non-decreasing bleed curve.
+        if self.max < *cutoff {
+            return Ok(None);
+        }
+        let mut stats = base_stats;
+        let mut left = lo;
+        let mut right = hi;
+        while left < right {
+            let mid = left + (right - left) / 2;
+            stats.arc = mid;
+            if crate::math::exact::exact_bleed(weapon, upgrade, &stats, data, self.sample_aow)?
+                >= *cutoff
+            {
+                right = mid;
+            } else {
+                left = mid + 1;
+            }
+        }
+        Ok(Some(left))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn bleed_tie_ar_pruned<'a, 'c>(
+fn build_bleed_effect_buckets<'a>(
+    prepared: &PreparedWeapon<'a>,
+    aow_indices: &[usize],
+    upgrade: u8,
+    base_stats: Stats,
+    lo: u8,
+    hi: u8,
+    data: &GameData,
+) -> Result<Vec<BleedEffectBucket<'a>>, String> {
+    let monotone = bleed_curve_nondecreasing(prepared.weapon, upgrade, lo, hi, data);
+    let mut hi_stats = base_stats;
+    hi_stats.arc = hi;
+    let mut buckets: Vec<BleedEffectBucket<'a>> = Vec::new();
+    for &aow_idx in aow_indices {
+        let choice = &prepared.aow_choices[aow_idx];
+        let effect = bleed_effect_key(choice);
+        let buff = choice_ar_buff(choice, false)?;
+        if let Some(bucket) = buckets.iter_mut().find(|bucket| bucket.effect == effect) {
+            if buff > bucket.max_buff {
+                bucket.max_buff = buff;
+            }
+        } else if monotone {
+            let max = crate::math::exact::exact_bleed(
+                prepared.weapon,
+                upgrade,
+                &hi_stats,
+                data,
+                choice.aow,
+            )?;
+            buckets.push(BleedEffectBucket {
+                effect,
+                sample_aow: choice.aow,
+                max,
+                table: None,
+                max_buff: buff,
+            });
+        } else {
+            let table = BleedArcTable::build(
+                prepared.weapon,
+                upgrade,
+                base_stats,
+                lo,
+                hi,
+                data,
+                choice.aow,
+            )?;
+            let max = table.max.clone();
+            buckets.push(BleedEffectBucket {
+                effect,
+                sample_aow: choice.aow,
+                max,
+                table: Some(table),
+                max_buff: buff,
+            });
+        }
+    }
+    Ok(buckets)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mark_dominated_bleed_buckets(
+    buckets: &mut [BleedEffectBucket<'_>],
+    drop_mask: &mut [bool],
+    weapon: &Weapon,
+    upgrade: u8,
+    base_stats: Stats,
+    lo: u8,
+    hi: u8,
+    data: &GameData,
+) -> Result<(), String> {
+    let surviving_indices: Vec<usize> = drop_mask
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &dropped)| (!dropped).then_some(i))
+        .collect();
+    if surviving_indices.len() < 2 {
+        return Ok(());
+    }
+    for &i in &surviving_indices {
+        buckets[i].ensure_table(weapon, upgrade, base_stats, lo, hi, data)?;
+    }
+    for &i in &surviving_indices {
+        let target_table = buckets[i].table.as_ref().expect("ensured table");
+        let target_buff = &buckets[i].max_buff;
+        for &j in &surviving_indices {
+            if i != j {
+                let rival_table = buckets[j].table.as_ref().expect("ensured table");
+                if rival_table.dominates(target_table, &buckets[j].max_buff, target_buff) {
+                    drop_mask[i] = true;
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn has_multiple_bleed_effects(prepared: &PreparedWeapon<'_>, aow_indices: &[usize]) -> bool {
+    let Some(&first_idx) = aow_indices.first() else {
+        return false;
+    };
+    let first = bleed_effect_key(&prepared.aow_choices[first_idx]);
+    aow_indices[1..]
+        .iter()
+        .any(|&idx| bleed_effect_key(&prepared.aow_choices[idx]) != first)
+}
+
+fn bleed_effect_key(choice: &AowChoice<'_>) -> [u32; 4] {
+    primary_effect_key(choice)[5..]
+        .try_into()
+        .expect("four bleed effect fields")
+}
+
+fn flat_ar_dominance_applies(group_mode: ResultGroupMode, request: &OptimizeRequest) -> bool {
+    (matches!(group_mode, ResultGroupMode::WeaponOnly) || request.top_k == 1)
+        && request.damage_multiplier() > 0.0
+        && request.objective.scores_ar()
+}
+
+fn retain_undominated_flat_ar_aows(
+    prepared: &PreparedWeapon<'_>,
+    aow_indices: &[usize],
+    request: &OptimizeRequest,
+) -> Result<Vec<usize>, String> {
+    // With the same bleed effect, flat buffs order the shared primary pair independently of stats.
+    // Group by bleed effect for BleedThenAr and (belt-and-suspenders) whenever min_bleed is set.
+    let group_by_bleed = matches!(request.objective, OptimizeObjective::BleedThenAr)
+        || request.requirements.min_bleed_buildup.is_some();
+    let mut best_buffs = HashMap::new();
+    let mut keys = Vec::with_capacity(aow_indices.len());
+    for &index in aow_indices {
+        let choice = &prepared.aow_choices[index];
+        let bleed_effect: [u32; 4] = if group_by_bleed {
+            bleed_effect_key(choice)
+        } else {
+            [0; 4]
+        };
+        let (physical, total) = match choice.aow {
+            Some(ash) => {
+                let buff = ash.buff_exact();
+                let total = buff.total.clone()?;
+                (buff.physical.clone()?, total)
+            }
+            None => (ExactRational::zero(), ExactRational::zero()),
+        };
+        let score = match request.objective {
+            OptimizeObjective::MaxPhysicalAr => physical,
+            OptimizeObjective::BleedThenAr => ExactRational::zero(),
+            _ => total.clone(),
+        };
+        let key = (score, total);
+        best_buffs
+            .entry(bleed_effect)
+            .and_modify(|best: &mut (ExactRational, ExactRational)| {
+                if key > *best {
+                    *best = key.clone();
+                }
+            })
+            .or_insert_with(|| key.clone());
+        keys.push((bleed_effect, key));
+    }
+    Ok(aow_indices
+        .iter()
+        .zip(keys.iter())
+        .filter_map(|(&index, (effect, key))| {
+            (best_buffs.get(effect) == Some(key)).then_some(index)
+        })
+        .collect())
+}
+
+enum UpgradeFlags {
+    Inline([bool; 26]),
+    Heap(Vec<bool>),
+}
+
+impl UpgradeFlags {
+    fn new(len: usize) -> Self {
+        if len <= 26 {
+            Self::Inline([false; 26])
+        } else {
+            Self::Heap(vec![false; len])
+        }
+    }
+
+    fn get(&self, idx: usize) -> bool {
+        match self {
+            Self::Inline(arr) => arr[idx],
+            Self::Heap(vec) => vec[idx],
+        }
+    }
+
+    fn set(&mut self, idx: usize) {
+        match self {
+            Self::Inline(arr) => arr[idx] = true,
+            Self::Heap(vec) => vec[idx] = true,
+        }
+    }
+}
+
+/// When `max_bleed == cutoff.score`, restricts `mins[STAT_ARC]` to the lowest ARC reaching
+/// `cutoff.score` (sound even on non-monotone curves via linear scan of `BleedArcTable`),
+/// checks the cheap Stage-1 exact AR box bound first, and only runs `uch_ar_base_bound` if
+/// Stage 1 does not prune. Fails closed (`Ok(false)`) whenever UCH cannot apply.
+#[allow(clippy::too_many_arguments)]
+fn bleed_tie_ar_pruned_from_buckets(
     search: &RelevantStatSearch,
     request: &OptimizeRequest,
-    prepared: &PreparedWeapon<'a>,
-    choices: impl Iterator<Item = &'c AowChoice<'a>>,
+    weapon: &Weapon,
+    buckets: &[&BleedEffectBucket<'_>],
     upgrade: u8,
+    base_stats: Stats,
+    lo: u8,
+    hi: u8,
     data: &GameData,
     two_handing: bool,
     world_multiplier: &ExactRational,
     cutoff: &ObjectiveKey,
-) -> Result<bool, String>
-where
-    'a: 'c,
-{
-    let weapon = prepared.weapon;
-    let lo = search.mins[STAT_ARC];
-    let hi = formula_max_stats(search, request, weapon)[STAT_ARC] as u8;
-    if !bleed_curve_nondecreasing(weapon, upgrade, lo, hi, data) {
-        return Ok(false);
-    }
-
-    let mut stats = stats_with_combat(request.current_stats, search.mins);
+) -> Result<bool, String> {
     let mut min_arc_req: Option<u8> = None;
-    let mut max_tie_buff = ExactRational::zero();
-    let mut checked_effects: Vec<[u32; 4]> = Vec::new();
-    let mut effect_floors: Vec<([u32; 4], Option<u8>)> = Vec::new();
-    for choice in choices {
-        let effect: [u32; 4] = primary_effect_key(choice)[5..]
-            .try_into()
-            .expect("four bleed effect fields");
-        let floor = if let Some(pos) = checked_effects.iter().position(|e| *e == effect) {
-            effect_floors[pos].1
-        } else {
-            stats.arc = hi;
-            let max_at_hi =
-                crate::math::exact::exact_bleed(weapon, upgrade, &stats, data, choice.aow)?;
-            let floor = if max_at_hi < cutoff.score {
-                None
-            } else {
-                let mut left = lo;
-                let mut right = hi;
-                while left < right {
-                    let mid = left + (right - left) / 2;
-                    stats.arc = mid;
-                    if crate::math::exact::exact_bleed(weapon, upgrade, &stats, data, choice.aow)?
-                        >= cutoff.score
-                    {
-                        right = mid;
-                    } else {
-                        left = mid + 1;
-                    }
-                }
-                Some(left)
-            };
-            checked_effects.push(effect);
-            effect_floors.push((effect, floor));
-            floor
-        };
-        if let Some(floor) = floor {
+    let mut max_tie_buff: Option<ExactRational> = None;
+    for bucket in buckets {
+        if let Some(floor) =
+            bucket.first_qualifying_arc(&cutoff.score, weapon, upgrade, base_stats, lo, hi, data)?
+        {
             min_arc_req = Some(match min_arc_req {
                 Some(prev) => prev.min(floor),
                 None => floor,
             });
-            let buff = choice_ar_buff(choice, false)?;
-            if buff > max_tie_buff {
-                max_tie_buff = buff;
+            match &mut max_tie_buff {
+                Some(prev) if bucket.max_buff > *prev => *prev = bucket.max_buff.clone(),
+                None => max_tie_buff = Some(bucket.max_buff.clone()),
+                _ => {}
             }
         }
     }
 
-    let Some(arc_req) = min_arc_req else {
+    let (Some(arc_req), Some(max_tie_buff)) = (min_arc_req, max_tie_buff) else {
         return Ok(true);
     };
     let mut mins = search.mins;
@@ -2568,6 +2972,28 @@ where
     if remaining_free > active_cap + inactive_cap {
         return Ok(true);
     }
+
+    // Stage 1: cheap exact AR box bound over [mins', mins' + min(caps, remaining_free')].
+    let mut box_mins = mins.map(u16::from);
+    box_mins[0] = effective_str_for_weapon(request, weapon, mins[0]);
+    let mut box_maxs: [u16; COMBAT_STAT_COUNT] =
+        std::array::from_fn(|i| u16::from(mins[i]) + u16::from(caps[i]).min(remaining_free as u16));
+    box_maxs[0] = box_maxs[0].max(effective_str_for_weapon(request, weapon, box_maxs[0] as u8));
+    let mut local_curve_maxima = std::array::from_fn(|_| std::array::from_fn(|_| None));
+    let upper = crate::math::exact::exact_ar_upper_bound(
+        weapon,
+        upgrade,
+        data,
+        box_mins,
+        box_maxs,
+        &mut local_curve_maxima,
+    )?;
+    let box_base = sum_components(&upper);
+    if (box_base + &max_tie_buff) * world_multiplier < cutoff.ar_total {
+        return Ok(true);
+    }
+
+    // Stage 2: budget-aware integer UCH AR bound.
     let p_min = remaining_free.saturating_sub(inactive_cap);
     let p_max = remaining_free.min(active_cap);
     let Some(base_uch) = uch_ar_base_bound(
@@ -2671,20 +3097,14 @@ where
     let physical_only = matches!(request.objective, OptimizeObjective::MaxPhysicalAr);
     let mut curve_maxima = std::array::from_fn(|_| std::array::from_fn(|_| None));
     let mut buff_upper: Option<ExactRational> = None;
-    let mut local_ar_bounds: Vec<LocalArBound> = if max_ar_obj {
-        vec![LocalArBound::default(); prepared.upgrades.len()]
-    } else {
-        Vec::new()
-    };
-    let mut pre_pruned_upgrades: Vec<bool> = if max_ar_obj {
-        vec![false; prepared.upgrades.len()]
-    } else {
-        Vec::new()
-    };
+    let mut local_ar_bounds: Vec<LocalArBound> = Vec::new();
+    let mut pre_pruned_upgrades: Option<UpgradeFlags> = None;
 
     // For MaxAr / MaxPhysicalAr, run two-stage box -> UCH AR pruning BEFORE buffP or
     // lazy scalar-route compilation so pruned weapons never touch Ash route tables.
     if max_ar_obj && let Some(bound) = current_cutoff {
+        local_ar_bounds.resize(prepared.upgrades.len(), LocalArBound::default());
+        let flags = pre_pruned_upgrades.insert(UpgradeFlags::new(prepared.upgrades.len()));
         let max_buff = compute_unit_max_buff(prepared, aow_indices, physical_only)?;
         let mut any_survives = false;
         let mut prev_pruned = false;
@@ -2711,7 +3131,7 @@ where
                     )
                 })
             {
-                pre_pruned_upgrades[upgrade_idx] = true;
+                flags.set(upgrade_idx);
                 continue;
             }
             let shared_slot = ar_bound_cache.map(|cache| cache.slot(unit.group_idx, upgrade_idx));
@@ -2730,7 +3150,7 @@ where
                 &mut local_ar_bounds[upgrade_idx],
                 shared_slot,
             )? {
-                pre_pruned_upgrades[upgrade_idx] = true;
+                flags.set(upgrade_idx);
                 prev_pruned = true;
             } else {
                 any_survives = true;
@@ -2747,63 +3167,116 @@ where
 
     let mut candidates: Vec<ScoredCandidate> =
         Vec::with_capacity(request.top_k.min(aow_indices.len()));
-    let mut retained_aow_indices: Vec<usize> = aow_indices.to_vec();
-
-    if matches!(group_mode, ResultGroupMode::WeaponOnly)
-        && damage_multiplier_f32 > 0.0
-        && request.objective.scores_ar()
-    {
-        // With the same bleed effect, flat buffs order the shared primary pair independently of stats.
-        let mut best_buffs = HashMap::new();
-        let mut keys = Vec::with_capacity(retained_aow_indices.len());
-        for &index in &retained_aow_indices {
-            let choice = &prepared.aow_choices[index];
-            let bleed_effect: [u32; 4] =
-                if matches!(request.objective, OptimizeObjective::BleedThenAr) {
-                    primary_effect_key(choice)[5..]
-                        .try_into()
-                        .expect("four bleed effect fields")
-                } else {
-                    [0; 4]
-                };
-            let (physical, total) = match choice.aow {
-                Some(ash) => {
-                    let buff = ash.buff_exact();
-                    let total = buff.total.clone()?;
-                    (buff.physical.clone()?, total)
-                }
-                None => (ExactRational::zero(), ExactRational::zero()),
-            };
-            let score = match request.objective {
-                OptimizeObjective::MaxPhysicalAr => physical,
-                OptimizeObjective::BleedThenAr => ExactRational::zero(),
-                _ => total.clone(),
-            };
-            let key = (score, total);
-            best_buffs
-                .entry(bleed_effect)
-                .and_modify(|best: &mut (ExactRational, ExactRational)| {
-                    if key > *best {
-                        *best = key.clone();
-                    }
-                })
-                .or_insert_with(|| key.clone());
-            keys.push((bleed_effect, key));
-        }
-        let mut keys = keys.iter();
-        let original_count = retained_aow_indices.len();
-        retained_aow_indices.retain(|_| {
-            let (effect, key) = keys.next().expect("one key per choice");
-            best_buffs.get(effect) == Some(key)
-        });
+    let mut retained_aow_indices: Vec<usize> = if flat_ar_dominance_applies(group_mode, request) {
+        let original_count = aow_indices.len();
+        let retained = if aow_indices.len() == group.aow_indices.len()
+            && let Some(cell) = group.retained_aow_indices.as_ref()
+        {
+            if let Some(cached) = cell.get() {
+                cached.to_vec()
+            } else {
+                let computed = retain_undominated_flat_ar_aows(prepared, aow_indices, request)?;
+                let _ = cell.set(Arc::from(computed.as_slice()));
+                computed
+            }
+        } else {
+            retain_undominated_flat_ar_aows(prepared, aow_indices, request)?
+        };
         let skipped = group
             .search
             .candidate_count
-            .saturating_mul((original_count - retained_aow_indices.len()) as u64)
+            .saturating_mul((original_count - retained.len()) as u64)
             .saturating_mul(prepared.upgrades.len() as u64);
         progress.advance(skipped, skipped, None)?;
+        retained
+    } else {
+        aow_indices.to_vec()
+    };
+
+    let search_raw_mins = group.search.mins.map(u16::from);
+    let search_raw_maxs: [u16; COMBAT_STAT_COUNT] = std::array::from_fn(|stat| {
+        u16::from(group.search.mins[stat])
+            + u16::from(group.search.maxs[stat] - group.search.mins[stat])
+                .min(group.search.remaining_free)
+    });
+    let search_eff_str_min =
+        effective_str_for_weapon(request, prepared.weapon, group.search.mins[0]);
+    let search_eff_str_max =
+        effective_str_for_weapon(request, prepared.weapon, search_raw_maxs[0] as u8);
+    let search_caps: [u8; COMBAT_STAT_COUNT] =
+        std::array::from_fn(|i| group.search.maxs[i] - group.search.mins[i]);
+    let search_exact_maxs = formula_max_stats(&group.search, request, prepared.weapon);
+    let bleed_lo = search_raw_mins[STAT_ARC] as u8;
+    let bleed_hi = search_exact_maxs[STAT_ARC] as u8;
+    let bleed_dominance = request.objective == OptimizeObjective::BleedThenAr
+        && damage_multiplier_f32 > 0.0
+        && (matches!(group_mode, ResultGroupMode::WeaponOnly) || request.top_k == 1);
+    let bleed_base_stats = stats_with_combat(request.current_stats, group.search.mins);
+
+    // For single-upgrade BleedThenAr searches, check bleed buckets before compiling scalar
+    // routes so dominated or below-cutoff bleed-effect buckets never compile routes or solve DP.
+    let mut pre_bleed_buckets: Option<Vec<BleedEffectBucket<'_>>> = None;
+    if request.objective == OptimizeObjective::BleedThenAr && prepared.upgrades.len() == 1 {
+        let need_buckets = current_cutoff.is_some()
+            || (bleed_dominance && has_multiple_bleed_effects(prepared, &retained_aow_indices));
+        if need_buckets {
+            let mut buckets = build_bleed_effect_buckets(
+                prepared,
+                &retained_aow_indices,
+                prepared.upgrades[0],
+                bleed_base_stats,
+                bleed_lo,
+                bleed_hi,
+                plan.data,
+            )?;
+            let mut drop_mask = vec![false; buckets.len()];
+            if let Some(bound) = current_cutoff {
+                for (dropped, bucket) in drop_mask.iter_mut().zip(&buckets) {
+                    if bucket.max < bound.score {
+                        *dropped = true;
+                    }
+                }
+            }
+            if bleed_dominance {
+                mark_dominated_bleed_buckets(
+                    &mut buckets,
+                    &mut drop_mask,
+                    prepared.weapon,
+                    prepared.upgrades[0],
+                    bleed_base_stats,
+                    bleed_lo,
+                    bleed_hi,
+                    plan.data,
+                )?;
+            }
+            if drop_mask.iter().any(|&d| d) {
+                let mut idx = 0;
+                buckets.retain(|_| {
+                    let keep = !drop_mask[idx];
+                    idx += 1;
+                    keep
+                });
+                let original_count = retained_aow_indices.len();
+                retained_aow_indices.retain(|&aow_idx| {
+                    let effect = bleed_effect_key(&prepared.aow_choices[aow_idx]);
+                    buckets.iter().any(|bucket| bucket.effect == effect)
+                });
+                let skipped = group
+                    .search
+                    .candidate_count
+                    .saturating_mul((original_count - retained_aow_indices.len()) as u64);
+                progress.advance(skipped, skipped, None)?;
+                if retained_aow_indices.is_empty() {
+                    progress.finish()?;
+                    return Ok(Vec::new());
+                }
+            }
+            pre_bleed_buckets = Some(buckets);
+        }
     }
 
+    let has_multi_bleed_routes =
+        bleed_dominance && has_multiple_bleed_effects(prepared, &retained_aow_indices);
     let mut route_sets = Vec::with_capacity(retained_aow_indices.len());
     for aow_idx in retained_aow_indices {
         progress.poll()?;
@@ -2819,21 +3292,8 @@ where
     // Higher upgrades usually score best, so visiting them first lets the weapon-best bound
     // below skip lower levels early. Ranking is a total order, so visit order never changes
     // which candidate wins.
-    // Upgrade-independent parts of the AR and route bounds, computed on first use.
-    let mut route_bound_cache = RouteBoundCache::default();
-    let search_raw_mins = group.search.mins.map(u16::from);
-    let search_raw_maxs: [u16; COMBAT_STAT_COUNT] = std::array::from_fn(|stat| {
-        u16::from(group.search.mins[stat])
-            + u16::from(group.search.maxs[stat] - group.search.mins[stat])
-                .min(group.search.remaining_free)
-    });
-    let search_eff_str_min =
-        effective_str_for_weapon(request, prepared.weapon, group.search.mins[0]);
-    let search_eff_str_max =
-        effective_str_for_weapon(request, prepared.weapon, search_raw_maxs[0] as u8);
-    let search_caps: [u8; COMBAT_STAT_COUNT] =
-        std::array::from_fn(|i| group.search.maxs[i] - group.search.mins[i]);
-    let search_exact_maxs = formula_max_stats(&group.search, request, prepared.weapon);
+    // Upgrade-independent parts of the AR and route bounds, allocated lazily on first use.
+    let mut route_bound_cache: Option<Box<RouteBoundCache<'_>>> = None;
     let search_p_min = usize::from(group.search.min_active_spend());
     let search_p_max = usize::from(group.search.max_active_spend());
     let record_routes = matches!(plan.route_bounds, RangeRouteBounds::Record(_));
@@ -2894,7 +3354,9 @@ where
         if (dominated
             && (matches!(group_mode, ResultGroupMode::WeaponOnly)
                 || dominating_upgrades >= request.top_k))
-            || (max_ar_obj && pre_pruned_upgrades[upgrade_idx])
+            || pre_pruned_upgrades
+                .as_ref()
+                .is_some_and(|flags| flags.get(upgrade_idx))
         {
             let count = group
                 .search
@@ -2919,6 +3381,9 @@ where
                     buff
                 }
             };
+            if local_ar_bounds.is_empty() {
+                local_ar_bounds.resize(prepared.upgrades.len(), LocalArBound::default());
+            }
             let shared_slot = ar_bound_cache.map(|cache| cache.slot(unit.group_idx, upgrade_idx));
             if ar_upgrade_pruned_two_stage(
                 &group.search,
@@ -2943,40 +3408,97 @@ where
                 continue;
             }
         }
-        if let Some(bound) = current_cutoff.max(unit_cutoff(&candidates, group_mode, request.top_k))
-            && request.objective == OptimizeObjective::BleedThenAr
-            && let Some(maximum) = max_bleed(
-                &group.search,
-                request,
-                prepared,
-                route_sets
-                    .iter()
-                    .map(|(aow_idx, _)| &prepared.aow_choices[*aow_idx]),
-                upgrade,
-                plan.data,
-            )?
-            && (maximum < bound.score
-                || (maximum == bound.score
-                    && bleed_tie_ar_pruned(
-                        &group.search,
-                        request,
-                        prepared,
-                        route_sets
-                            .iter()
-                            .map(|(aow_idx, _)| &prepared.aow_choices[*aow_idx]),
+        let mut pruned_bleed_effects: Vec<[u32; 4]> = Vec::new();
+        if request.objective == OptimizeObjective::BleedThenAr {
+            let bound = current_cutoff.max(unit_cutoff(&candidates, group_mode, request.top_k));
+            let need_buckets =
+                pre_bleed_buckets.is_some() || bound.is_some() || has_multi_bleed_routes;
+            if need_buckets {
+                let mut owned_buckets;
+                let buckets: &mut [BleedEffectBucket<'_>] = match pre_bleed_buckets.as_mut() {
+                    Some(existing) => existing.as_mut_slice(),
+                    None => {
+                        let route_aow_indices: Vec<usize> =
+                            route_sets.iter().map(|&(idx, _)| idx).collect();
+                        owned_buckets = build_bleed_effect_buckets(
+                            prepared,
+                            &route_aow_indices,
+                            upgrade,
+                            bleed_base_stats,
+                            bleed_lo,
+                            bleed_hi,
+                            plan.data,
+                        )?;
+                        owned_buckets.as_mut_slice()
+                    }
+                };
+                let mut drop_mask = vec![false; buckets.len()];
+                if let Some(bound) = bound {
+                    for (dropped, bucket) in drop_mask.iter_mut().zip(buckets.iter()) {
+                        if bucket.max < bound.score {
+                            *dropped = true;
+                        }
+                    }
+                }
+                if bleed_dominance {
+                    mark_dominated_bleed_buckets(
+                        buckets,
+                        &mut drop_mask,
+                        prepared.weapon,
                         upgrade,
+                        bleed_base_stats,
+                        bleed_lo,
+                        bleed_hi,
                         plan.data,
-                        two_handing,
-                        &world_multiplier,
-                        bound,
-                    )?))
-        {
-            let count = group
-                .search
-                .candidate_count
-                .saturating_mul(route_sets.len() as u64);
-            progress.advance(count, count, None)?;
-            continue;
+                    )?;
+                }
+                let mut surviving_buckets: Vec<&BleedEffectBucket<'_>> = Vec::new();
+                for (bucket, &dropped) in buckets.iter().zip(&drop_mask) {
+                    if dropped {
+                        pruned_bleed_effects.push(bucket.effect);
+                    } else {
+                        surviving_buckets.push(bucket);
+                    }
+                }
+                if surviving_buckets.is_empty() {
+                    let count = group
+                        .search
+                        .candidate_count
+                        .saturating_mul(route_sets.len() as u64);
+                    progress.advance(count, count, None)?;
+                    continue;
+                }
+                if let Some(bound) = bound {
+                    let maximum = surviving_buckets
+                        .iter()
+                        .map(|bucket| &bucket.max)
+                        .max()
+                        .expect("at least one surviving bleed bucket");
+                    let tie_pruned = *maximum == bound.score
+                        && bleed_tie_ar_pruned_from_buckets(
+                            &group.search,
+                            request,
+                            prepared.weapon,
+                            &surviving_buckets,
+                            upgrade,
+                            bleed_base_stats,
+                            bleed_lo,
+                            bleed_hi,
+                            plan.data,
+                            two_handing,
+                            &world_multiplier,
+                            bound,
+                        )?;
+                    if tie_pruned {
+                        let count = group
+                            .search
+                            .candidate_count
+                            .saturating_mul(route_sets.len() as u64);
+                        progress.advance(count, count, None)?;
+                        continue;
+                    }
+                }
+            }
         }
         let mut pruned_effects: Vec<[u32; 9]> = Vec::new();
         let mut checked_effects: Vec<[u32; 9]> = Vec::new();
@@ -2985,6 +3507,9 @@ where
                 current_cutoff.max(unit_cutoff(&candidates, group_mode, request.top_k))
             && let Some(max_buff) = buff_upper.as_ref()
         {
+            if local_ar_bounds.is_empty() {
+                local_ar_bounds.resize(prepared.upgrades.len(), LocalArBound::default());
+            }
             let shared_slot = ar_bound_cache.map(|cache| cache.slot(unit.group_idx, upgrade_idx));
             for &(aow_idx, _) in &route_sets {
                 let choice = &prepared.aow_choices[aow_idx];
@@ -3020,7 +3545,9 @@ where
             for &(aow_idx, _) in &route_sets {
                 let choice = &prepared.aow_choices[aow_idx];
                 let effect_key = primary_effect_key(choice);
-                if pruned_effects.contains(&effect_key) {
+                if pruned_effects.contains(&effect_key)
+                    || pruned_bleed_effects.contains(&bleed_effect_key(choice))
+                {
                     continue;
                 }
                 if let std::collections::hash_map::Entry::Vacant(entry) =
@@ -3069,6 +3596,15 @@ where
             let effect_key = primary_effect_key(aow_choice);
             if pruned_effects.contains(&effect_key) {
                 upper_keys[position] = Some(UpgradeBound::CannotPlace);
+                progress.advance(
+                    group.search.candidate_count,
+                    group.search.candidate_count,
+                    None,
+                )?;
+                continue;
+            }
+            if pruned_bleed_effects.contains(&bleed_effect_key(aow_choice)) {
+                upper_keys[position] = None;
                 progress.advance(
                     group.search.candidate_count,
                     group.search.candidate_count,
@@ -3175,6 +3711,7 @@ where
                 let below = |(first, full): &RouteBound, threshold: &ExactRational| {
                     (if first_hit { first } else { full }) < threshold
                 };
+                let has_unique_combat = primary.is_some_and(|p| p.exact_unique_combat.is_some());
                 for (route_idx, route) in routes.iter().enumerate() {
                     if let Some(threshold) = prune_below {
                         let key = (group.prepared_idx, aow_idx, upgrade, route_idx);
@@ -3188,72 +3725,99 @@ where
                             continue;
                         }
                         if !record_routes {
-                            // Stage 1: zero-allocation integer box bound for only the needed component.
-                            let box_pruned = match fast_scalar_route_box_bound(
-                                prepared.weapon,
-                                upgrade,
-                                route,
-                                plan.data,
-                                search_raw_mins,
-                                search_raw_maxs,
-                                search_eff_str_min,
-                                search_eff_str_max,
-                                two_handing,
-                                damage_multiplier_f32,
-                                first_hit,
-                                !first_hit,
-                                &mut route_bound_cache.fast,
-                            ) {
-                                Some(fast) => {
-                                    let sel = if first_hit {
-                                        fast.first_hit
-                                    } else {
-                                        fast.full_sequence
-                                    };
-                                    sel.is_some_and(|sb| sb.lt_exact(threshold))
+                            if !has_unique_combat {
+                                let cache = route_bound_cache
+                                    .get_or_insert_with(|| Box::new(RouteBoundCache::default()));
+                                // Stage 1: zero-allocation integer box bound for only the needed component.
+                                let box_pruned = match fast_scalar_route_box_bound(
+                                    prepared.weapon,
+                                    upgrade,
+                                    route,
+                                    plan.data,
+                                    search_raw_mins,
+                                    search_raw_maxs,
+                                    search_eff_str_min,
+                                    search_eff_str_max,
+                                    two_handing,
+                                    damage_multiplier_f32,
+                                    first_hit,
+                                    !first_hit,
+                                    &mut cache.fast,
+                                ) {
+                                    Some(fast) => {
+                                        let sel = if first_hit {
+                                            fast.first_hit
+                                        } else {
+                                            fast.full_sequence
+                                        };
+                                        sel.is_some_and(|sb| sb.lt_exact(threshold))
+                                    }
+                                    None => {
+                                        let bound =
+                                            crate::math::exact::exact_scalar_route_upper_bound_need(
+                                                route,
+                                                prepared.weapon,
+                                                upgrade,
+                                                damage_multiplier_f32,
+                                                plan.data,
+                                                search_raw_mins,
+                                                search_exact_maxs,
+                                                first_hit,
+                                                !first_hit,
+                                                cache,
+                                            )?;
+                                        below(&bound, threshold)
+                                    }
+                                };
+                                if box_pruned {
+                                    pruned = true;
+                                    continue;
                                 }
-                                None => {
-                                    let bound =
-                                        crate::math::exact::exact_scalar_route_upper_bound_need(
-                                            route,
-                                            prepared.weapon,
-                                            upgrade,
-                                            damage_multiplier_f32,
-                                            plan.data,
-                                            search_raw_mins,
-                                            search_exact_maxs,
-                                            first_hit,
-                                            !first_hit,
-                                            &mut route_bound_cache,
-                                        )?;
-                                    below(&bound, threshold)
+                                // Skip UCH when AR/Bleed tie-break Final DP is already cached.
+                                let final_dp_cached = if primary.is_some()
+                                    && let Some(reuse) = reuse
+                                    && let Some(cache_key) = dp_cache_key(
+                                        Some(reuse),
+                                        &group.search,
+                                        group.prepared_idx,
+                                        aow_idx,
+                                        upgrade,
+                                        DpCacheStage::Final {
+                                            route_id: Some(route.route_id.clone()),
+                                            allowed: true,
+                                        },
+                                    ) {
+                                    reuse.cached(&cache_key)?.is_some()
+                                } else {
+                                    false
+                                };
+                                // Stage 2: budget-aware integer UCH route upper bound.
+                                if !final_dp_cached
+                                    && let Some(uch) = uch_route_upper_bound(
+                                        route,
+                                        prepared.weapon,
+                                        upgrade,
+                                        plan.data,
+                                        group.search.mins,
+                                        search_caps,
+                                        group.search.active,
+                                        uch_route_p_min,
+                                        search_p_max,
+                                        two_handing,
+                                        first_hit,
+                                        damage_multiplier_f32,
+                                    )
+                                    && uch.lt_exact(threshold)
+                                {
+                                    pruned = true;
+                                    continue;
                                 }
-                            };
-                            if box_pruned {
-                                pruned = true;
-                                continue;
-                            }
-                            // Stage 2: budget-aware integer UCH route upper bound.
-                            if let Some(uch) = uch_route_upper_bound(
-                                route,
-                                prepared.weapon,
-                                upgrade,
-                                plan.data,
-                                group.search.mins,
-                                search_caps,
-                                group.search.active,
-                                uch_route_p_min,
-                                search_p_max,
-                                two_handing,
-                                first_hit,
-                                damage_multiplier_f32,
-                            ) && uch.lt_exact(threshold)
-                            {
-                                pruned = true;
-                                continue;
                             }
                         } else {
                             // Recording bounds valid for all lower levels (p_min = 0 for UCH).
+                            // Never store a single-point eval for unique combat.
+                            let cache = route_bound_cache
+                                .get_or_insert_with(|| Box::new(RouteBoundCache::default()));
                             let mut bound = match fast_scalar_route_box_bound(
                                 prepared.weapon,
                                 upgrade,
@@ -3267,7 +3831,7 @@ where
                                 damage_multiplier_f32,
                                 true,
                                 true,
-                                &mut route_bound_cache.fast,
+                                &mut cache.fast,
                             ) {
                                 Some(fast) => (
                                     fast.first_hit.expect("requested first_hit").to_exact(),
@@ -3283,11 +3847,12 @@ where
                                     plan.data,
                                     search_raw_mins,
                                     search_exact_maxs,
-                                    &mut route_bound_cache,
+                                    cache,
                                 )?,
                             };
                             let mut prune = below(&bound, threshold);
                             if !prune
+                                && !has_unique_combat
                                 && let Some(uch) = uch_route_upper_bound(
                                     route,
                                     prepared.weapon,
@@ -3720,24 +4285,42 @@ fn prepare_primary_allocations<P: SearchProgress>(
         (preparation, solved)
     };
     let single_spend = search.min_active_spend() == search.max_active_spend();
-    let best_combat = if single_spend && solved.ranks().is_empty() {
+    let (best_combat, unique_spent) = if single_spend && solved.ranks().is_empty() {
         let spent = search.min_active_spend();
         let mut combat = solved.combat()[usize::from(spent)]
             .ok_or_else(|| "stat optimizer could not satisfy the stat budget".to_string())?;
         fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
-        combat
+        (combat, Some(spent))
     } else {
-        let (_, std::cmp::Reverse(best_combat)) = (search.min_active_spend()
-            ..=search.max_active_spend())
-            .filter_map(|spent| {
-                let rank = solved.ranks()[usize::from(spent)]?;
-                let mut combat = solved.combat()[usize::from(spent)]?;
-                fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
-                Some((rank, std::cmp::Reverse(combat)))
-            })
-            .max()
-            .ok_or_else(|| "stat optimizer could not satisfy the stat budget".to_string())?;
-        best_combat
+        let mut best: Option<(usize, u16, [u8; COMBAT_STAT_COUNT], bool)> = None;
+        for spent in search.min_active_spend()..=search.max_active_spend() {
+            progress.poll()?;
+            let Some(rank) = solved.ranks()[usize::from(spent)] else {
+                continue;
+            };
+            let Some(mut combat) = solved.combat()[usize::from(spent)] else {
+                continue;
+            };
+            fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
+            match best {
+                None => best = Some((rank, spent, combat, false)),
+                Some((best_rank, _, _, _)) if rank > best_rank => {
+                    best = Some((rank, spent, combat, false));
+                }
+                Some((best_rank, best_spent, best_combat, _)) if rank == best_rank => {
+                    let winner_combat = if combat < best_combat {
+                        combat
+                    } else {
+                        best_combat
+                    };
+                    best = Some((best_rank, best_spent, winner_combat, true));
+                }
+                _ => {}
+            }
+        }
+        let (_, spent, combat, tied) =
+            best.ok_or_else(|| "stat optimizer could not satisfy the stat budget".to_string())?;
+        (combat, (!tied).then_some(spent))
     };
     let best_primary = Some(evaluate_allocation_with_formulas(
         best_combat,
@@ -3750,18 +4333,19 @@ fn prepare_primary_allocations<P: SearchProgress>(
         Some(&preparation.ar_formula),
         None,
     )?);
-    let (additions, ranks) = solved.into_shared_parts();
-    let exact_unique_combat = if single_spend && ranks.is_empty() {
-        let spent = search.min_active_spend();
-        let active_stats = (0..COMBAT_STAT_COUNT)
-            .filter(|&stat_idx| search.active[stat_idx])
-            .collect::<Vec<_>>();
-        unique_primary_combat(search, &additions, &active_stats, spent).map(|mut combat| {
-            fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
-            combat
-        })
+    let (additions, _ranks) = solved.into_shared_parts();
+    let exact_unique_combat = if search.remaining_free == 0 {
+        None
+    } else if let Some(spent) = unique_spent {
+        let (active_stats, active_len) = collect_active_stats(search.active);
+        unique_primary_combat(search, &additions, &active_stats[..active_len], spent).map(
+            |mut combat| {
+                fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
+                combat
+            },
+        )
     } else {
-        exact_unique_primary_allocation(search, progress, &ranks, &additions)?
+        None
     };
     let (base, values) = match Arc::try_unwrap(preparation) {
         Ok(preparation) => (preparation.base, preparation.values),
@@ -3776,6 +4360,18 @@ fn prepare_primary_allocations<P: SearchProgress>(
     })
 }
 
+fn collect_active_stats(active: [bool; COMBAT_STAT_COUNT]) -> ([usize; COMBAT_STAT_COUNT], usize) {
+    let mut out = [0_usize; COMBAT_STAT_COUNT];
+    let mut len = 0;
+    for (stat_idx, &is_active) in active.iter().enumerate() {
+        if is_active {
+            out[len] = stat_idx;
+            len += 1;
+        }
+    }
+    (out, len)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn exact_unique_primary_allocation<P: SearchProgress>(
     search: &RelevantStatSearch,
@@ -3786,9 +4382,7 @@ fn exact_unique_primary_allocation<P: SearchProgress>(
     if search.remaining_free == 0 {
         return Ok(None);
     }
-    let active_stats = (0..COMBAT_STAT_COUNT)
-        .filter(|&stat_idx| search.active[stat_idx])
-        .collect::<Vec<_>>();
+    let (active_stats, active_len) = collect_active_stats(search.active);
 
     let mut best = None;
     for spent in search.min_active_spend()..=search.max_active_spend() {
@@ -3808,7 +4402,9 @@ fn exact_unique_primary_allocation<P: SearchProgress>(
     let Some((_, spent, false)) = best else {
         return Ok(None);
     };
-    let Some(mut combat) = unique_primary_combat(search, additions, &active_stats, spent) else {
+    let Some(mut combat) =
+        unique_primary_combat(search, additions, &active_stats[..active_len], spent)
+    else {
         return Ok(None);
     };
     fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
@@ -4057,16 +4653,18 @@ where
         let single_spend = search.min_active_spend() == search.max_active_spend();
         let unique_combat = if single_spend && solved.ranks().is_empty() {
             let spent = search.min_active_spend();
-            let active_stats = (0..COMBAT_STAT_COUNT)
-                .filter(|&stat_idx| search.active[stat_idx])
-                .collect::<Vec<_>>();
+            let (active_stats, active_len) = collect_active_stats(search.active);
             solved.combat()[usize::from(spent)].and_then(|_| {
-                unique_primary_combat(search, solved.additions(), &active_stats, spent).map(
-                    |mut combat| {
-                        fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
-                        combat
-                    },
+                unique_primary_combat(
+                    search,
+                    solved.additions(),
+                    &active_stats[..active_len],
+                    spent,
                 )
+                .map(|mut combat| {
+                    fill_inactive_stats(search, &mut combat, search.remaining_free - spent);
+                    combat
+                })
             })
         } else {
             exact_unique_primary_allocation(search, progress, solved.ranks(), solved.additions())?
@@ -5388,6 +5986,277 @@ mod dominance_tests {
         assert!(!weapon_ar_dominance_inputs_nonnegative(
             &weapon, &data, mins, maxima, false
         ));
+    }
+
+    fn samurai_request(objective: OptimizeObjective) -> OptimizeRequest {
+        OptimizeRequest {
+            class_name: "Samurai".to_string(),
+            character_level: 14,
+            current_stats: Stats {
+                vig: 12,
+                mnd: 11,
+                end: 13,
+                str: 12,
+                dex: 15,
+                int: 9,
+                fai: 8,
+                arc: 8,
+            },
+            min_combat_stats: [0, 0, 0, 0, 0],
+            locked_combat_stats: [None, None, None, None, None],
+            standard_max_upgrade: 0,
+            somber_max_upgrade: 0,
+            exact_upgrade: true,
+            two_handing: false,
+            dlc_scaling: false,
+            scadutree_level: 0,
+            weapon_name: Some("Uchigatana".to_string()),
+            affinity: Some("Blood".to_string()),
+            aow_name: None,
+            weapon_type_key: None,
+            somber_filter: SomberFilter::All,
+            filters: Vec::new(),
+            result_grouping: ResultGrouping::Loadout,
+            objective,
+            top_k: 1,
+            requirements: SearchRequirements::default(),
+        }
+    }
+
+    #[test]
+    fn loadout_top_k_one_dominance_matches_exhaustive() {
+        let data = load_embedded_game_profile(VANILLA_PROFILE_ID).expect("vanilla");
+        let cases = [
+            (OptimizeObjective::MaxAr, None, 14),
+            (OptimizeObjective::MaxPhysicalAr, None, 14),
+            (OptimizeObjective::BleedThenAr, None, 16),
+            (OptimizeObjective::MaxAr, Some(50), 16),
+        ];
+        for (objective, min_bleed_buildup, level) in cases {
+            let mut request = samurai_request(objective);
+            request.character_level = level;
+            request.requirements.min_bleed_buildup = min_bleed_buildup;
+            let plan = prepare_search(&request, &data).expect("prepare");
+            let group_mode = result_group_mode(&request);
+            assert_eq!(group_mode, ResultGroupMode::Loadout);
+
+            let total = plan.estimate().combinations;
+            let mut dp_progress = SerialSearchProgress::new(total, 0, |_| {}, || true);
+            let dp = score_serial(
+                &plan,
+                &plan.serial_work_units,
+                group_mode,
+                &mut dp_progress,
+                None,
+            )
+            .expect("dp search");
+
+            let mut ex_progress = SerialSearchProgress::new(total, 0, |_| {}, || true);
+            let mut exhaustive = Vec::new();
+            for &unit in &plan.serial_work_units {
+                let rows = search_work_unit_exhaustive(&plan, unit, group_mode, &mut ex_progress)
+                    .expect("exhaustive search");
+                for row in rows {
+                    if could_enter_scored_top_k(&exhaustive, &row, request.top_k) {
+                        push_scored_top_k(
+                            &mut exhaustive,
+                            row,
+                            &plan.weapons,
+                            group_mode,
+                            request.top_k,
+                        );
+                    }
+                }
+            }
+            assert_eq!(
+                dp.len(),
+                exhaustive.len(),
+                "objective={objective:?} min_bleed={min_bleed_buildup:?}"
+            );
+            for (got, want) in dp.iter().zip(&exhaustive) {
+                assert_eq!(got.key, want.key);
+                assert_eq!(got.stats, want.stats);
+                assert_eq!(got.upgrade, want.upgrade);
+                assert_eq!(got.aow_idx, want.aow_idx);
+                assert_eq!(got.route_id, want.route_id);
+            }
+        }
+    }
+
+    #[test]
+    fn bleed_arc_table_handles_non_monotone_curve_and_strict_dominance() {
+        let rat = |n: i64| ExactRational::from_integer(BigInt::from(n));
+        // Synthetic non-monotone bleed curve: dips from 80 down to 40, then rises to 90.
+        let non_mono = BleedArcTable {
+            lo: 10,
+            values: vec![rat(50), rat(80), rat(40), rat(60), rat(90)],
+            max: rat(90),
+        };
+        assert_eq!(non_mono.max, rat(90));
+        // First ARC reaching 60 is 11 (value 80), even though ARC 12 dips below 60.
+        assert_eq!(non_mono.first_qualifying_arc(&rat(60)), Some(11));
+        assert_eq!(non_mono.first_qualifying_arc(&rat(85)), Some(14));
+        assert_eq!(non_mono.first_qualifying_arc(&rat(91)), None);
+
+        // Rival ties at index 0 (50 == 50) and is strictly greater elsewhere, with smaller buff:
+        // must NOT dominate because index 0 ties on bleed and loses on AR buff.
+        let tied_low_buff = BleedArcTable {
+            lo: 10,
+            values: vec![rat(50), rat(85), rat(45), rat(65), rat(95)],
+            max: rat(95),
+        };
+        assert!(!tied_low_buff.dominates(&non_mono, &rat(0), &rat(5)));
+        // Same table WITH strictly greater buff DOES dominate.
+        assert!(tied_low_buff.dominates(&non_mono, &rat(6), &rat(5)));
+        // Same table WITH equal buff does NOT strictly dominate (preserves tie-breaking).
+        assert!(!tied_low_buff.dominates(&non_mono, &rat(5), &rat(5)));
+
+        // Strictly greater at EVERY ARC index dominates regardless of buff.
+        let strictly_higher_all = BleedArcTable {
+            lo: 10,
+            values: vec![rat(51), rat(81), rat(41), rat(61), rat(91)],
+            max: rat(91),
+        };
+        assert!(strictly_higher_all.dominates(&non_mono, &rat(0), &rat(100)));
+    }
+
+    #[test]
+    fn fused_prepare_primary_allocations_detects_unique_vs_tied_rank_and_spend() {
+        let data = load_embedded_game_profile(VANILLA_PROFILE_ID).expect("vanilla");
+        // Unique winner: locked to single stat spend on Uchigatana with 1 free point into DEX.
+        let mut unique_req = samurai_request(OptimizeObjective::MaxAr);
+        unique_req.character_level = 10;
+        unique_req.affinity = Some("Keen".to_string());
+        let unique_plan = prepare_search(&unique_req, &data).expect("unique plan");
+        let unique_group = &unique_plan.groups[0];
+        let unique_prepared = &unique_plan.weapons[unique_group.prepared_idx];
+        let mut progress = SerialSearchProgress::new(1, 0, |_| {}, || true);
+        let primary = prepare_primary_allocations(
+            &unique_group.search,
+            &unique_group.search,
+            &unique_req,
+            unique_prepared,
+            &unique_prepared.aow_choices[unique_group.aow_indices[0]],
+            unique_prepared.upgrades[0],
+            &data,
+            &mut progress,
+            unique_group.prepared_idx,
+            unique_group.aow_indices[0],
+            None,
+        )
+        .expect("unique primary");
+        assert!(primary.exact_unique_combat.is_some());
+
+        // Tied rank across spends: zero-scaling-gain BleedThenAr where multiple spends tie.
+        let mut tied_req = samurai_request(OptimizeObjective::BleedThenAr);
+        tied_req.character_level = 10;
+        tied_req.affinity = Some("Standard".to_string());
+        let tied_plan = prepare_search(&tied_req, &data).expect("tied plan");
+        let tied_group = &tied_plan.groups[0];
+        let tied_prepared = &tied_plan.weapons[tied_group.prepared_idx];
+        let mut progress = SerialSearchProgress::new(1, 0, |_| {}, || true);
+        let tied_primary = prepare_primary_allocations(
+            &tied_group.search,
+            &tied_group.search,
+            &tied_req,
+            tied_prepared,
+            &tied_prepared.aow_choices[tied_group.aow_indices[0]],
+            tied_prepared.upgrades[0],
+            &data,
+            &mut progress,
+            tied_group.prepared_idx,
+            tied_group.aow_indices[0],
+            None,
+        )
+        .expect("tied primary");
+        // Verify `exact_unique_combat` matches exact uniqueness semantics via brute check.
+        let mut best_key = None;
+        let mut best_count = 0_usize;
+        let mut combat = tied_group.search.mins;
+        tied_group.search.visit(&mut combat, |c| {
+            let eval = evaluate_objective_allocation(
+                *c,
+                &tied_req,
+                tied_prepared,
+                &tied_prepared.aow_choices[tied_group.aow_indices[0]],
+                tied_prepared.upgrades[0],
+                None,
+                &data,
+            )
+            .expect("eval");
+            let pair = (eval.key.score, eval.key.ar_total);
+            match &best_key {
+                None => {
+                    best_key = Some(pair);
+                    best_count = 1;
+                }
+                Some(best) if pair > *best => {
+                    best_key = Some(pair);
+                    best_count = 1;
+                }
+                Some(best) if pair == *best => best_count += 1,
+                _ => {}
+            }
+            true
+        });
+        assert_eq!(tied_primary.exact_unique_combat.is_some(), best_count == 1);
+
+        // Synthetic tied-rank vs tied-spend check on `exact_unique_primary_allocation`.
+        let mut search = tied_group.search;
+        search.active = [true, true, false, false, false];
+        search.mins = [10, 10, 10, 10, 10];
+        search.maxs = [12, 12, 12, 12, 12];
+        search.remaining_free = 2;
+        let unique_additions = DpAdditions::from(std::array::from_fn(|i| {
+            if i == 0 || i == 1 {
+                StatAdditions::Mask(vec![0b001, 0b010, 0b100])
+            } else {
+                StatAdditions::Empty
+            }
+        }));
+        let tied_spend_ranks = vec![Some(5), Some(5), Some(3)];
+        let mut progress = SerialSearchProgress::new(1, 0, |_| {}, || true);
+        assert_eq!(
+            exact_unique_primary_allocation(
+                &search,
+                &mut progress,
+                &tied_spend_ranks,
+                &unique_additions
+            )
+            .expect("tied spend"),
+            None
+        );
+    }
+
+    #[test]
+    fn single_schedule_plan_matches_dual_schedule() {
+        let data = load_embedded_game_profile(VANILLA_PROFILE_ID).expect("vanilla");
+        let request = samurai_request(OptimizeObjective::MaxAr);
+        let baseline_plan = prepare_search(&request, &data).expect("prepare");
+        let baseline = score_prepared_erased(&baseline_plan, 0, &|| true, &mut |_| {}, None)
+            .expect("baseline score");
+
+        let mut serial_only = prepare_search(&request, &data).expect("prepare serial-only");
+        serial_only.fine_work_units.clear();
+        let serial_out = score_prepared_erased(&serial_only, 0, &|| true, &mut |_| {}, None)
+            .expect("serial-only score");
+        assert_eq!(serial_out.len(), baseline.len());
+        for (got, want) in serial_out.iter().zip(&baseline) {
+            assert_eq!(got.key, want.key);
+            assert_eq!(got.stats, want.stats);
+            assert_eq!(got.aow_idx, want.aow_idx);
+        }
+
+        let mut fine_only = prepare_search(&request, &data).expect("prepare fine-only");
+        fine_only.serial_work_units.clear();
+        let fine_out = score_prepared_erased(&fine_only, 0, &|| true, &mut |_| {}, None)
+            .expect("fine-only score");
+        assert_eq!(fine_out.len(), baseline.len());
+        for (got, want) in fine_out.iter().zip(&baseline) {
+            assert_eq!(got.key, want.key);
+            assert_eq!(got.stats, want.stats);
+            assert_eq!(got.aow_idx, want.aow_idx);
+        }
     }
 }
 

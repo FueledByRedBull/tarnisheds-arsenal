@@ -1454,4 +1454,254 @@ theorem greedy_seg_cap_neg_dy_optimal
     have ht_le := hmul _ _ ht1
     exact ⟨ht_le, intDivCeil_mono hdxInt ht_le⟩
 
+/-! ## 11. Wave 1 dominance: `K = 1` flat-buff dominance and non-monotone bleed ARC tables -/
+
+/-- Strict lexicographic order on a primary `(score, ar_total)` pair. -/
+def PairLt (p q : Int × Int) : Prop :=
+  p.1 < q.1 ∨ (p.1 = q.1 ∧ p.2 < q.2)
+
+/-- Weak lexicographic order on a primary `(score, ar_total)` pair. -/
+def PairLe (p q : Int × Int) : Prop :=
+  p = q ∨ PairLt p q
+
+private theorem pairLt_trans {p q r : Int × Int}
+    (hpq : PairLt p q) (hqr : PairLt q r) : PairLt p r := by
+  rcases hpq with h1 | ⟨he1, h2⟩ <;> rcases hqr with h3 | ⟨he2, h4⟩
+  · exact Or.inl (Int.lt_trans h1 h3)
+  · exact Or.inl (by omega)
+  · exact Or.inl (by omega)
+  · exact Or.inr ⟨he1.trans he2, Int.lt_trans h2 h4⟩
+
+private theorem pairLt_of_pairLt_of_pairLe {p q r : Int × Int}
+    (hpq : PairLt p q) (hqr : PairLe q r) : PairLt p r := by
+  rcases hqr with rfl | hlt
+  · exact hpq
+  · exact pairLt_trans hpq hlt
+
+private theorem pairLt_irrefl (p : Int × Int) : ¬ PairLt p p := by
+  rintro (h | ⟨_, h⟩) <;> exact Int.lt_irrefl _ h
+
+private theorem pairLt_scale_add_left (worldMult : Int) (base bA bB : Int × Int)
+    (hPos : 0 < worldMult) (hBuff : PairLt bA bB) :
+    PairLt
+      (worldMult * base.1 + worldMult * bA.1, worldMult * base.2 + worldMult * bA.2)
+      (worldMult * base.1 + worldMult * bB.1, worldMult * base.2 + worldMult * bB.2) := by
+  rcases hBuff with h1 | ⟨he1, h2⟩
+  · left
+    exact Int.add_lt_add_left (Int.mul_lt_mul_of_pos_left h1 hPos) _
+  · right
+    refine ⟨?_, ?_⟩
+    · simp [he1]
+    · exact Int.add_lt_add_left (Int.mul_lt_mul_of_pos_left h2 hPos) _
+
+/-- Exact `K = 1` Loadout / `WeaponOnly` flat-buff dominance:
+    for positive world multiplier `worldMult > 0`, any base weapon pair `base : α → Int × Int`
+    (representing `(score_base, ar_total_base)` for `MaxAr`/`MaxPhysicalAr`, or
+    `(bleed, ar_total_base)` with zero first buff component for `BleedThenAr`, where scaling
+    `bleed` by `worldMult > 0` is an order-preserving embedding), and two flat
+    additive buffs `bA, bB` with `PairLt bA bB`:
+    1. At every allocation `v`, the scaled primary pair of Ash A is strictly less than Ash B's.
+    2. For every feasible `vA`, there exists a feasible witness `vB` (`vA` itself) beating it.
+    3. For every feasible `vA` and any `optB` with `PairLe (pairB vA) optB` (e.g., Ash B's optimum
+       over `D`), `pairA vA` is strictly less than `optB`, so Ash A can neither win `K = 1` nor
+       tie Ash B on the primary pair to reach secondary tie-breakers. -/
+theorem k1_loadout_flat_buff_dominates {α : Type}
+    (worldMult : Int) (base : α → Int × Int) (bA bB : Int × Int) (D : α → Prop)
+    (hPos : 0 < worldMult)
+    (hBuff : PairLt bA bB) :
+    let pairA (v : α) : Int × Int :=
+      (worldMult * (base v).1 + worldMult * bA.1, worldMult * (base v).2 + worldMult * bA.2)
+    let pairB (v : α) : Int × Int :=
+      (worldMult * (base v).1 + worldMult * bB.1, worldMult * (base v).2 + worldMult * bB.2)
+    (∀ v : α, PairLt (pairA v) (pairB v)) ∧
+    (∀ vA : α, D vA → ∃ vB : α, D vB ∧ PairLt (pairA vA) (pairB vB)) ∧
+    (∀ vA : α, D vA → ∀ optB : Int × Int, PairLe (pairB vA) optB → PairLt (pairA vA) optB) := by
+  dsimp only
+  have hPoint : ∀ v : α,
+      PairLt
+        (worldMult * (base v).1 + worldMult * bA.1, worldMult * (base v).2 + worldMult * bA.2)
+        (worldMult * (base v).1 + worldMult * bB.1, worldMult * (base v).2 + worldMult * bB.2) :=
+    fun v => pairLt_scale_add_left worldMult (base v) bA bB hPos hBuff
+  refine ⟨hPoint, ?_, ?_⟩
+  · intro vA hvA
+    exact ⟨vA, hvA, hPoint vA⟩
+  · intro vA _ optB hOpt
+    exact pairLt_of_pairLt_of_pairLe (hPoint vA) hOpt
+
+/-- Companion `min_bleed` same-floor dominance safety: when Ash A and Ash B share the exact
+    same feasibility predicate `P` (e.g., identical `min_bleed` ARC-floor domain
+    `D' v := D v ∧ P v` as guaranteed by `split_by_bleed_floor` within one `PreparedWeapon`),
+    every feasible allocation `v` for Ash A is also feasible for Ash B and strictly dominated
+    at `v`. Hence no feasible `vA` for Ash A can achieve the `K = 1` optimum on `D'`. -/
+theorem k1_min_bleed_same_floor_safe {α : Type}
+    (worldMult : Int) (base : α → Int × Int) (bA bB : Int × Int)
+    (D P : α → Prop)
+    (hPos : 0 < worldMult)
+    (hBuff : PairLt bA bB) :
+    let D' (v : α) : Prop := D v ∧ P v
+    let pairA (v : α) : Int × Int :=
+      (worldMult * (base v).1 + worldMult * bA.1, worldMult * (base v).2 + worldMult * bA.2)
+    let pairB (v : α) : Int × Int :=
+      (worldMult * (base v).1 + worldMult * bB.1, worldMult * (base v).2 + worldMult * bB.2)
+    (∀ v : α, D' v → D' v ∧ PairLt (pairA v) (pairB v)) ∧
+    ¬ ∃ vA : α, D' vA ∧ (∀ vB : α, D' vB → PairLe (pairB vB) (pairA vA)) := by
+  dsimp only
+  have hPoint : ∀ v : α,
+      PairLt
+        (worldMult * (base v).1 + worldMult * bA.1, worldMult * (base v).2 + worldMult * bA.2)
+        (worldMult * (base v).1 + worldMult * bB.1, worldMult * (base v).2 + worldMult * bB.2) :=
+    fun v => pairLt_scale_add_left worldMult (base v) bA bB hPos hBuff
+  refine ⟨fun v hv => ⟨hv, hPoint v⟩, ?_⟩
+  rintro ⟨vA, hvA, hMax⟩
+  exact pairLt_irrefl _ (pairLt_of_pairLt_of_pairLe (hPoint vA) (hMax vA hvA))
+
+private def intervalMaxAux (f : Nat → Int) (lo : Nat) : Nat → Int
+  | 0 => f lo
+  | k + 1 => max (intervalMaxAux f lo k) (f (lo + k + 1))
+
+/-- Maximum of an arbitrary (not necessarily monotone) curve `f : Nat → Int` over `[lo, hi]`.
+    When `hi < lo`, evaluates to `f lo`. -/
+def intervalMax (f : Nat → Int) (lo hi : Nat) : Int :=
+  intervalMaxAux f lo (hi - lo)
+
+private theorem intervalMaxAux_ge (f : Nat → Int) (lo k : Nat) :
+    ∀ a : Nat, lo ≤ a → a ≤ lo + k → f a ≤ intervalMaxAux f lo k := by
+  induction k with
+  | zero =>
+    intro a h1 h2
+    have ha : a = lo := by omega
+    subst ha
+    exact Int.le_refl _
+  | succ k' ih =>
+    intro a h1 h2
+    simp only [intervalMaxAux]
+    by_cases hle : a ≤ lo + k'
+    · have := ih a h1 hle
+      omega
+    · have ha : a = lo + k' + 1 := by omega
+      subst ha
+      omega
+
+private theorem intervalMaxAux_attained (f : Nat → Int) (lo k : Nat) :
+    ∃ aStar : Nat, lo ≤ aStar ∧ aStar ≤ lo + k ∧ intervalMaxAux f lo k = f aStar := by
+  induction k with
+  | zero =>
+    exact ⟨lo, Nat.le_refl _, Nat.le_refl _, rfl⟩
+  | succ k' ih =>
+    obtain ⟨aStar, h1, h2, heq⟩ := ih
+    simp only [intervalMaxAux]
+    by_cases hle : f (lo + k' + 1) ≤ intervalMaxAux f lo k'
+    · refine ⟨aStar, h1, by omega, ?_⟩
+      omega
+    · refine ⟨lo + k' + 1, by omega, by omega, ?_⟩
+      omega
+
+/-- Exact interval maximum soundness on arbitrary (not necessarily monotone) curves `f : Nat → Int`:
+    for `lo ≤ hi`, `intervalMax f lo hi` upper-bounds `f a` for every `a ∈ [lo, hi]` and is
+    attained at some `aStar ∈ [lo, hi]`. -/
+theorem bleed_arc_interval_max_dominates
+    (f : Nat → Int) (lo hi : Nat) (hLoHi : lo ≤ hi) :
+    (∀ a : Nat, lo ≤ a → a ≤ hi → f a ≤ intervalMax f lo hi) ∧
+    (∃ aStar : Nat, lo ≤ aStar ∧ aStar ≤ hi ∧ intervalMax f lo hi = f aStar) := by
+  unfold intervalMax
+  have hAdd : lo + (hi - lo) = hi := by omega
+  constructor
+  · intro a h1 h2
+    exact intervalMaxAux_ge f lo (hi - lo) a h1 (by omega)
+  · obtain ⟨aStar, h1, h2, heq⟩ := intervalMaxAux_attained f lo (hi - lo)
+    exact ⟨aStar, h1, by omega, heq⟩
+
+/-- Pointwise bleed-effect dominance over `[lo, hi]` for arbitrary (possibly non-monotone)
+    bleed curves: if `fA a ≤ fB a` on `[lo, hi]`, `0 < worldMult`, and either `fA a < fB a`
+    everywhere on `[lo, hi]` or `buffA < buffB`, then `(fA a, worldMult * (arBase + buffA))`
+    is strictly lexicographically less than `(fB a, worldMult * (arBase + buffB))` for every
+    `a ∈ [lo, hi]` and every `arBase : Int`. -/
+theorem bleed_effect_pointwise_dominates
+    (fA fB : Nat → Int) (lo hi : Nat) (worldMult buffA buffB : Int)
+    (hPos : 0 < worldMult)
+    (hLe : ∀ a : Nat, lo ≤ a → a ≤ hi → fA a ≤ fB a)
+    (hStrict : (∀ a : Nat, lo ≤ a → a ≤ hi → fA a < fB a) ∨ buffA < buffB) :
+    ∀ (a : Nat) (arBase : Int), lo ≤ a → a ≤ hi →
+      PairLt (fA a, worldMult * (arBase + buffA)) (fB a, worldMult * (arBase + buffB)) := by
+  intro a arBase h1 h2
+  rcases hStrict with hF | hB
+  · exact Or.inl (hF a h1 h2)
+  · have hle_a := hLe a h1 h2
+    rcases Int.lt_or_eq_of_le hle_a with hlt | heq
+    · exact Or.inl hlt
+    · right
+      refine ⟨heq, ?_⟩
+      exact Int.mul_lt_mul_of_pos_left (Int.add_lt_add_left hB arBase) hPos
+
+private def firstQualifyingArcAux (f : Nat → Int) (cutoff : Int) (cur : Nat) : Nat → Option Nat
+  | 0 => none
+  | count + 1 =>
+    if cutoff ≤ f cur then
+      some cur
+    else
+      firstQualifyingArcAux f cutoff (cur + 1) count
+
+/-- Smallest ARC level `a ∈ [lo, hi]` with `cutoff ≤ f a` on an arbitrary (not necessarily
+    monotone) curve `f : Nat → Int`, or `none` if no level in `[lo, hi]` meets `cutoff`. -/
+def firstQualifyingArc (f : Nat → Int) (lo hi : Nat) (cutoff : Int) : Option Nat :=
+  if lo ≤ hi then
+    firstQualifyingArcAux f cutoff lo (hi - lo + 1)
+  else
+    none
+
+private theorem firstQualifyingArcAux_some (f : Nat → Int) (cutoff : Int) :
+    ∀ (count cur arcReq : Nat),
+      firstQualifyingArcAux f cutoff cur count = some arcReq →
+      cur ≤ arcReq ∧ arcReq < cur + count ∧ cutoff ≤ f arcReq ∧
+        ∀ a : Nat, cur ≤ a → a < arcReq → f a < cutoff
+  | 0, _, _, h => by simp [firstQualifyingArcAux] at h
+  | count + 1, cur, arcReq, h => by
+    simp only [firstQualifyingArcAux] at h
+    by_cases hc : cutoff ≤ f cur
+    · simp only [hc, ↓reduceIte, Option.some.injEq] at h
+      subst h
+      exact ⟨Nat.le_refl _, by omega, hc, fun a h1 h2 => by omega⟩
+    · simp only [hc, ↓reduceIte] at h
+      obtain ⟨h1, h2, h3, h4⟩ := firstQualifyingArcAux_some f cutoff count (cur + 1) arcReq h
+      refine ⟨by omega, by omega, h3, fun a ha1 ha2 => ?_⟩
+      by_cases heq : a = cur
+      · subst heq; omega
+      · exact h4 a (by omega) ha2
+
+private theorem firstQualifyingArcAux_none (f : Nat → Int) (cutoff : Int) :
+    ∀ (count cur : Nat),
+      firstQualifyingArcAux f cutoff cur count = none →
+      ∀ a : Nat, cur ≤ a → a < cur + count → f a < cutoff
+  | 0, _, _, a, h1, h2 => by omega
+  | count + 1, cur, h, a, ha1, ha2 => by
+    simp only [firstQualifyingArcAux] at h
+    by_cases hc : cutoff ≤ f cur
+    · simp [hc] at h
+    · simp only [hc, ↓reduceIte] at h
+      by_cases heq : a = cur
+      · subst heq; omega
+      · exact firstQualifyingArcAux_none f cutoff count (cur + 1) h a (by omega) (by omega)
+
+/-- Soundness of `firstQualifyingArc` on arbitrary (possibly non-monotone) bleed curves:
+    - If it returns `some arcReq`, then `arcReq ∈ [lo, hi]`, `cutoff ≤ f arcReq`, and every
+      strictly lower `a ∈ [lo, arcReq)` has `f a < cutoff` (so raising `mins[STAT_ARC]` to
+      `max(mins[STAT_ARC], arcReq)` is exact).
+    - If it returns `none`, then every `a ∈ [lo, hi]` has `f a < cutoff` (so pruning the
+      branch is exact). -/
+theorem bleed_arc_first_qualifying_sound
+    (f : Nat → Int) (lo hi : Nat) (cutoff : Int) (hLoHi : lo ≤ hi) :
+    (∀ arcReq : Nat, firstQualifyingArc f lo hi cutoff = some arcReq →
+      lo ≤ arcReq ∧ arcReq ≤ hi ∧ cutoff ≤ f arcReq ∧
+        ∀ a : Nat, lo ≤ a → a < arcReq → f a < cutoff) ∧
+    (firstQualifyingArc f lo hi cutoff = none →
+      ∀ a : Nat, lo ≤ a → a ≤ hi → f a < cutoff) := by
+  unfold firstQualifyingArc
+  simp only [hLoHi, ↓reduceIte]
+  constructor
+  · intro arcReq h
+    obtain ⟨h1, h2, h3, h4⟩ := firstQualifyingArcAux_some f cutoff (hi - lo + 1) lo arcReq h
+    exact ⟨h1, by omega, h3, h4⟩
+  · intro h a h1 h2
+    exact firstQualifyingArcAux_none f cutoff (hi - lo + 1) lo h a h1 (by omega)
+
 end EldenRingOpt

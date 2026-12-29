@@ -221,6 +221,7 @@ fn dyadic_add_sub(ln: i128, ld: i128, rn: i128, rd: i128, subtract: bool) -> Opt
     small_parts_are_safe(numer, denom).then(|| ExactRational::Small(Ratio::new_raw(numer, denom)))
 }
 
+#[inline]
 fn cmp_small_dyadic(ln: i128, ld: i128, rn: i128, rd: i128) -> Ordering {
     if ln == 0 {
         return 0.cmp(&rn);
@@ -268,12 +269,10 @@ fn cmp_small_dyadic(ln: i128, ld: i128, rn: i128, rd: i128) -> Ordering {
     }
 }
 
+#[inline]
 fn cmp_small(left: &SmallRatio, right: &SmallRatio) -> Ordering {
     let (ln, ld) = (*left.numer(), *left.denom());
     let (rn, rd) = (*right.numer(), *right.denom());
-    if (ld as u128).is_power_of_two() && (rd as u128).is_power_of_two() {
-        return cmp_small_dyadic(ln, ld, rn, rd);
-    }
     if ln == 0 {
         return 0.cmp(&rn);
     }
@@ -291,6 +290,9 @@ fn cmp_small(left: &SmallRatio, right: &SmallRatio) -> Ordering {
     }
     if ld == rd {
         return ln.cmp(&rn);
+    }
+    if (ld as u128).is_power_of_two() && (rd as u128).is_power_of_two() {
+        return cmp_small_dyadic(ln, ld, rn, rd);
     }
     left.cmp(right)
 }
@@ -363,6 +365,7 @@ fn sub_values(left: &ExactRational, right: &ExactRational) -> ExactRational {
     ExactRational::from_big(left.to_big() - right.to_big())
 }
 
+#[inline]
 fn small_mul_fast_path(
     mut ln: i128,
     mut ld: i128,
