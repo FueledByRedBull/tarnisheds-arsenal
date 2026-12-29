@@ -611,7 +611,7 @@ fn exact_route_order_uses_exact_primary_and_secondary_metrics() {
         let plan = prepare_search(&request, &data).expect("exact route choice plan");
         let group = plan.groups.first().expect("exact route choice group");
         let prepared = &plan.weapons[group.prepared_idx];
-        let aow_idx = plan.group_aow_indices(group)[0];
+        let aow_idx = plan.group_aow_indices(group)[0] as usize;
         let choice = &prepared.aow_choices[aow_idx];
         let rows = data.search_index().row_set_rows(choice.row_set_id, &data);
         let routes = prepare_scalar_aow_routes(&rows, &data)
@@ -1016,7 +1016,7 @@ fn shared_primary_frontiers_match_independent_dp_including_all_ties() {
                         for upgrade in [0, request.standard_max_upgrade] {
                             let mut shared = HashMap::new();
                             for &index in plan.group_aow_indices(group) {
-                                let choice = &prepared.aow_choices[index];
+                                let choice = &prepared.aow_choices[index as usize];
                                 let rows =
                                     data.search_index().row_set_rows(choice.row_set_id, &data);
                                 let Some(routes) = prepare_scalar_aow_routes(&rows, &data).unwrap()
@@ -1057,6 +1057,7 @@ fn shared_primary_frontiers_match_independent_dp_including_all_ties() {
                                         None,
                                         0,
                                         0,
+                                        &mut None,
                                     )
                                     .unwrap();
                                     let cached = best_objective_allocation(
@@ -1073,6 +1074,7 @@ fn shared_primary_frontiers_match_independent_dp_including_all_ties() {
                                         None,
                                         0,
                                         0,
+                                        &mut None,
                                     )
                                     .unwrap();
                                     assert_eq!(
@@ -1191,6 +1193,7 @@ fn grouped_score_cutoff_preserves_full_fingerprint_before_global_top_k_is_full()
             &plan.serial_work_units,
             group_mode,
             &mut pruned_progress,
+            None,
             None,
         )
         .expect("grouped cutoff search");
@@ -1704,7 +1707,7 @@ fn independent_all_five_oracle_checks_relevance_and_exact_winners() {
                         )
                     });
                     let prepared = &plan.weapons[group.prepared_idx];
-                    let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0]];
+                    let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0] as usize];
                     let rows = data.search_index().row_set_rows(choice.row_set_id, &data);
                     let routes = prepare_scalar_aow_routes(&rows, &data).unwrap().unwrap();
                     let routes: Vec<_> = if routes.is_empty() {
@@ -1789,6 +1792,7 @@ fn independent_all_five_oracle_checks_relevance_and_exact_winners() {
                             None,
                             0,
                             0,
+                            &mut None,
                         )
                         .unwrap();
                         // Exact-key agreement is distinct from stat-vector canonical tie
@@ -1820,7 +1824,7 @@ fn exact_dp_matches_exhaustive_on_the_former_f32_counterexample() {
     let plan = prepare_search(&request, &data).unwrap();
     let group = &plan.groups[0];
     let prepared = &plan.weapons[group.prepared_idx];
-    let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0]];
+    let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0] as usize];
     let evaluate = |combat| {
         evaluate_objective_allocation(combat, &request, prepared, choice, 15, None, &data).unwrap()
     };
@@ -1854,6 +1858,7 @@ fn exact_dp_matches_exhaustive_on_the_former_f32_counterexample() {
         None,
         0,
         0,
+        &mut None,
     )
     .unwrap();
     // The old f32 DP rounded these two allocations into a tie and retained
@@ -2015,7 +2020,7 @@ fn compiled_routes_preserve_first_hit_and_per_hit_separability() {
             .first()
             .unwrap_or_else(|| panic!("no routes for {weapon}/{aow}"));
         let prepared = &plan.weapons[group.prepared_idx];
-        let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0]];
+        let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0] as usize];
         let rows = data.search_index().row_set_rows(choice.row_set_id, &data);
         let routes = prepare_scalar_aow_routes(&rows, &data).unwrap().unwrap();
         assert!(!routes.is_empty(), "{weapon}/{aow}");
@@ -2151,7 +2156,7 @@ fn compiled_first_hit_skips_zero_damage_activation() {
     let plan = prepare_search(&request, &data).unwrap();
     let group = &plan.groups[0];
     let prepared = &plan.weapons[group.prepared_idx];
-    let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0]];
+    let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0] as usize];
     let rows = data.search_index().row_set_rows(choice.row_set_id, &data);
     let routes = prepare_scalar_aow_routes(&rows, &data).unwrap().unwrap();
     assert!(!routes.is_empty());
@@ -2209,7 +2214,7 @@ fn sole_scaling_aow_shortcut_respects_plateaus_and_nonmonotonic_curves() {
         let plan = prepare_search(&request, &data).expect("sole-scaling AoW plan");
         let group = plan.groups.first().expect("sole-scaling AoW group");
         let prepared = &plan.weapons[group.prepared_idx];
-        let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0]];
+        let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0] as usize];
         let rows = data.search_index().row_set_rows(choice.row_set_id, &data);
         let routes = prepare_scalar_aow_routes(&rows, &data)
             .expect("compile sole-scaling AoW routes")
@@ -2274,6 +2279,7 @@ fn sole_scaling_aow_shortcut_respects_plateaus_and_nonmonotonic_curves() {
                 None,
                 0,
                 0,
+                &mut None,
             )
             .expect("exact sole-scaling AoW allocation");
             assert_eq!(actual.key, reference.key, "objective={objective:?}");
@@ -2613,6 +2619,7 @@ fn lower_level_plans_match_plans_built_for_that_level() {
             &game_data,
             constraints,
             Arc::clone(&weapons),
+            true,
             &mut || true,
         )
         .unwrap();
@@ -2626,6 +2633,7 @@ fn lower_level_plans_match_plans_built_for_that_level() {
                 &game_data,
                 constraints,
                 Arc::clone(&weapons),
+                true,
                 &mut || true,
             )
             .unwrap();
@@ -2639,13 +2647,21 @@ fn lower_level_plans_match_plans_built_for_that_level() {
                     .collect::<Vec<_>>()
             };
             assert_eq!(semantic_groups(&derived), semantic_groups(&built));
+            let unit_set = |units: &[SearchWorkUnit]| {
+                let mut set = units
+                    .iter()
+                    .map(|u| (u.group_idx, u.aow_start, u.aow_end, u.candidate_count))
+                    .collect::<Vec<_>>();
+                set.sort_unstable();
+                set
+            };
             assert_eq!(
-                format!("{:?}", derived.fine_work_units),
-                format!("{:?}", built.fine_work_units)
+                unit_set(&derived.fine_work_units),
+                unit_set(&built.fine_work_units)
             );
             assert_eq!(
-                format!("{:?}", derived.serial_work_units),
-                format!("{:?}", built.serial_work_units)
+                unit_set(&derived.serial_work_units),
+                unit_set(&built.serial_work_units)
             );
             assert_eq!(
                 format!("{:?}", derived.estimate),
@@ -2740,12 +2756,12 @@ fn cached_primary_preparation_remains_cancellable() {
         &group.search,
         &request,
         prepared,
-        &prepared.aow_choices[aow_idx],
+        &prepared.aow_choices[aow_idx as usize],
         prepared.upgrades[0],
         &data,
         &mut progress,
         group.prepared_idx,
-        primary_effect_key(&prepared.aow_choices[aow_idx]),
+        primary_effect_key(&prepared.aow_choices[aow_idx as usize]),
         Some(&reuse),
     )
     .unwrap_err();
@@ -3294,7 +3310,7 @@ fn coupled_route_allocation_matches_enumerating_every_stat() {
                     let search = &group.search;
                     let index = data.search_index();
                     for &aow_idx in plan.group_aow_indices(group) {
-                        let choice = &prepared.aow_choices[aow_idx];
+                        let choice = &prepared.aow_choices[aow_idx as usize];
                         let two_handed = weapon_uses_two_handing(&request, prepared.weapon);
                         let routes = handled_route_set(choice, index, &data, two_handed)
                             .unwrap()
@@ -4855,7 +4871,9 @@ fn ordered_materialization_matches_ranked_insertion_for_ties_groups_and_limits()
     fixtures[502].name = fixtures[0].name.to_uppercase();
     let weapons = fixtures
         .iter()
-        .map(|weapon| PreparedWeapon {
+        .enumerate()
+        .map(|(weapon_ord, weapon)| PreparedWeapon {
+            weapon_ord,
             weapon,
             aow_choices: [None, Some(11), Some(7)]
                 .into_iter()
@@ -4869,7 +4887,7 @@ fn ordered_materialization_matches_ranked_insertion_for_ties_groups_and_limits()
                 })
                 .collect(),
             upgrades: UpgradeList::from_vec(vec![0, 25]),
-            inputs_dominated_by_next: vec![false],
+            inputs_dominated_by_next: DominatedFlags::Bits(0),
             arc_floor: 0,
         })
         .collect::<Vec<_>>();
@@ -4986,6 +5004,7 @@ fn ordered_materialization_preserves_serial_and_populated_reuse_fingerprints() {
                 group_mode,
                 &mut progress,
                 (pass > 0).then_some(&reuse),
+                None,
             )
             .expect("serial and reused scoring");
             assert!(!candidates.is_empty());
@@ -7659,10 +7678,10 @@ fn canonical_primary_dp_cache_key_shares_across_aow_choices_with_same_effect() {
         .expect("Blood Uchigatana has multiple Ashes sharing a stat group");
     let prepared = &plan.weapons[group.prepared_idx];
     let aow_indices = plan.group_aow_indices(group);
-    let effect = primary_effect_key(&prepared.aow_choices[aow_indices[0]]);
+    let effect = primary_effect_key(&prepared.aow_choices[aow_indices[0] as usize]);
     let matching: Vec<usize> = aow_indices
         .iter()
-        .copied()
+        .map(|&idx| idx as usize)
         .filter(|&idx| primary_effect_key(&prepared.aow_choices[idx]) == effect)
         .collect();
     assert!(
@@ -7756,4 +7775,311 @@ fn emitted_native_skill_respects_aow_none_filter_exclusion() {
     assert_eq!(both.len(), 1);
     assert!(both[0].no_applied_ash);
     assert_eq!(both[0].skill_name, Some("Unsheathe"));
+}
+
+#[test]
+fn stage3_2_skill_level_range_parity_vanilla_edge_cases() {
+    let game_data = load_data();
+
+    // Multi-route katana with top_k > 1, Loadout vs WeaponOnly, mixed 2H, and p_min > 0.
+    for objective in [
+        OptimizeObjective::AowFirstHit,
+        OptimizeObjective::AowFullSequence,
+    ] {
+        for grouping in [ResultGrouping::Loadout, ResultGrouping::Weapon] {
+            for two_handing in [false, true] {
+                let mut request = base_request();
+                request.character_level = 90;
+                request.weapon_name = None;
+                request.affinity = None;
+                request.weapon_type_key = Some("katana".to_string());
+                request.objective = objective;
+                request.result_grouping = grouping;
+                request.two_handing = two_handing;
+                request.top_k = 3;
+                // Lock non-scaling stats so remaining_free forces p_min > 0 into active stats.
+                request.locked_combat_stats[STAT_INT] = Some(10);
+                request.locked_combat_stats[STAT_FAI] = Some(10);
+                assert_level_range_matches_independent_searches(
+                    &request,
+                    &[90, 95, 115],
+                    &game_data,
+                );
+            }
+        }
+    }
+
+    // Coupled Ash (Lifesteal Fist), fixed-damage Ash (Carian Retaliation), and throw weapons.
+    let named_cases: &[(&str, Option<&str>, Option<&str>, bool)] = &[
+        ("Caestus", Some("Heavy"), Some("Lifesteal Fist"), false),
+        ("Caestus", Some("Heavy"), Some("Lifesteal Fist"), true),
+        (
+            "Buckler",
+            Some("Standard"),
+            Some("Carian Retaliation"),
+            false,
+        ),
+        ("Katar", Some("Keen"), None, false),
+        ("Smithscript Axe", Some("Flame Art"), None, true),
+    ];
+    for &(weapon_name, affinity, aow_name, two_handing) in named_cases {
+        if !game_data
+            .weapons
+            .iter()
+            .any(|w| w.name == weapon_name && affinity.is_none_or(|aff| w.affinity == aff))
+        {
+            continue;
+        }
+        for objective in [
+            OptimizeObjective::AowFirstHit,
+            OptimizeObjective::AowFullSequence,
+        ] {
+            let mut request = base_request();
+            request.character_level = 85;
+            request.weapon_name = Some(weapon_name.to_string());
+            request.affinity = affinity.map(str::to_string);
+            request.aow_name = aow_name.map(str::to_string);
+            request.objective = objective;
+            request.two_handing = two_handing;
+            request.result_grouping = ResultGrouping::Loadout;
+            request.top_k = 3;
+            request.locked_combat_stats[STAT_FAI] = Some(10);
+            assert_level_range_matches_independent_searches(&request, &[85, 92, 110], &game_data);
+        }
+    }
+
+    // min_bleed_buildup on AoW objectives and min_ar on MaxAr.
+    let mut bleed_req = base_request();
+    bleed_req.character_level = 95;
+    bleed_req.weapon_name = Some("Uchigatana".to_string());
+    bleed_req.affinity = Some("Blood".to_string());
+    bleed_req.requirements.min_bleed_buildup = Some(80);
+    bleed_req.top_k = 3;
+    for objective in [
+        OptimizeObjective::AowFirstHit,
+        OptimizeObjective::AowFullSequence,
+    ] {
+        bleed_req.objective = objective;
+        assert_level_range_matches_independent_searches(&bleed_req, &[95, 105, 125], &game_data);
+    }
+
+    let mut min_ar_req = base_request();
+    min_ar_req.character_level = 80;
+    min_ar_req.weapon_name = None;
+    min_ar_req.affinity = None;
+    min_ar_req.weapon_type_key = Some("katana".to_string());
+    min_ar_req.objective = OptimizeObjective::MaxAr;
+    min_ar_req.requirements.min_ar = Some(300);
+    min_ar_req.top_k = 3;
+    assert_level_range_matches_independent_searches(&min_ar_req, &[80, 95, 115], &game_data);
+}
+
+#[test]
+fn stage3_2_skill_level_range_parity_convergence() {
+    let data = load_convergence_data();
+    let index = data.search_index();
+    let sample_weapon = data
+        .weapons
+        .iter()
+        .enumerate()
+        .find(|&(ord, weapon)| {
+            let meta = index.weapon_meta(ord);
+            meta.native_row_set != NO_ROW_SET
+                && index
+                    .row_set_entry(meta.native_row_set)
+                    .is_some_and(|e| !e.has_unmodeled_attack_power && !e.has_unsupported_effect)
+                && data.weapon_ar_supported(weapon)
+        })
+        .map(|(_, w)| (w.name.clone(), w.affinity.clone()))
+        .expect("Convergence weapon with supported AoW route");
+
+    let stats_total = |s: Stats| {
+        u16::from(s.vig)
+            + u16::from(s.mnd)
+            + u16::from(s.end)
+            + u16::from(s.str)
+            + u16::from(s.dex)
+            + u16::from(s.int)
+            + u16::from(s.fai)
+            + u16::from(s.arc)
+    };
+    for objective in [
+        OptimizeObjective::AowFirstHit,
+        OptimizeObjective::AowFullSequence,
+    ] {
+        for grouping in [ResultGrouping::Loadout, ResultGrouping::Weapon] {
+            let mut request = base_request();
+            request.class_name = CUSTOM_STATS_CLASS_NAME.to_string();
+            request.current_stats = Stats {
+                vig: 10,
+                mnd: 10,
+                end: 10,
+                str: 16,
+                dex: 16,
+                int: 16,
+                fai: 16,
+                arc: 16,
+            };
+            request.character_level = stats_total(request.current_stats) + 10;
+            request.standard_max_upgrade = data.rules.standard_max_upgrade;
+            request.somber_max_upgrade = data.rules.somber_max_upgrade;
+            request.exact_upgrade = true;
+            request.weapon_name = Some(sample_weapon.0.clone());
+            request.affinity = Some(sample_weapon.1.clone());
+            request.objective = objective;
+            request.result_grouping = grouping;
+            request.top_k = 3;
+            request.locked_combat_stats[STAT_ARC] = Some(16);
+            let levels = [
+                request.character_level,
+                request.character_level + 8,
+                request.character_level + 20,
+            ];
+            assert_level_range_matches_independent_searches(&request, &levels, &data);
+        }
+    }
+}
+
+#[test]
+fn stage3_2_dipping_curve_p_min_positive_hulls_never_falsely_prune() {
+    let mut data = load_data();
+    let weapon_idx = data
+        .weapons
+        .iter()
+        .position(|w| w.name == "Uchigatana" && w.affinity == "Keen")
+        .expect("Keen Uchigatana");
+    let curve_id = data.weapons[weapon_idx].damage_curve_ids[0];
+    let curve = data.calc_curve_mut(curve_id).expect("mutable curve");
+    // Introduce a sharp dip in the reachable region that recovers at higher stat values.
+    // Recording with p_min = 0 must never falsely prune a lower level where p_min > 0.
+    for stat in 18..=28 {
+        if let Some(slot) = curve.get_mut(stat) {
+            *slot = Some(0.10);
+        }
+    }
+    for stat in 29..=36 {
+        if let Some(slot) = curve.get_mut(stat) {
+            *slot = Some(0.85);
+        }
+    }
+
+    let mut request = base_request();
+    request.weapon_name = Some("Uchigatana".to_string());
+    request.affinity = Some("Keen".to_string());
+    request.standard_max_upgrade = 25;
+    request.somber_max_upgrade = 10;
+    request.exact_upgrade = true;
+    request.top_k = 1;
+    // Lock all stats except STR/DEX so remaining_free forces p_min > 0 into active stats.
+    request.locked_combat_stats[STAT_INT] = Some(request.current_stats.int);
+    request.locked_combat_stats[STAT_FAI] = Some(request.current_stats.fai);
+    request.locked_combat_stats[STAT_ARC] = Some(request.current_stats.arc);
+    let base_level = request.character_level;
+    request.character_level = base_level + 10;
+    let levels = [base_level + 10, base_level + 18, base_level + 32];
+
+    for objective in [
+        OptimizeObjective::AowFirstHit,
+        OptimizeObjective::AowFullSequence,
+    ] {
+        request.objective = objective;
+        // Verify RouteBoundRecord actually records RouteUchHulls at max_level.
+        let mut max_req = request.clone();
+        max_req.character_level = *levels.last().unwrap();
+        let max_constraints = build_combat_constraints(&max_req, &data).unwrap();
+        let weapons = Arc::from(
+            prepare_weapons_with_cancel(&max_req, &data, Some(max_constraints), &mut || true)
+                .unwrap()
+                .into_boxed_slice(),
+        );
+        let mut max_plan =
+            build_prepared_plan(&max_req, &data, max_constraints, weapons, true, &mut || {
+                true
+            })
+            .unwrap();
+        let recording = Arc::new(Mutex::new(RouteBoundRecord::default()));
+        max_plan.route_bounds = RangeRouteBounds::Record(Arc::clone(&recording));
+        let _ = solve_range_level(&max_plan, None, None, &|| true).unwrap();
+        let recorded = recording.lock().unwrap();
+        assert!(
+            !recorded.routes.is_empty(),
+            "expected recorded route bounds for {objective:?}"
+        );
+        assert!(
+            !recorded.route_hulls.is_empty(),
+            "expected recorded presorted UCH hulls for {objective:?}"
+        );
+        drop(recorded);
+
+        assert_level_range_matches_independent_searches(&request, &levels, &data);
+    }
+}
+
+#[test]
+fn stage3_2_serial_vs_parallel_exact_parity_with_hoisted_route_cache() {
+    let vanilla = load_data();
+    let convergence = load_convergence_data();
+    let stats_total = |s: Stats| {
+        u16::from(s.vig)
+            + u16::from(s.mnd)
+            + u16::from(s.end)
+            + u16::from(s.str)
+            + u16::from(s.dex)
+            + u16::from(s.int)
+            + u16::from(s.fai)
+            + u16::from(s.arc)
+    };
+
+    for (label, data) in [("vanilla", &vanilla), ("convergence", &convergence)] {
+        for objective in [
+            OptimizeObjective::AowFirstHit,
+            OptimizeObjective::AowFullSequence,
+            OptimizeObjective::MaxAr,
+        ] {
+            let mut request = base_request();
+            if label == "convergence" {
+                request.class_name = CUSTOM_STATS_CLASS_NAME.to_string();
+                request.current_stats = Stats {
+                    vig: 10,
+                    mnd: 10,
+                    end: 10,
+                    str: 20,
+                    dex: 20,
+                    int: 16,
+                    fai: 16,
+                    arc: 16,
+                };
+                request.character_level = stats_total(request.current_stats) + 12;
+                request.standard_max_upgrade = data.rules.standard_max_upgrade;
+                request.somber_max_upgrade = data.rules.somber_max_upgrade;
+                request.weapon_name = None;
+                request.affinity = None;
+                request.weapon_type_key = Some("katana".to_string());
+            } else {
+                request.character_level = 95;
+                request.weapon_name = None;
+                request.affinity = None;
+                request.weapon_type_key = Some("katana".to_string());
+            }
+            request.exact_upgrade = true;
+            request.objective = objective;
+            request.top_k = 5;
+
+            let serial = rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap()
+                .install(|| optimize(&request, data).expect("serial optimize"));
+            let parallel = rayon::ThreadPoolBuilder::new()
+                .num_threads(4)
+                .build()
+                .unwrap()
+                .install(|| optimize(&request, data).expect("parallel optimize"));
+            assert_eq!(
+                format!("{serial:?}"),
+                format!("{parallel:?}"),
+                "serial vs parallel mismatch on {label} {objective:?}"
+            );
+        }
+    }
 }

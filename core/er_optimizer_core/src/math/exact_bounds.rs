@@ -88,6 +88,14 @@ pub(crate) struct FastRouteBoundCache {
     upgrades: Vec<(u8, [Option<FastSkillWeaponTerms>; DAMAGE_TYPE_COUNT])>,
 }
 
+impl FastRouteBoundCache {
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.curve_max_q32 = std::array::from_fn(|_| std::array::from_fn(|_| None));
+        self.upgrades.clear();
+    }
+}
+
 #[derive(Clone, Debug)]
 struct FastSkillWeaponTerms {
     /// `ceil(2^24 * weapon.base[d] * reinforce.damage_mult[d] / 100)`.
@@ -106,6 +114,122 @@ struct FastSkillWeaponTerms {
 struct HullSeg {
     dx: u8,
     dy: i128,
+}
+
+/// Pre-sorted Upper Concave Hull in Structure-of-Arrays layout, reusable across lower-level
+/// budgets `[p_min_lo, p_max_lo]` whose active-stat caps are dominated by `max_caps`.
+#[derive(Clone, Debug)]
+pub(crate) struct PresortedUchHull {
+    pub(crate) b0_q56: i128,
+    pub(crate) seg_dy: Box<[i128]>,
+    pub(crate) seg_dx: Box<[u8]>,
+    pub(crate) max_caps: [u8; COMBAT_STAT_COUNT],
+}
+
+/// Reusable pre-sorted UCH hulls for an AoW route (either a single combined hull for
+/// `AowFullSequence` or the minimal prefix of potentially-first-positive hits for `AowFirstHit`).
+#[derive(Clone, Debug)]
+pub(crate) enum RouteUchHulls {
+    Full(PresortedUchHull),
+    FirstHit(Box<[PresortedUchHull]>),
+}
+
+const MAX_CURVE_BUCKETS: usize = 2 * DAMAGE_TYPE_COUNT;
+
+#[derive(Clone, Copy, Debug)]
+struct CurveBucket {
+    curve_id: usize,
+    hit_2h: bool,
+    coeff_q24: [i128; COMBAT_STAT_COUNT],
+}
+
+#[derive(Clone, Debug)]
+struct UchDamageTerms {
+    /// Exact `weapon.base[d] * reinforce.damage_mult[d] / 100`.
+    w_div100: Option<ExactRational>,
+    /// `ceil(2^32 * w_div100)` for pure-integer MV hits.
+    w_div100_q32: Option<u128>,
+    /// Exact `reinforce.base_attack_mult`.
+    base_attack_mult: Option<ExactRational>,
+    /// Exact weapon-AR scaling coefficient per stat (`None` if zero or unrouted).
+    thetas: [Option<ExactRational>; COMBAT_STAT_COUNT],
+    /// `ceil(2^32 * w_div100 * theta[s])` for pure-integer MV hits (`0` when unrouted/zero).
+    w_div100_theta_q32: [u128; COMBAT_STAT_COUNT],
+    /// Whether all weapon-level terms validated nonnegative and finite.
+    valid: bool,
+}
+
+#[derive(Clone, Debug)]
+struct UchOverrideTerm {
+    override_id: usize,
+    damage_idx: usize,
+    is_additive: bool,
+    additive_thetas: [Option<ExactRational>; COMBAT_STAT_COUNT],
+    additive_thetas_q32: [Option<u64>; COMBAT_STAT_COUNT],
+    coupled_terms: [Option<(ExactRational, ExactRational)>; COMBAT_STAT_COUNT],
+    all_positive_influence: bool,
+    valid: bool,
+}
+
+#[derive(Clone, Debug)]
+struct UchUpgradeTerms {
+    damage: [Option<UchDamageTerms>; DAMAGE_TYPE_COUNT],
+    overrides: Vec<UchOverrideTerm>,
+}
+
+/// Reusable domain-independent `(weapon, upgrade)` cache and SoA scratch buffers for
+/// `uch_route_upper_bound` and `uch_route_upper_bound_and_hulls`.
+#[derive(Default)]
+pub(crate) struct UchWeaponCache {
+    upgrades: Vec<(u8, UchUpgradeTerms)>,
+    seg_dy: Vec<i128>,
+    seg_dx: Vec<u8>,
+    hull_pts: Vec<(u8, i128)>,
+    y_scratch: Vec<i128>,
+}
+
+impl UchWeaponCache {
+    #[inline]
+    pub(crate) fn clear_upgrades(&mut self) {
+        self.upgrades.clear();
+    }
+
+    fn upgrade_index(&mut self, upgrade: u8) -> usize {
+        match self
+            .upgrades
+            .iter()
+            .position(|(cached, _)| *cached == upgrade)
+        {
+            Some(idx) => idx,
+            None => {
+                self.upgrades.push((
+                    upgrade,
+                    UchUpgradeTerms {
+                        damage: std::array::from_fn(|_| None),
+                        overrides: Vec::new(),
+                    },
+                ));
+                self.upgrades.len() - 1
+            }
+        }
+    }
+
+    fn ensure_scratch(&mut self) {
+        if self.y_scratch.len() < COMBAT_STAT_COUNT * 100 {
+            self.y_scratch.resize(COMBAT_STAT_COUNT * 100, 0);
+        }
+        if self.seg_dy.capacity() < COMBAT_STAT_COUNT * 99 {
+            self.seg_dy
+                .reserve(COMBAT_STAT_COUNT * 99 - self.seg_dy.capacity());
+        }
+        if self.seg_dx.capacity() < COMBAT_STAT_COUNT * 99 {
+            self.seg_dx
+                .reserve(COMBAT_STAT_COUNT * 99 - self.seg_dx.capacity());
+        }
+        if self.hull_pts.capacity() < 100 {
+            self.hull_pts.reserve(100 - self.hull_pts.capacity());
+        }
+    }
 }
 
 #[inline]
@@ -316,6 +440,205 @@ fn cmp_hull_slope(a: HullSeg, b: HullSeg) -> Option<Ordering> {
     let lhs = a.dy.checked_mul(i128::from(b.dx))?;
     let rhs = b.dy.checked_mul(i128::from(a.dx))?;
     Some(lhs.cmp(&rhs))
+}
+
+/// Builds Andrew's Upper Concave Hull on `(v, values[v] - values[0])` for `v in 0..=max_v`
+/// and appends its segments `(dx, dy)` to `seg_dy` / `seg_dx` using reusable `hull_pts`.
+fn push_upper_hull_segments_soa(
+    values: &[i128],
+    max_v: usize,
+    hull_pts: &mut Vec<(u8, i128)>,
+    seg_dy: &mut Vec<i128>,
+    seg_dx: &mut Vec<u8>,
+) -> Option<()> {
+    if max_v == 0 {
+        return Some(());
+    }
+    let y0 = values[0];
+    hull_pts.clear();
+    for (v, &value_v) in values.iter().enumerate().take(max_v + 1) {
+        let cy = value_v.checked_sub(y0)?;
+        while hull_pts.len() >= 2 {
+            let (ax, ay) = hull_pts[hull_pts.len() - 2];
+            let (bx, by) = hull_pts[hull_pts.len() - 1];
+            let dx_ab = i128::from(bx - ax);
+            let dx_ac = i128::from((v as u8) - ax);
+            let lhs = dx_ab.checked_mul(cy.checked_sub(ay)?)?;
+            let rhs = dx_ac.checked_mul(by.checked_sub(ay)?)?;
+            if lhs >= rhs {
+                hull_pts.pop();
+            } else {
+                break;
+            }
+        }
+        hull_pts.push((v as u8, cy));
+    }
+    for i in 1..hull_pts.len() {
+        let (px, py) = hull_pts[i - 1];
+        let (qx, qy) = hull_pts[i];
+        seg_dx.push(qx - px);
+        seg_dy.push(qy.checked_sub(py)?);
+    }
+    Some(())
+}
+
+/// Evaluates a pre-sorted descending-slope hull over budget interval `[p_min, p_max]`.
+/// Positive segments are taken up to `p_max`; zero/negative segments are taken only up to
+/// `p_min`. Returns `None` on overflow or infeasible budget (`p_min > p_max` or `sum dx < p_min`).
+fn eval_presorted_hull_gain(
+    seg_dy: &[i128],
+    seg_dx: &[u8],
+    p_min: usize,
+    p_max: usize,
+) -> Option<i128> {
+    if p_min > p_max || seg_dy.len() != seg_dx.len() {
+        return None;
+    }
+    if p_max == 0 {
+        return (p_min == 0).then_some(0);
+    }
+    let mut spent = 0_usize;
+    let mut gain = 0_i128;
+    let mut idx = 0_usize;
+    while idx < seg_dy.len() {
+        if spent >= p_max {
+            break;
+        }
+        let dy = seg_dy[idx];
+        if spent >= p_min && dy <= 0 {
+            break;
+        }
+        let dx = usize::from(seg_dx[idx]);
+        if dx == 0 {
+            return None;
+        }
+        let remaining = if dy <= 0 {
+            p_min - spent
+        } else {
+            p_max - spent
+        };
+        if dx <= remaining {
+            gain = gain.checked_add(dy)?;
+            spent += dx;
+        } else {
+            let num = dy.checked_mul(remaining as i128)?;
+            let frac = Integer::div_ceil(&num, &(dx as i128));
+            gain = gain.checked_add(frac)?;
+            spent += remaining;
+            break;
+        }
+        idx += 1;
+    }
+    if spent < p_min {
+        return None;
+    }
+    Some(gain)
+}
+
+#[inline]
+fn scale_q56_by_world_mult_q24(
+    unscaled_q56: i128,
+    world_multiplier_q24: u64,
+) -> Option<ScaledBound> {
+    if unscaled_q56 <= 0 || world_multiplier_q24 == 0 {
+        return Some(ScaledBound::ZERO);
+    }
+    let val = unscaled_q56 as u128;
+    if world_multiplier_q24 == (1_u64 << MULT_SHIFT) {
+        return Some(ScaledBound::new(val, UCH_SHIFT));
+    }
+    let prod = val.checked_mul(u128::from(world_multiplier_q24))?;
+    Some(ScaledBound::new(ceil_shr_u128(prod, MULT_SHIFT), UCH_SHIFT))
+}
+
+/// Bit-exact `ceil(world_multiplier * 2^MULT_SHIFT)` as `u64` for finite nonnegative `f32`.
+#[inline]
+pub(crate) fn f32_world_multiplier_q24(world_multiplier: f32) -> Option<u64> {
+    f32_ceil_scaled_u64(world_multiplier, MULT_SHIFT)
+}
+
+/// Evaluates a reusable `PresortedUchHull` at budget interval `[p_min, p_max]` in `O(|segs|)`.
+pub(crate) fn eval_presorted_hull(
+    hull: &PresortedUchHull,
+    p_min: usize,
+    p_max: usize,
+    world_multiplier_q24: u64,
+) -> Option<ScaledBound> {
+    let gain = eval_presorted_hull_gain(&hull.seg_dy, &hull.seg_dx, p_min, p_max)?;
+    let total = hull.b0_q56.checked_add(gain)?;
+    scale_q56_by_world_mult_q24(total, world_multiplier_q24)
+}
+
+/// Evaluates reusable `RouteUchHulls` at budget interval `[p_min, p_max]`.
+pub(crate) fn eval_route_uch_hulls(
+    hulls: &RouteUchHulls,
+    p_min: usize,
+    p_max: usize,
+    world_multiplier_q24: u64,
+) -> Option<ScaledBound> {
+    match hulls {
+        RouteUchHulls::Full(hull) => eval_presorted_hull(hull, p_min, p_max, world_multiplier_q24),
+        RouteUchHulls::FirstHit(hit_hulls) => {
+            if hit_hulls.is_empty() || world_multiplier_q24 == 0 {
+                return Some(ScaledBound::ZERO);
+            }
+            let mut best_q56 = 0_i128;
+            for hull in hit_hulls.iter() {
+                let gain = eval_presorted_hull_gain(&hull.seg_dy, &hull.seg_dx, p_min, p_max)?;
+                let total = hull.b0_q56.checked_add(gain)?;
+                if total > best_q56 {
+                    best_q56 = total;
+                }
+            }
+            scale_q56_by_world_mult_q24(best_q56, world_multiplier_q24)
+        }
+    }
+}
+
+/// Sorts SoA hull segments descending by exact slope `dy / dx` in place (with overflow guard).
+fn sort_hull_segments_soa(seg_dy: &mut [i128], seg_dx: &mut [u8]) -> Option<()> {
+    let n = seg_dy.len();
+    if n <= 1 {
+        return Some(());
+    }
+    let max_dx = seg_dx.iter().map(|&d| i128::from(d)).max().unwrap_or(0);
+    if !seg_dy.iter().all(|&dy| dy.checked_mul(max_dx).is_some()) {
+        return None;
+    }
+    if n <= 16 {
+        for i in 1..n {
+            let mut j = i;
+            while j > 0
+                && seg_dy[j] * i128::from(seg_dx[j - 1]) > seg_dy[j - 1] * i128::from(seg_dx[j])
+            {
+                seg_dy.swap(j - 1, j);
+                seg_dx.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+        return Some(());
+    }
+    let mut order = [0_u16; COMBAT_STAT_COUNT * 99];
+    for (i, slot) in order.iter_mut().enumerate().take(n) {
+        *slot = i as u16;
+    }
+    order[..n].sort_by(|&ia, &ib| {
+        let a = usize::from(ia);
+        let b = usize::from(ib);
+        let lhs = seg_dy[b] * i128::from(seg_dx[a]);
+        let rhs = seg_dy[a] * i128::from(seg_dx[b]);
+        lhs.cmp(&rhs)
+    });
+    let mut sorted_dy = [0_i128; COMBAT_STAT_COUNT * 99];
+    let mut sorted_dx = [0_u8; COMBAT_STAT_COUNT * 99];
+    for (pos, &idx) in order.iter().enumerate().take(n) {
+        let src = usize::from(idx);
+        sorted_dy[pos] = seg_dy[src];
+        sorted_dx[pos] = seg_dx[src];
+    }
+    seg_dy.copy_from_slice(&sorted_dy[..n]);
+    seg_dx.copy_from_slice(&sorted_dx[..n]);
+    Some(())
 }
 
 /// Builds Andrew's Upper Concave Hull on `(v, values[v] - values[0])` for `v in 0..=max_v`
@@ -970,38 +1293,265 @@ pub(crate) fn uch_ar_upper_bound(
     Some((base.to_exact() + buff_upper) * world_multiplier)
 }
 
-/// Computes `ceil(2^UCH_SHIFT * skill_actual_base)` as an exact `ExactRational` for UCH route
-/// coefficient derivation.
-fn exact_hit_actual_base(
-    weapon: &Weapon,
-    row: &AowAttackRow,
-    correction: &Correction<'_>,
-    damage_idx: usize,
-) -> Option<ExactRational> {
-    let reinforce = correction.reinforce;
-    let w_base = rational(weapon.base[damage_idx], "weapon base").ok()?;
-    let dmg_mult = rational(
-        reinforce.damage_mult[damage_idx],
-        "reinforce damage multiplier",
-    )
-    .ok()?;
-    let mv = rational(row.motion_values[damage_idx], "motion value").ok()?;
-    if exact_is_negative(&w_base) || exact_is_negative(&dmg_mult) || exact_is_negative(&mv) {
+fn add_to_curve_bucket(
+    buckets: &mut [CurveBucket; MAX_CURVE_BUCKETS],
+    bucket_len: &mut usize,
+    curve_id: usize,
+    hit_2h: bool,
+    stat_idx: usize,
+    c_q24: i128,
+) -> Option<()> {
+    if c_q24 == 0 {
+        return Some(());
+    }
+    for bucket in buckets.iter_mut().take(*bucket_len) {
+        if bucket.curve_id == curve_id && bucket.hit_2h == hit_2h {
+            bucket.coeff_q24[stat_idx] = bucket.coeff_q24[stat_idx].checked_add(c_q24)?;
+            return Some(());
+        }
+    }
+    if *bucket_len >= MAX_CURVE_BUCKETS {
         return None;
     }
-    let w_comp = if w_base.is_zero() || dmg_mult.is_zero() || mv.is_zero() {
+    let mut coeff_q24 = [0_i128; COMBAT_STAT_COUNT];
+    coeff_q24[stat_idx] = c_q24;
+    buckets[*bucket_len] = CurveBucket {
+        curve_id,
+        hit_2h,
+        coeff_q24,
+    };
+    *bucket_len += 1;
+    Some(())
+}
+
+fn flush_curve_buckets(
+    buckets: &[CurveBucket],
+    data: &GameData,
+    mins: [u8; COMBAT_STAT_COUNT],
+    c_eff: [usize; COMBAT_STAT_COUNT],
+    y_scratch: &mut [i128],
+    stat_touched: &mut [bool; COMBAT_STAT_COUNT],
+) -> Option<()> {
+    for bucket in buckets {
+        let meta_slice = data
+            .calc_curve_meta
+            .get(bucket.curve_id)
+            .and_then(Option::as_ref)
+            .map(|m| m.ceil_q32.as_slice());
+        for stat_idx in 0..COMBAT_STAT_COUNT {
+            let c_q24 = bucket.coeff_q24[stat_idx];
+            if c_q24 == 0 {
+                continue;
+            }
+            let row_start = stat_idx * 100;
+            let len = c_eff[stat_idx] + 1;
+            let is_2h_str = stat_idx == 0 && bucket.hit_2h;
+            let first_touch = !stat_touched[stat_idx];
+            stat_touched[stat_idx] = true;
+            for v in 0..len {
+                let raw = mins[stat_idx] + v as u8;
+                let eff = if is_2h_str {
+                    (u16::from(raw) * 3) / 2
+                } else {
+                    u16::from(raw)
+                };
+                let gamma_q32 = match meta_slice {
+                    Some(slice) => (*slice.get(usize::from(eff))?)?,
+                    None => data.calc_curve_ceil_q32(bucket.curve_id, eff)?,
+                };
+                let contrib = c_q24.checked_mul(i128::from(gamma_q32))?;
+                let slot = &mut y_scratch[row_start + v];
+                if first_touch {
+                    *slot = contrib;
+                } else {
+                    *slot = slot.checked_add(contrib)?;
+                }
+            }
+        }
+    }
+    Some(())
+}
+
+fn build_uch_damage_terms(
+    weapon: &Weapon,
+    upgrade: u8,
+    damage_idx: usize,
+    data: &GameData,
+) -> UchDamageTerms {
+    let invalid = UchDamageTerms {
+        w_div100: None,
+        w_div100_q32: None,
+        base_attack_mult: None,
+        thetas: std::array::from_fn(|_| None),
+        w_div100_theta_q32: [0; COMBAT_STAT_COUNT],
+        valid: false,
+    };
+    let Ok(correction) = Correction::resolve(weapon, upgrade, data) else {
+        return invalid;
+    };
+    let reinforce = correction.reinforce;
+    let Ok(w_base) = rational(weapon.base[damage_idx], "weapon base") else {
+        return invalid;
+    };
+    let Ok(dmg_mult) = rational(
+        reinforce.damage_mult[damage_idx],
+        "reinforce damage multiplier",
+    ) else {
+        return invalid;
+    };
+    if exact_is_negative(&w_base) || exact_is_negative(&dmg_mult) {
+        return invalid;
+    }
+    let w_div100 = if w_base.is_zero() || dmg_mult.is_zero() {
         ExactRational::zero()
     } else {
-        w_base * dmg_mult * mv / ExactRational::from_integer(100.into())
+        w_base * dmg_mult / ExactRational::from_integer(100.into())
+    };
+    let w_div100_q32 = exact_ceil_scaled_i128(&w_div100, 32).and_then(|v| u128::try_from(v).ok());
+    let base_attack_mult = rational(
+        reinforce.base_attack_mult,
+        "reinforce base attack multiplier",
+    )
+    .ok()
+    .filter(|v| !exact_is_negative(v));
+    let mut thetas: [Option<ExactRational>; COMBAT_STAT_COUNT] = std::array::from_fn(|_| None);
+    let mut w_div100_theta_q32 = [0_u128; COMBAT_STAT_COUNT];
+    for stat_idx in 0..COMBAT_STAT_COUNT {
+        let Ok(maybe_theta) = correction.ar_coefficient(stat_idx, damage_idx) else {
+            return invalid;
+        };
+        let Some(theta) = maybe_theta else {
+            continue;
+        };
+        if exact_is_negative(&theta) {
+            return invalid;
+        }
+        if !w_div100.is_zero() {
+            let prod = &w_div100 * &theta;
+            if let Some(q32) =
+                exact_ceil_scaled_i128(&prod, 32).and_then(|v| u128::try_from(v).ok())
+            {
+                w_div100_theta_q32[stat_idx] = q32;
+            }
+        }
+        thetas[stat_idx] = Some(theta);
+    }
+    UchDamageTerms {
+        w_div100: Some(w_div100),
+        w_div100_q32,
+        base_attack_mult,
+        thetas,
+        w_div100_theta_q32,
+        valid: true,
+    }
+}
+
+fn build_uch_override_term(
+    weapon: &Weapon,
+    upgrade: u8,
+    override_id: usize,
+    row: &AowAttackRow,
+    damage_idx: usize,
+    data: &GameData,
+) -> UchOverrideTerm {
+    let invalid = UchOverrideTerm {
+        override_id,
+        damage_idx,
+        is_additive: false,
+        additive_thetas: std::array::from_fn(|_| None),
+        additive_thetas_q32: [None; COMBAT_STAT_COUNT],
+        coupled_terms: std::array::from_fn(|_| None),
+        all_positive_influence: false,
+        valid: false,
+    };
+    let Ok(correction) = Correction::resolve(weapon, upgrade, data) else {
+        return invalid;
+    };
+    let Ok(over) = correction.overriding(override_id, row, data) else {
+        return invalid;
+    };
+    if over.is_additive(damage_idx) {
+        let mut additive_thetas: [Option<ExactRational>; COMBAT_STAT_COUNT] =
+            std::array::from_fn(|_| None);
+        let mut additive_thetas_q32 = [None; COMBAT_STAT_COUNT];
+        for stat_idx in 0..COMBAT_STAT_COUNT {
+            let Ok(maybe_theta) = over.ar_coefficient(stat_idx, damage_idx) else {
+                return invalid;
+            };
+            let Some(theta) = maybe_theta else {
+                continue;
+            };
+            if exact_is_negative(&theta) {
+                return invalid;
+            }
+            additive_thetas_q32[stat_idx] =
+                exact_ceil_scaled_i128(&theta, 32).and_then(|v| u64::try_from(v).ok());
+            additive_thetas[stat_idx] = Some(theta);
+        }
+        return UchOverrideTerm {
+            override_id,
+            damage_idx,
+            is_additive: true,
+            additive_thetas,
+            additive_thetas_q32,
+            coupled_terms: std::array::from_fn(|_| None),
+            all_positive_influence: true,
+            valid: true,
+        };
+    }
+
+    let minus_one = ExactRational::zero() - ExactRational::one();
+    let mut coupled_terms: [Option<(ExactRational, ExactRational)>; COMBAT_STAT_COUNT] =
+        std::array::from_fn(|_| None);
+    let mut all_positive_influence = true;
+    for (stat_idx, slot) in coupled_terms.iter_mut().enumerate() {
+        let Ok(maybe_term) = over.skill_term(stat_idx, damage_idx) else {
+            return invalid;
+        };
+        let Some(term) = maybe_term else {
+            continue;
+        };
+        let (offset_unit, coeff_unit) = skill_term_parts(&term);
+        if offset_unit < minus_one || exact_is_negative(&coeff_unit) {
+            return invalid;
+        }
+        if offset_unit <= minus_one {
+            all_positive_influence = false;
+        }
+        *slot = Some((offset_unit, coeff_unit));
+    }
+    UchOverrideTerm {
+        override_id,
+        damage_idx,
+        is_additive: false,
+        additive_thetas: std::array::from_fn(|_| None),
+        additive_thetas_q32: [None; COMBAT_STAT_COUNT],
+        coupled_terms,
+        all_positive_influence,
+        valid: true,
+    }
+}
+
+fn exact_hit_actual_base_cached(
+    weapon: &Weapon,
+    row: &AowAttackRow,
+    dmg_terms: &UchDamageTerms,
+    damage_idx: usize,
+) -> Option<ExactRational> {
+    let w_div100 = dmg_terms.w_div100.as_ref()?;
+    let mv = rational(row.motion_values[damage_idx], "motion value").ok()?;
+    if exact_is_negative(&mv) {
+        return None;
+    }
+    let w_comp = if w_div100.is_zero() || mv.is_zero() {
+        ExactRational::zero()
+    } else {
+        w_div100 * &mv
     };
     let f_comp = if row.uses_fixed_attack_base() {
         let ab = rational(row.attack_base[damage_idx], "fixed attack base").ok()?;
-        let bam = rational(
-            reinforce.base_attack_mult,
-            "reinforce base attack multiplier",
-        )
-        .ok()?;
-        if exact_is_negative(&ab) || exact_is_negative(&bam) {
+        let bam = dmg_terms.base_attack_mult.as_ref()?;
+        if exact_is_negative(&ab) {
             return None;
         }
         if ab.is_zero() || bam.is_zero() {
@@ -1020,25 +1570,33 @@ fn exact_hit_actual_base(
     Some(base)
 }
 
-/// Accumulates a single route hit's exact integer UCH upper-bound contribution into `(b0, y)`.
+/// Accumulates a single route hit's exact integer UCH upper-bound contribution into `b0`,
+/// factored `(curve_id, hit_2h)` buckets (for additive components), and `y_scratch` (for
+/// coupled non-additive components). Reuses cached `(weapon, upgrade)` damage and override terms.
 /// Returns `(can_be_positive, provably_positive)` for `AowFirstHit` selection analysis.
 #[allow(clippy::too_many_arguments)]
-fn accumulate_route_hit(
+fn accumulate_route_hit_factored(
     weapon: &Weapon,
+    upgrade: u8,
     row: &AowAttackRow,
     buff_active: bool,
     buff_ap: &[f32; DAMAGE_TYPE_COUNT],
-    correction: &Correction<'_>,
     data: &GameData,
     mins: [u8; COMBAT_STAT_COUNT],
     c_eff: [usize; COMBAT_STAT_COUNT],
     effective_2h: bool,
+    upgrade_terms: &mut UchUpgradeTerms,
     b0: &mut i128,
-    y: &mut [[i128; 100]; COMBAT_STAT_COUNT],
+    buckets: &mut [CurveBucket; MAX_CURVE_BUCKETS],
+    bucket_len: &mut usize,
+    y_scratch: &mut [i128],
+    stat_touched: &mut [bool; COMBAT_STAT_COUNT],
 ) -> Option<(bool, bool)> {
     let mut can_be_positive = false;
     let mut provably_positive = false;
     let hit_2h = effective_2h && !row.is_disable_both_hands_bonus;
+    let is_throw_scaled = row.is_throw_attack && weapon.critical_damage_percent != 100;
+    let crit_pct = u128::from(weapon.critical_damage_percent);
 
     for (damage_idx, &buff_ap_d) in buff_ap.iter().enumerate().take(DAMAGE_TYPE_COUNT) {
         if row.has_fixed_damage(&data.profile_id) {
@@ -1054,76 +1612,166 @@ fn accumulate_route_hit(
                 *b0 = b0.checked_add(fixed_q56)?;
             }
         } else {
-            let base = exact_hit_actual_base(weapon, row, correction, damage_idx)?;
-            if exact_is_negative(&base) {
+            let mv_f = row.motion_values[damage_idx];
+            if !mv_f.is_finite() || mv_f < 0.0 {
                 return None;
             }
-            if !base.is_zero() {
-                can_be_positive = true;
-                let curve_id = weapon.damage_curve_ids[damage_idx];
-                let base_q56 = exact_ceil_scaled_i128(&base, UCH_SHIFT)?;
-                if let Some(override_id) = row.overwrite_attack_element_correct_id {
-                    let over = correction.overriding(override_id, row, data).ok()?;
-                    if over.is_additive(damage_idx) {
+            let weapon_base_f = weapon.base[damage_idx];
+            if !weapon_base_f.is_finite() || weapon_base_f < 0.0 {
+                return None;
+            }
+            let fixed_ab_nonzero =
+                row.uses_fixed_attack_base() && row.attack_base[damage_idx] != 0.0;
+            if row.uses_fixed_attack_base()
+                && (!row.attack_base[damage_idx].is_finite() || row.attack_base[damage_idx] < 0.0)
+            {
+                return None;
+            }
+
+            if !fixed_ab_nonzero && (mv_f == 0.0 || weapon_base_f == 0.0) {
+                if buff_active {
+                    let buff_q56 = fast_buff_damage_q(buff_ap_d, row.weapon_buff_mv, UCH_SHIFT)?;
+                    if buff_q56 > 0 {
+                        can_be_positive = true;
+                        provably_positive = true;
+                        *b0 = b0.checked_add(i128::try_from(buff_q56).ok()?)?;
+                    }
+                }
+                continue;
+            }
+
+            let dmg_slot = &mut upgrade_terms.damage[damage_idx];
+            if dmg_slot.is_none() {
+                *dmg_slot = Some(build_uch_damage_terms(weapon, upgrade, damage_idx, data));
+            }
+            let dmg_terms = dmg_slot.as_ref().expect("just initialized");
+            if !dmg_terms.valid {
+                return None;
+            }
+
+            let curve_id = weapon.damage_curve_ids[damage_idx];
+
+            if let Some(override_id) = row.overwrite_attack_element_correct_id {
+                if !fixed_ab_nonzero && dmg_terms.w_div100_q32 == Some(0) {
+                    if buff_active {
+                        let buff_q56 =
+                            fast_buff_damage_q(buff_ap_d, row.weapon_buff_mv, UCH_SHIFT)?;
+                        if buff_q56 > 0 {
+                            can_be_positive = true;
+                            provably_positive = true;
+                            *b0 = b0.checked_add(i128::try_from(buff_q56).ok()?)?;
+                        }
+                    }
+                    continue;
+                }
+                let over_pos = match upgrade_terms.overrides.iter().position(|entry| {
+                    entry.override_id == override_id && entry.damage_idx == damage_idx
+                }) {
+                    Some(pos) => pos,
+                    None => {
+                        upgrade_terms.overrides.push(build_uch_override_term(
+                            weapon,
+                            upgrade,
+                            override_id,
+                            row,
+                            damage_idx,
+                            data,
+                        ));
+                        upgrade_terms.overrides.len() - 1
+                    }
+                };
+                let over = &upgrade_terms.overrides[over_pos];
+                if !over.valid {
+                    return None;
+                }
+                if over.is_additive {
+                    // Compute base_q56 (pure integer when pure MV, cached ExactRational otherwise).
+                    let (base_exact, base_q56) = if !fixed_ab_nonzero {
+                        let w_q32 = dmg_terms.w_div100_q32?;
+                        if w_q32 == 0 {
+                            (None, 0_i128)
+                        } else {
+                            let mv_q24 = f32_ceil_scaled_u64(mv_f, 24)?;
+                            let mut b_u128 = w_q32.checked_mul(u128::from(mv_q24))?;
+                            if is_throw_scaled {
+                                b_u128 = b_u128.checked_mul(crit_pct)?.div_ceil(100);
+                            }
+                            (None, i128::try_from(b_u128).ok()?)
+                        }
+                    } else {
+                        let base =
+                            exact_hit_actual_base_cached(weapon, row, dmg_terms, damage_idx)?;
+                        if base.is_zero() {
+                            (None, 0_i128)
+                        } else {
+                            let q56 = exact_ceil_scaled_i128(&base, UCH_SHIFT)?;
+                            (Some(base), q56)
+                        }
+                    };
+                    if base_q56 > 0 {
+                        can_be_positive = true;
                         provably_positive = true;
                         *b0 = b0.checked_add(base_q56)?;
+                        let base_q24 = ceil_shr_u128(base_q56 as u128, 32);
                         for stat_idx in 0..COMBAT_STAT_COUNT {
-                            let Some(theta) = over.ar_coefficient(stat_idx, damage_idx).ok()?
-                            else {
+                            let Some(theta) = over.additive_thetas[stat_idx].as_ref() else {
                                 continue;
                             };
-                            if exact_is_negative(&theta) {
-                                return None;
-                            }
-                            let c_q24 = exact_ceil_scaled_i128(&(&base * &theta), UCH_COEFF_SHIFT)?;
+                            let c_q24: i128 =
+                                match (&base_exact, over.additive_thetas_q32[stat_idx]) {
+                                    (None, Some(theta_q32)) => {
+                                        let prod = base_q24.checked_mul(u128::from(theta_q32))?;
+                                        i128::try_from(ceil_shr_u128(prod, 32)).ok()?
+                                    }
+                                    (Some(base), _) => {
+                                        exact_ceil_scaled_i128(&(base * theta), UCH_COEFF_SHIFT)?
+                                    }
+                                    (None, None) => {
+                                        let base = exact_hit_actual_base_cached(
+                                            weapon, row, dmg_terms, damage_idx,
+                                        )?;
+                                        exact_ceil_scaled_i128(&(base * theta), UCH_COEFF_SHIFT)?
+                                    }
+                                };
                             if c_q24 < 0 {
                                 return None;
                             }
-                            if c_q24 == 0 {
-                                continue;
-                            }
-                            for (v, y_slot) in
-                                y[stat_idx].iter_mut().enumerate().take(c_eff[stat_idx] + 1)
-                            {
-                                let raw = mins[stat_idx] + v as u8;
-                                let eff = if stat_idx == 0 && hit_2h {
-                                    (u16::from(raw) * 3) / 2
-                                } else {
-                                    u16::from(raw)
-                                };
-                                let gamma_q32 = data.calc_curve_ceil_q32(curve_id, eff)?;
-                                let contrib = c_q24.checked_mul(i128::from(gamma_q32))?;
-                                *y_slot = y_slot.checked_add(contrib)?;
-                            }
+                            add_to_curve_bucket(
+                                buckets, bucket_len, curve_id, hit_2h, stat_idx, c_q24,
+                            )?;
                         }
-                    } else {
-                        // Coupled (non-additive) component:
-                        // If any routed stat j has max_{v} t_j(v) < 0, bonus <= min_{j: max<0} max t_j.
-                        // Otherwise bonus <= sum_i max(0, t_i(v)) which is 1D separable per stat!
-                        let minus_one = ExactRational::zero() - ExactRational::one();
-                        let mut all_positive_influence = true;
+                    }
+                } else {
+                    // Coupled (non-additive) component:
+                    // If any routed stat j has max_{v} t_j(v) < 0, bonus <= min_{j: max<0} max t_j.
+                    // Otherwise bonus <= sum_i max(0, t_i(v)) which is 1D separable per stat!
+                    let base = exact_hit_actual_base_cached(weapon, row, dmg_terms, damage_idx)?;
+                    if !base.is_zero() {
+                        can_be_positive = true;
+                        let base_q56 = exact_ceil_scaled_i128(&base, UCH_SHIFT)?;
+                        let meta_slice = data
+                            .calc_curve_meta
+                            .get(curve_id)
+                            .and_then(Option::as_ref)
+                            .map(|m| m.ceil_q32.as_slice());
                         let mut min_neg_max: Option<i128> = None;
                         let mut per_stat_t = [[0_i128; 100]; COMBAT_STAT_COUNT];
                         let mut routed = [false; COMBAT_STAT_COUNT];
                         for stat_idx in 0..COMBAT_STAT_COUNT {
-                            let Some(term) = over.skill_term(stat_idx, damage_idx).ok()? else {
+                            let Some((offset_unit, coeff_unit)) =
+                                over.coupled_terms[stat_idx].as_ref()
+                            else {
                                 continue;
                             };
                             routed[stat_idx] = true;
-                            let (offset_unit, coeff_unit) = skill_term_parts(&term);
-                            if offset_unit < minus_one || exact_is_negative(&coeff_unit) {
-                                return None;
-                            }
-                            if offset_unit <= minus_one {
-                                all_positive_influence = false;
-                            }
-                            let offset = &base * &offset_unit;
+                            let offset = &base * offset_unit;
                             let offset_q56 = exact_ceil_scaled_i128(&offset, UCH_SHIFT)?;
-                            let coeff = &base * &coeff_unit;
+                            let coeff = &base * coeff_unit;
                             let coeff_q24 = exact_ceil_scaled_i128(&coeff, UCH_COEFF_SHIFT)?;
                             if coeff_q24 < 0 {
                                 return None;
                             }
+                            let is_2h_str = stat_idx == 0 && hit_2h;
                             let mut stat_max = i128::MIN;
                             for (v, t_slot) in per_stat_t[stat_idx]
                                 .iter_mut()
@@ -1131,12 +1779,15 @@ fn accumulate_route_hit(
                                 .take(c_eff[stat_idx] + 1)
                             {
                                 let raw = mins[stat_idx] + v as u8;
-                                let eff = if stat_idx == 0 && hit_2h {
+                                let eff = if is_2h_str {
                                     (u16::from(raw) * 3) / 2
                                 } else {
                                     u16::from(raw)
                                 };
-                                let gamma_q32 = data.calc_curve_ceil_q32(curve_id, eff)?;
+                                let gamma_q32 = match meta_slice {
+                                    Some(slice) => (*slice.get(usize::from(eff))?)?,
+                                    None => data.calc_curve_ceil_q32(curve_id, eff)?,
+                                };
                                 let t_v = offset_q56
                                     .checked_add(coeff_q24.checked_mul(i128::from(gamma_q32))?)?;
                                 *t_slot = t_v;
@@ -1151,7 +1802,7 @@ fn accumulate_route_hit(
                                 });
                             }
                         }
-                        if all_positive_influence {
+                        if over.all_positive_influence {
                             provably_positive = true;
                         }
                         if let Some(cap_neg) = min_neg_max {
@@ -1163,46 +1814,87 @@ fn accumulate_route_hit(
                                 if !routed[stat_idx] {
                                     continue;
                                 }
-                                for v in 0..=c_eff[stat_idx] {
+                                let row_start = stat_idx * 100;
+                                let len = c_eff[stat_idx] + 1;
+                                if !stat_touched[stat_idx] {
+                                    y_scratch[row_start..row_start + len].fill(0);
+                                    stat_touched[stat_idx] = true;
+                                }
+                                for v in 0..len {
                                     let pos = per_stat_t[stat_idx][v].max(0);
                                     if pos > 0 {
-                                        y[stat_idx][v] = y[stat_idx][v].checked_add(pos)?;
+                                        let slot = &mut y_scratch[row_start + v];
+                                        *slot = slot.checked_add(pos)?;
                                     }
                                 }
                             }
                         }
                     }
-                } else {
+                }
+            } else if !fixed_ab_nonzero {
+                // Pure MV fast path (zero ExactRational allocations!).
+                if mv_f > 0.0 {
+                    let w_q32 = dmg_terms.w_div100_q32?;
+                    if w_q32 > 0 {
+                        let mv_q24 = f32_ceil_scaled_u64(mv_f, 24)?;
+                        let mv_u128 = u128::from(mv_q24);
+                        let mut base_u128 = w_q32.checked_mul(mv_u128)?;
+                        if is_throw_scaled {
+                            base_u128 = base_u128.checked_mul(crit_pct)?.div_ceil(100);
+                        }
+                        let base_q56 = i128::try_from(base_u128).ok()?;
+                        can_be_positive = true;
+                        provably_positive = true;
+                        *b0 = b0.checked_add(base_q56)?;
+                        for stat_idx in 0..COMBAT_STAT_COUNT {
+                            let w_theta_q32 = dmg_terms.w_div100_theta_q32[stat_idx];
+                            if w_theta_q32 == 0 {
+                                if dmg_terms.thetas[stat_idx].is_some() {
+                                    let theta = dmg_terms.thetas[stat_idx].as_ref().unwrap();
+                                    let base = exact_hit_actual_base_cached(
+                                        weapon, row, dmg_terms, damage_idx,
+                                    )?;
+                                    let c_q24 =
+                                        exact_ceil_scaled_i128(&(base * theta), UCH_COEFF_SHIFT)?;
+                                    if c_q24 < 0 {
+                                        return None;
+                                    }
+                                    add_to_curve_bucket(
+                                        buckets, bucket_len, curve_id, hit_2h, stat_idx, c_q24,
+                                    )?;
+                                }
+                                continue;
+                            }
+                            let mut c_u128 = ceil_shr_u128(w_theta_q32.checked_mul(mv_u128)?, 32);
+                            if is_throw_scaled {
+                                c_u128 = c_u128.checked_mul(crit_pct)?.div_ceil(100);
+                            }
+                            let c_q24 = i128::try_from(c_u128).ok()?;
+                            add_to_curve_bucket(
+                                buckets, bucket_len, curve_id, hit_2h, stat_idx, c_q24,
+                            )?;
+                        }
+                    }
+                }
+            } else {
+                // Non-override hit with fixed attack base (arrows/bullets/add_base_atk).
+                let base = exact_hit_actual_base_cached(weapon, row, dmg_terms, damage_idx)?;
+                if !base.is_zero() {
+                    can_be_positive = true;
                     provably_positive = true;
+                    let base_q56 = exact_ceil_scaled_i128(&base, UCH_SHIFT)?;
                     *b0 = b0.checked_add(base_q56)?;
                     for stat_idx in 0..COMBAT_STAT_COUNT {
-                        let Some(theta) = correction.ar_coefficient(stat_idx, damage_idx).ok()?
-                        else {
+                        let Some(theta) = dmg_terms.thetas[stat_idx].as_ref() else {
                             continue;
                         };
-                        if exact_is_negative(&theta) {
-                            return None;
-                        }
-                        let c_q24 = exact_ceil_scaled_i128(&(&base * &theta), UCH_COEFF_SHIFT)?;
+                        let c_q24 = exact_ceil_scaled_i128(&(&base * theta), UCH_COEFF_SHIFT)?;
                         if c_q24 < 0 {
                             return None;
                         }
-                        if c_q24 == 0 {
-                            continue;
-                        }
-                        for (v, y_slot) in
-                            y[stat_idx].iter_mut().enumerate().take(c_eff[stat_idx] + 1)
-                        {
-                            let raw = mins[stat_idx] + v as u8;
-                            let eff = if stat_idx == 0 && hit_2h {
-                                (u16::from(raw) * 3) / 2
-                            } else {
-                                u16::from(raw)
-                            };
-                            let gamma_q32 = data.calc_curve_ceil_q32(curve_id, eff)?;
-                            let contrib = c_q24.checked_mul(i128::from(gamma_q32))?;
-                            *y_slot = y_slot.checked_add(contrib)?;
-                        }
+                        add_to_curve_bucket(
+                            buckets, bucket_len, curve_id, hit_2h, stat_idx, c_q24,
+                        )?;
                     }
                 }
             }
@@ -1221,23 +1913,312 @@ fn accumulate_route_hit(
     Some((can_be_positive, provably_positive))
 }
 
-fn solve_uch_from_tables(
+fn solve_presorted_hull_from_scratch(
     mut b0: i128,
-    y: &[[i128; 100]; COMBAT_STAT_COUNT],
     c_eff: [usize; COMBAT_STAT_COUNT],
-    p_min: usize,
-    p_max: usize,
+    stat_touched: [bool; COMBAT_STAT_COUNT],
+    y_scratch: &[i128],
+    hull_pts: &mut Vec<(u8, i128)>,
+    seg_dy: &mut Vec<i128>,
+    seg_dx: &mut Vec<u8>,
 ) -> Option<i128> {
-    let mut segs = [HullSeg { dx: 0, dy: 0 }; COMBAT_STAT_COUNT * 99];
-    let mut seg_len = 0_usize;
+    seg_dy.clear();
+    seg_dx.clear();
     for stat_idx in 0..COMBAT_STAT_COUNT {
-        b0 = b0.checked_add(y[stat_idx][0])?;
+        if !stat_touched[stat_idx] {
+            if c_eff[stat_idx] > 0 {
+                seg_dx.push(c_eff[stat_idx] as u8);
+                seg_dy.push(0);
+            }
+            continue;
+        }
+        let row_start = stat_idx * 100;
+        let slice = &y_scratch[row_start..row_start + c_eff[stat_idx] + 1];
+        b0 = b0.checked_add(slice[0])?;
         if c_eff[stat_idx] > 0 {
-            push_upper_hull_segments(&y[stat_idx], c_eff[stat_idx], &mut segs, &mut seg_len)?;
+            push_upper_hull_segments_soa(slice, c_eff[stat_idx], hull_pts, seg_dy, seg_dx)?;
         }
     }
-    let gain = greedy_hull_gain(&mut segs[..seg_len], p_min, p_max)?;
-    b0.checked_add(gain)
+    sort_hull_segments_soa(seg_dy, seg_dx)?;
+    Some(b0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn uch_route_inner<'r, 'd: 'r>(
+    route: ScalarRouteRef<'r, 'd>,
+    weapon: &Weapon,
+    upgrade: u8,
+    data: &GameData,
+    mins: [u8; COMBAT_STAT_COUNT],
+    caps: [u8; COMBAT_STAT_COUNT],
+    active: [bool; COMBAT_STAT_COUNT],
+    p_min: usize,
+    p_max: usize,
+    two_handing_bonus: bool,
+    first_hit: bool,
+    world_multiplier: f32,
+    build_hulls: bool,
+    cache: &mut UchWeaponCache,
+) -> Option<(ScaledBound, Option<RouteUchHulls>)> {
+    if !world_multiplier.is_finite() || world_multiplier < 0.0 || p_min > p_max {
+        return None;
+    }
+    for i in 0..COMBAT_STAT_COUNT {
+        let hi = mins[i].checked_add(caps[i])?;
+        if hi > MAX_STAT_VALUE {
+            return None;
+        }
+    }
+    let wm_q24 = f32_ceil_scaled_u64(world_multiplier, MULT_SHIFT)?;
+    if route.is_empty() {
+        let hulls = build_hulls.then(|| {
+            if first_hit {
+                RouteUchHulls::FirstHit(Box::new([]))
+            } else {
+                RouteUchHulls::Full(PresortedUchHull {
+                    b0_q56: 0,
+                    seg_dy: Box::new([]),
+                    seg_dx: Box::new([]),
+                    max_caps: [0; COMBAT_STAT_COUNT],
+                })
+            }
+        });
+        return Some((ScaledBound::ZERO, hulls));
+    }
+    if !build_hulls && wm_q24 == 0 {
+        return Some((ScaledBound::ZERO, None));
+    }
+
+    let effective_2h = two_handing_bonus && !weapon.disable_two_hand_bonus;
+    data.reinforce_level(weapon.reinforce_type, upgrade)?;
+    let c_eff: [usize; COMBAT_STAT_COUNT] = std::array::from_fn(|i| {
+        if active[i] && p_max > 0 {
+            usize::from(caps[i]).min(p_max)
+        } else {
+            0
+        }
+    });
+    let max_caps: [u8; COMBAT_STAT_COUNT] = std::array::from_fn(|i| c_eff[i] as u8);
+
+    cache.ensure_scratch();
+    let upgrade_idx = cache.upgrade_index(upgrade);
+    let UchWeaponCache {
+        upgrades,
+        seg_dy,
+        seg_dx,
+        hull_pts,
+        y_scratch,
+    } = cache;
+    let upgrade_terms = &mut upgrades[upgrade_idx].1;
+
+    let empty_bucket = CurveBucket {
+        curve_id: 0,
+        hit_2h: false,
+        coeff_q24: [0; COMBAT_STAT_COUNT],
+    };
+
+    if first_hit {
+        let mut best_q56 = 0_i128;
+        let mut any_seen = false;
+        let mut buckets = [empty_bucket; MAX_CURVE_BUCKETS];
+        let mut hit_hulls = if build_hulls {
+            Vec::with_capacity(route.len())
+        } else {
+            Vec::new()
+        };
+        for hit in route.iter_hits() {
+            let mut b0 = 0_i128;
+            let mut bucket_len = 0_usize;
+            let mut stat_touched = [false; COMBAT_STAT_COUNT];
+            let (can_be_pos, provably_pos) = accumulate_route_hit_factored(
+                weapon,
+                upgrade,
+                hit.row,
+                hit.buff_active,
+                &hit.buff_attack_power,
+                data,
+                mins,
+                c_eff,
+                effective_2h,
+                upgrade_terms,
+                &mut b0,
+                &mut buckets,
+                &mut bucket_len,
+                y_scratch,
+                &mut stat_touched,
+            )?;
+            if !can_be_pos {
+                continue;
+            }
+            flush_curve_buckets(
+                &buckets[..bucket_len],
+                data,
+                mins,
+                c_eff,
+                y_scratch,
+                &mut stat_touched,
+            )?;
+            let b0_total = solve_presorted_hull_from_scratch(
+                b0,
+                c_eff,
+                stat_touched,
+                y_scratch,
+                hull_pts,
+                seg_dy,
+                seg_dx,
+            )?;
+            let gain = eval_presorted_hull_gain(seg_dy, seg_dx, p_min, p_max)?;
+            let val = b0_total.checked_add(gain)?;
+            if build_hulls {
+                hit_hulls.push(PresortedUchHull {
+                    b0_q56: b0_total,
+                    seg_dy: seg_dy.as_slice().into(),
+                    seg_dx: seg_dx.as_slice().into(),
+                    max_caps,
+                });
+            }
+            if !any_seen {
+                best_q56 = val;
+                any_seen = true;
+                if provably_pos {
+                    // First potentially-positive hit is strictly positive for all allocations.
+                    break;
+                }
+            } else if val > best_q56 {
+                best_q56 = val;
+            }
+        }
+        let bound = scale_q56_by_world_mult_q24(best_q56, wm_q24)?;
+        let hulls = build_hulls.then(|| RouteUchHulls::FirstHit(hit_hulls.into_boxed_slice()));
+        Some((bound, hulls))
+    } else {
+        let mut b0 = 0_i128;
+        let mut buckets = [empty_bucket; MAX_CURVE_BUCKETS];
+        let mut bucket_len = 0_usize;
+        let mut stat_touched = [false; COMBAT_STAT_COUNT];
+        for hit in route.iter_hits() {
+            accumulate_route_hit_factored(
+                weapon,
+                upgrade,
+                hit.row,
+                hit.buff_active,
+                &hit.buff_attack_power,
+                data,
+                mins,
+                c_eff,
+                effective_2h,
+                upgrade_terms,
+                &mut b0,
+                &mut buckets,
+                &mut bucket_len,
+                y_scratch,
+                &mut stat_touched,
+            )?;
+        }
+        flush_curve_buckets(
+            &buckets[..bucket_len],
+            data,
+            mins,
+            c_eff,
+            y_scratch,
+            &mut stat_touched,
+        )?;
+        let b0_total = solve_presorted_hull_from_scratch(
+            b0,
+            c_eff,
+            stat_touched,
+            y_scratch,
+            hull_pts,
+            seg_dy,
+            seg_dx,
+        )?;
+        let gain = eval_presorted_hull_gain(seg_dy, seg_dx, p_min, p_max)?;
+        let val = b0_total.checked_add(gain)?;
+        let bound = scale_q56_by_world_mult_q24(val, wm_q24)?;
+        let hulls = build_hulls.then(|| {
+            RouteUchHulls::Full(PresortedUchHull {
+                b0_q56: b0_total,
+                seg_dy: seg_dy.as_slice().into(),
+                seg_dx: seg_dx.as_slice().into(),
+                max_caps,
+            })
+        });
+        Some((bound, hulls))
+    }
+}
+
+/// Budget-aware Upper Concave Hull (UCH) exact upper bound for an AoW route that also returns
+/// reusable pre-sorted hulls for lower-level evaluations in a single pass.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn uch_route_upper_bound_and_hulls<'r, 'd: 'r>(
+    route: impl Into<ScalarRouteRef<'r, 'd>>,
+    weapon: &Weapon,
+    upgrade: u8,
+    data: &GameData,
+    mins: [u8; COMBAT_STAT_COUNT],
+    caps: [u8; COMBAT_STAT_COUNT],
+    active: [bool; COMBAT_STAT_COUNT],
+    p_min: usize,
+    p_max: usize,
+    two_handing_bonus: bool,
+    first_hit: bool,
+    world_multiplier: f32,
+    cache: &mut UchWeaponCache,
+) -> Option<(ScaledBound, RouteUchHulls)> {
+    let (bound, hulls) = uch_route_inner(
+        route.into(),
+        weapon,
+        upgrade,
+        data,
+        mins,
+        caps,
+        active,
+        p_min,
+        p_max,
+        two_handing_bonus,
+        first_hit,
+        world_multiplier,
+        true,
+        cache,
+    )?;
+    Some((bound, hulls?))
+}
+
+/// Budget-aware Upper Concave Hull (UCH) exact upper bound for an AoW route, reusing a
+/// caller-owned `UchWeaponCache` for the same weapon.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn uch_route_upper_bound_cached<'r, 'd: 'r>(
+    route: impl Into<ScalarRouteRef<'r, 'd>>,
+    weapon: &Weapon,
+    upgrade: u8,
+    data: &GameData,
+    mins: [u8; COMBAT_STAT_COUNT],
+    caps: [u8; COMBAT_STAT_COUNT],
+    active: [bool; COMBAT_STAT_COUNT],
+    p_min: usize,
+    p_max: usize,
+    two_handing_bonus: bool,
+    first_hit: bool,
+    world_multiplier: f32,
+    cache: &mut UchWeaponCache,
+) -> Option<ScaledBound> {
+    let (bound, _) = uch_route_inner(
+        route.into(),
+        weapon,
+        upgrade,
+        data,
+        mins,
+        caps,
+        active,
+        p_min,
+        p_max,
+        two_handing_bonus,
+        first_hit,
+        world_multiplier,
+        false,
+        cache,
+    )?;
+    Some(bound)
 }
 
 /// Budget-aware Upper Concave Hull (UCH) exact upper bound for an AoW route.
@@ -1263,96 +2244,24 @@ pub(crate) fn uch_route_upper_bound<'r, 'd: 'r>(
     first_hit: bool,
     world_multiplier: f32,
 ) -> Option<ScaledBound> {
-    let route = route.into();
-    if !world_multiplier.is_finite() || world_multiplier < 0.0 || p_min > p_max {
-        return None;
-    }
-    for i in 0..COMBAT_STAT_COUNT {
-        let hi = mins[i].checked_add(caps[i])?;
-        if hi > MAX_STAT_VALUE {
-            return None;
-        }
-    }
-    if route.is_empty() || world_multiplier == 0.0 {
-        return Some(ScaledBound::ZERO);
-    }
-
-    let correction = Correction::resolve(weapon, upgrade, data).ok()?;
-    let effective_2h = two_handing_bonus && !weapon.disable_two_hand_bonus;
-    let c_eff: [usize; COMBAT_STAT_COUNT] = std::array::from_fn(|i| {
-        if active[i] && p_max > 0 {
-            usize::from(caps[i]).min(p_max)
-        } else {
-            0
-        }
-    });
-
-    let unscaled_q56 = if first_hit {
-        let mut best_q56 = 0_i128;
-        let mut any_seen = false;
-        for hit in route.iter_hits() {
-            let mut b0 = 0_i128;
-            let mut y = [[0_i128; 100]; COMBAT_STAT_COUNT];
-            let (can_be_pos, provably_pos) = accumulate_route_hit(
-                weapon,
-                hit.row,
-                hit.buff_active,
-                &hit.buff_attack_power,
-                &correction,
-                data,
-                mins,
-                c_eff,
-                effective_2h,
-                &mut b0,
-                &mut y,
-            )?;
-            if !can_be_pos {
-                continue;
-            }
-            let val = solve_uch_from_tables(b0, &y, c_eff, p_min, p_max)?;
-            if !any_seen {
-                best_q56 = val;
-                any_seen = true;
-                if provably_pos {
-                    // First potentially-positive hit is strictly positive for all allocations.
-                    break;
-                }
-            } else if val > best_q56 {
-                best_q56 = val;
-            }
-        }
-        best_q56
-    } else {
-        let mut b0 = 0_i128;
-        let mut y = [[0_i128; 100]; COMBAT_STAT_COUNT];
-        for hit in route.iter_hits() {
-            accumulate_route_hit(
-                weapon,
-                hit.row,
-                hit.buff_active,
-                &hit.buff_attack_power,
-                &correction,
-                data,
-                mins,
-                c_eff,
-                effective_2h,
-                &mut b0,
-                &mut y,
-            )?;
-        }
-        solve_uch_from_tables(b0, &y, c_eff, p_min, p_max)?
-    };
-
-    if unscaled_q56 <= 0 {
-        return Some(ScaledBound::ZERO);
-    }
-    let val = unscaled_q56 as u128;
-    if world_multiplier == 1.0 {
-        return Some(ScaledBound::new(val, UCH_SHIFT));
-    }
-    let wm_q24 = f32_ceil_scaled_u64(world_multiplier, MULT_SHIFT)?;
-    let prod = val.checked_mul(u128::from(wm_q24))?;
-    Some(ScaledBound::new(ceil_shr_u128(prod, MULT_SHIFT), UCH_SHIFT))
+    let mut cache = UchWeaponCache::default();
+    let (bound, _) = uch_route_inner(
+        route.into(),
+        weapon,
+        upgrade,
+        data,
+        mins,
+        caps,
+        active,
+        p_min,
+        p_max,
+        two_handing_bonus,
+        first_hit,
+        world_multiplier,
+        false,
+        &mut cache,
+    )?;
+    Some(bound)
 }
 
 #[cfg(kani)]
@@ -1483,6 +2392,45 @@ mod kani_proofs {
                 + i32::from(t1) * i32::from(dy1) * i32::from(dx0),
         );
         assert!(lhs >= rhs);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn proof_eval_presorted_hull_matches_greedy_hull_gain() {
+        let dx0: u8 = kani::any();
+        let dx1: u8 = kani::any();
+        let dy0: i8 = kani::any();
+        let dy1: i8 = kani::any();
+        let p_min: u8 = kani::any();
+        let p_max: u8 = kani::any();
+
+        kani::assume((1..=3).contains(&dx0));
+        kani::assume((1..=3).contains(&dx1));
+        kani::assume((-16..=16).contains(&dy0));
+        kani::assume((-16..=16).contains(&dy1));
+        kani::assume(p_min <= p_max && p_max <= 6);
+
+        let s0 = HullSeg {
+            dx: dx0,
+            dy: i128::from(dy0),
+        };
+        let s1 = HullSeg {
+            dx: dx1,
+            dy: i128::from(dy1),
+        };
+        kani::assume(s0.dy * i128::from(s1.dx) >= s1.dy * i128::from(s0.dx));
+
+        let seg_dy = [s0.dy, s1.dy];
+        let seg_dx = [s0.dx, s1.dx];
+        let mut segs = [s0, s1];
+
+        let presorted =
+            eval_presorted_hull_gain(&seg_dy, &seg_dx, usize::from(p_min), usize::from(p_max));
+        let greedy = greedy_hull_gain(&mut segs, usize::from(p_min), usize::from(p_max));
+        assert!(presorted.is_some() == greedy.is_some());
+        if let (Some(p), Some(g)) = (presorted, greedy) {
+            assert!(p == g);
+        }
     }
 }
 
@@ -2526,78 +3474,339 @@ mod tests {
             None
         );
 
-        // accumulate_route_hit rejects negative scaling, negative base, and negative override.
+        // accumulate_route_hit_factored rejects negative scaling, negative base, and negative override.
         let buff_ap = [0.0_f32; DAMAGE_TYPE_COUNT];
         let c_eff = [2_usize; COMBAT_STAT_COUNT];
         let mut b0 = 0_i128;
-        let mut y = [[0_i128; 100]; COMBAT_STAT_COUNT];
+        let empty_bucket = CurveBucket {
+            curve_id: 0,
+            hit_2h: false,
+            coeff_q24: [0; COMBAT_STAT_COUNT],
+        };
+        let mut buckets = [empty_bucket; MAX_CURVE_BUCKETS];
+        let mut bucket_len = 0_usize;
+        let mut y_scratch = vec![0_i128; COMBAT_STAT_COUNT * 100];
+        let mut stat_touched = [false; COMBAT_STAT_COUNT];
+        let mut upg_terms = UchUpgradeTerms {
+            damage: std::array::from_fn(|_| None),
+            overrides: Vec::new(),
+        };
         assert_eq!(
-            accumulate_route_hit(
+            accumulate_route_hit_factored(
                 &base_weapon,
+                25,
                 &row,
                 false,
                 &buff_ap,
-                &corr,
                 &data,
                 mins,
                 c_eff,
                 false,
+                &mut upg_terms,
                 &mut b0,
-                &mut y,
+                &mut buckets,
+                &mut bucket_len,
+                &mut y_scratch,
+                &mut stat_touched,
             ),
             None
         );
         row.overwrite_attack_element_correct_id = None;
-        let neg_corr = Correction::resolve(&neg_scaling_weapon, 25, &data).expect("correction");
+        upg_terms.damage = std::array::from_fn(|_| None);
         assert_eq!(
-            accumulate_route_hit(
+            accumulate_route_hit_factored(
                 &neg_scaling_weapon,
+                25,
                 &row,
                 false,
                 &buff_ap,
-                &neg_corr,
                 &data,
                 mins,
                 c_eff,
                 false,
+                &mut upg_terms,
                 &mut b0,
-                &mut y,
+                &mut buckets,
+                &mut bucket_len,
+                &mut y_scratch,
+                &mut stat_touched,
             ),
             None
         );
+        upg_terms.damage = std::array::from_fn(|_| None);
         assert_eq!(
-            accumulate_route_hit(
+            accumulate_route_hit_factored(
                 &neg_base_weapon,
+                25,
                 &row,
                 false,
                 &buff_ap,
-                &corr,
                 &data,
                 mins,
                 c_eff,
                 false,
+                &mut upg_terms,
                 &mut b0,
-                &mut y,
+                &mut buckets,
+                &mut bucket_len,
+                &mut y_scratch,
+                &mut stat_touched,
             ),
             None
         );
         let mut neg_mv_row = row.clone();
         neg_mv_row.motion_values[0] = -10.0;
+        upg_terms.damage = std::array::from_fn(|_| None);
         assert_eq!(
-            accumulate_route_hit(
+            accumulate_route_hit_factored(
                 &base_weapon,
+                25,
                 &neg_mv_row,
                 false,
                 &buff_ap,
-                &corr,
                 &data,
                 mins,
                 c_eff,
                 false,
+                &mut upg_terms,
                 &mut b0,
-                &mut y,
+                &mut buckets,
+                &mut bucket_len,
+                &mut y_scratch,
+                &mut stat_touched,
             ),
             None
         );
+    }
+
+    #[test]
+    fn presorted_uch_hull_matches_at_max_and_dominates_lower_levels_incl_dipping() {
+        // 1. Vanilla & Convergence routes: exact equality at max_level, soundness at lower budgets.
+        for profile in [VANILLA_PROFILE_ID, CONVERGENCE_PROFILE_ID] {
+            let data = load_embedded_game_profile(profile).expect("profile");
+            let mut checked = 0_usize;
+            for (weapon_name, affinity, ash_id) in if profile == VANILLA_PROFILE_ID {
+                vec![
+                    ("Caestus", "Occult", 205),
+                    ("Claymore", "Standard", 110),
+                    ("Katar", "Standard", 205),
+                ]
+            } else {
+                data.weapons
+                    .iter()
+                    .filter(|w| data.weapon_ar_supported(w))
+                    .filter_map(|w| {
+                        let aow = data
+                            .aows
+                            .iter()
+                            .find(|a| data.aow_compatible_with_weapon(a, w))?;
+                        Some((w.name.as_str(), w.affinity.as_str(), aow.aow_id))
+                    })
+                    .take(3)
+                    .collect()
+            } {
+                let Some(weapon) = data
+                    .weapons
+                    .iter()
+                    .find(|w| w.name == weapon_name && w.affinity == affinity)
+                else {
+                    continue;
+                };
+                let top = data.rules.max_upgrade(weapon.is_somber);
+                let rows: Vec<_> = data
+                    .aow_attack_rows(ash_id)
+                    .iter()
+                    .filter(|r| !r.is_lacking_fp)
+                    .collect();
+                let Some(routes) = prepare_scalar_aow_routes(&rows, &data).unwrap() else {
+                    continue;
+                };
+                let mut cache = UchWeaponCache::default();
+                let mins = [12_u8; COMBAT_STAT_COUNT];
+                let hi_caps = [6_u8, 6, 4, 4, 4];
+                let active = [true; COMBAT_STAT_COUNT];
+                for route in routes.iter().take(2) {
+                    for two_handing in [false, true] {
+                        for first_hit in [false, true] {
+                            for wm in [1.0_f32, 2.05_f32] {
+                                let wm_q24 = f32_ceil_scaled_u64(wm, MULT_SHIFT).unwrap();
+                                let direct = uch_route_upper_bound(
+                                    route,
+                                    weapon,
+                                    top,
+                                    &data,
+                                    mins,
+                                    hi_caps,
+                                    active,
+                                    0,
+                                    10,
+                                    two_handing,
+                                    first_hit,
+                                    wm,
+                                )
+                                .expect("direct bound");
+                                let (bundled, hulls) = uch_route_upper_bound_and_hulls(
+                                    route,
+                                    weapon,
+                                    top,
+                                    &data,
+                                    mins,
+                                    hi_caps,
+                                    active,
+                                    0,
+                                    10,
+                                    two_handing,
+                                    first_hit,
+                                    wm,
+                                    &mut cache,
+                                )
+                                .expect("bundled bound + hulls");
+                                assert_eq!(bundled, direct);
+                                assert_eq!(
+                                    eval_route_uch_hulls(&hulls, 0, 10, wm_q24),
+                                    Some(direct)
+                                );
+                                // Lower-level reuse at p_min > 0 and p_min == 0.
+                                for (p_min_lo, p_max_lo) in [(0, 4), (2, 4), (4, 6)] {
+                                    let reused =
+                                        eval_route_uch_hulls(&hulls, p_min_lo, p_max_lo, wm_q24)
+                                            .expect("reused hull bound")
+                                            .to_exact();
+                                    for (v0, v1, v2, v3, v4) in [
+                                        (0, 0, 0, 0, 0),
+                                        (2, 0, 0, 0, 0),
+                                        (0, 4, 0, 0, 0),
+                                        (1, 1, 1, 1, 0),
+                                        (2, 2, 1, 1, 0),
+                                    ] {
+                                        let spent = usize::from(v0 + v1 + v2 + v3 + v4);
+                                        if spent < p_min_lo || spent > p_max_lo {
+                                            continue;
+                                        }
+                                        let s = stats_from([
+                                            12 + v0,
+                                            12 + v1,
+                                            12 + v2,
+                                            12 + v3,
+                                            12 + v4,
+                                        ]);
+                                        let eff = effective_str(
+                                            s.str,
+                                            two_handing,
+                                            weapon.disable_two_hand_bonus,
+                                        );
+                                        let (first, full) = exact_scalar_route(
+                                            route, weapon, top, &s, eff, wm, &data,
+                                        )
+                                        .unwrap();
+                                        let actual = if first_hit { first } else { full };
+                                        assert!(
+                                            reused >= actual,
+                                            "{profile} {weapon_name} route={} p=[{p_min_lo},{p_max_lo}] 2h={two_handing} first={first_hit}",
+                                            route.route_id
+                                        );
+                                    }
+                                }
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(checked > 0, "{profile}: no routes checked");
+        }
+
+        // 2. Dipping curve with lower-level reuse and p_min > 0.
+        let mut data = load_embedded_game_profile(VANILLA_PROFILE_ID).expect("vanilla");
+        let weapon = data
+            .weapons
+            .iter()
+            .find(|w| w.name == "Claymore" && w.affinity == "Standard")
+            .unwrap()
+            .clone();
+        let curve = data.calc_curve_mut(weapon.damage_curve_ids[0]).unwrap();
+        curve[12] = Some(1.0);
+        curve[13] = Some(0.3);
+        curve[14] = Some(0.7);
+        curve[15] = Some(0.2);
+        curve[16] = Some(0.9);
+        curve[17] = Some(0.4);
+        curve[18] = Some(0.8);
+
+        let rows: Vec<_> = data
+            .aow_attack_rows(110)
+            .iter()
+            .filter(|r| !r.is_lacking_fp)
+            .collect();
+        let route = &prepare_scalar_aow_routes(&rows, &data).unwrap().unwrap()[0];
+        let mut cache = UchWeaponCache::default();
+        let mins = [12_u8; COMBAT_STAT_COUNT];
+        let hi_caps = [6_u8, 4, 0, 0, 0];
+        let active = [true, true, false, false, false];
+        let wm = 1.5_f32;
+        let wm_q24 = f32_ceil_scaled_u64(wm, MULT_SHIFT).unwrap();
+        for first_hit in [false, true] {
+            let (bound_hi, hulls) = uch_route_upper_bound_and_hulls(
+                route, &weapon, 25, &data, mins, hi_caps, active, 0, 10, false, first_hit, wm,
+                &mut cache,
+            )
+            .expect("dipping hulls");
+            assert_eq!(eval_route_uch_hulls(&hulls, 0, 10, wm_q24), Some(bound_hi));
+            for (p_min_lo, p_max_lo) in [(0, 4), (1, 1), (2, 5), (3, 6)] {
+                let reused = eval_route_uch_hulls(&hulls, p_min_lo, p_max_lo, wm_q24)
+                    .expect("dipping reused")
+                    .to_exact();
+                for v0 in 0..=4_u8 {
+                    for v1 in 0..=3_u8 {
+                        let spent = usize::from(v0 + v1);
+                        if spent < p_min_lo || spent > p_max_lo {
+                            continue;
+                        }
+                        let s = stats_from([12 + v0, 12 + v1, 12, 12, 12]);
+                        let (first, full) =
+                            exact_scalar_route(route, &weapon, 25, &s, u16::from(s.str), wm, &data)
+                                .unwrap();
+                        let actual = if first_hit { first } else { full };
+                        assert!(
+                            reused >= actual,
+                            "dipping first={first_hit} p=[{p_min_lo},{p_max_lo}] v=({v0},{v1})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn eval_presorted_hull_gain_matches_greedy_hull_gain_multi_segment() {
+        let cases: &[&[(u8, i128)]] = &[
+            &[(3, 15), (2, 8), (3, 0), (2, -5), (4, -14)],
+            &[(2, 6), (3, 9), (1, 3), (2, 0), (3, -6)],
+            &[(4, -3), (3, -7), (2, -11)],
+            &[(1, 100), (5, 7), (3, 1)],
+            &[(2, 0), (3, 0), (1, -1)],
+        ];
+        for raw in cases {
+            let mut segs: Vec<HullSeg> = raw.iter().map(|&(dx, dy)| HullSeg { dx, dy }).collect();
+            segs.sort_by(|a, b| {
+                (b.dy * i128::from(a.dx))
+                    .cmp(&(a.dy * i128::from(b.dx)))
+                    .then_with(|| b.dx.cmp(&a.dx))
+            });
+            let seg_dy: Vec<i128> = segs.iter().map(|s| s.dy).collect();
+            let seg_dx: Vec<u8> = segs.iter().map(|s| s.dx).collect();
+            let total_dx: usize = seg_dx.iter().map(|&d| usize::from(d)).sum();
+            for p_min in 0..=total_dx + 1 {
+                for p_max in p_min..=total_dx + 1 {
+                    let mut greedy_input = segs.clone();
+                    let expected = greedy_hull_gain(&mut greedy_input, p_min, p_max);
+                    let actual = eval_presorted_hull_gain(&seg_dy, &seg_dx, p_min, p_max);
+                    assert_eq!(
+                        actual, expected,
+                        "mismatch for segs={raw:?} p_min={p_min} p_max={p_max}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -182,6 +182,154 @@ pub(crate) fn estimate_ar(
     Ok(breakdown)
 }
 
+/// Fast incremental 5-probe best AR estimator for work-unit scheduling.
+/// Uses precomputed `aec_idx` / `has_aec_ext` and `CalcCurveMeta::dense_f32` when available,
+/// falling back cleanly to `estimate_ar` otherwise.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn estimate_ar_best_probe(
+    weapon: &Weapon,
+    upgrade: u8,
+    mins: [u8; COMBAT_STAT_COUNT],
+    maxs: [u8; COMBAT_STAT_COUNT],
+    remaining_free: u16,
+    two_handing: bool,
+    physical_only: bool,
+    aec_idx: usize,
+    has_aec_ext: bool,
+    data: &GameData,
+) -> Result<f32, String> {
+    if !has_aec_ext
+        && let Some(reinforce) = data.reinforce_level(weapon.reinforce_type, upgrade)
+        && let Some((id, plain)) = data.attack_element_correct.get(aec_idx)
+        && *id == weapon.attack_element_correct_id
+    {
+        let record = correction::Record::Plain(plain);
+        let eff_2h = two_handing && !weapon.disable_two_hand_bonus;
+        let max_damage_idx = if physical_only { 1 } else { DAMAGE_TYPE_COUNT };
+        let mut bases = [0.0_f32; DAMAGE_TYPE_COUNT];
+        let mut bonus_at_min = [0.0_f32; DAMAGE_TYPE_COUNT];
+        let mut coeffs = [[0.0_f32; COMBAT_STAT_COUNT]; DAMAGE_TYPE_COUNT];
+        let mut min_terms = [[0.0_f32; COMBAT_STAT_COUNT]; DAMAGE_TYPE_COUNT];
+        let mut dense_curves: [Option<&[f32]>; DAMAGE_TYPE_COUNT] = [None; DAMAGE_TYPE_COUNT];
+        let mut fast_ok = true;
+
+        let raw_min_str = u16::from(mins[STAT_STR]);
+        let min_str = if eff_2h {
+            effective_str(mins[STAT_STR], true, false)
+        } else {
+            raw_min_str
+        };
+        let min_vals = [
+            min_str,
+            u16::from(mins[STAT_DEX]),
+            u16::from(mins[STAT_INT]),
+            u16::from(mins[STAT_FAI]),
+            u16::from(mins[STAT_ARC]),
+        ];
+
+        for damage_idx in 0..max_damage_idx {
+            let actual_base = weapon.base[damage_idx] * reinforce.damage_mult[damage_idx];
+            if actual_base <= 0.0 {
+                continue;
+            }
+            let curve_id = weapon.damage_curve_ids[damage_idx];
+            let Some(dense) = data.calc_curve_dense_f32(curve_id) else {
+                fast_ok = false;
+                break;
+            };
+            let mut sum = 0.0_f32;
+            for stat_idx in 0..COMBAT_STAT_COUNT {
+                if !record.scales(stat_idx, damage_idx) {
+                    continue;
+                }
+                let Some(&curve_val) = dense.get(usize::from(min_vals[stat_idx])) else {
+                    fast_ok = false;
+                    break;
+                };
+                let c = record.ar_scaling(weapon.scaling[stat_idx], stat_idx, damage_idx)
+                    * reinforce.scaling_mult[stat_idx];
+                let t = c * curve_val;
+                coeffs[damage_idx][stat_idx] = c;
+                min_terms[damage_idx][stat_idx] = t;
+                sum += t;
+            }
+            if !fast_ok {
+                break;
+            }
+            bases[damage_idx] = actual_base;
+            bonus_at_min[damage_idx] = sum;
+            dense_curves[damage_idx] = Some(dense.as_ref());
+        }
+
+        if fast_ok {
+            let mut best = 0.0_f32;
+            for probe_stat in 0..COMBAT_STAT_COUNT {
+                let add = u16::from(maxs[probe_stat] - mins[probe_stat]).min(remaining_free);
+                let probed_raw = mins[probe_stat] + add as u8;
+                let probed_val = if probe_stat == STAT_STR && eff_2h {
+                    effective_str(probed_raw, true, false)
+                } else {
+                    u16::from(probed_raw)
+                };
+                let mut total = 0.0_f32;
+                for damage_idx in 0..max_damage_idx {
+                    let actual_base = bases[damage_idx];
+                    if actual_base <= 0.0 {
+                        continue;
+                    }
+                    let bonus = if let Some(dense) = dense_curves[damage_idx] {
+                        let c = coeffs[damage_idx][probe_stat];
+                        if c == 0.0 || probed_val == min_vals[probe_stat] {
+                            bonus_at_min[damage_idx]
+                        } else if let Some(&curve_val) = dense.get(usize::from(probed_val)) {
+                            bonus_at_min[damage_idx] - min_terms[damage_idx][probe_stat]
+                                + c * curve_val
+                        } else {
+                            fast_ok = false;
+                            break;
+                        }
+                    } else {
+                        bonus_at_min[damage_idx]
+                    };
+                    total += actual_base * (1.0 + bonus);
+                }
+                if !fast_ok {
+                    break;
+                }
+                best = best.max(total);
+            }
+            if fast_ok {
+                return Ok(best);
+            }
+        }
+    }
+
+    let mut best = 0.0_f32;
+    for stat in 0..COMBAT_STAT_COUNT {
+        let mut combat = mins;
+        combat[stat] += u16::from(maxs[stat] - combat[stat]).min(remaining_free) as u8;
+        let stats = Stats {
+            vig: 0,
+            mnd: 0,
+            end: 0,
+            str: combat[STAT_STR],
+            dex: combat[STAT_DEX],
+            int: combat[STAT_INT],
+            fai: combat[STAT_FAI],
+            arc: combat[STAT_ARC],
+        };
+        let eff_str = effective_str(stats.str, two_handing, weapon.disable_two_hand_bonus);
+        let ar = estimate_ar(weapon, upgrade, &stats, eff_str, data)?;
+        let score = if physical_only {
+            ar.physical
+        } else {
+            ar.total()
+        };
+        best = best.max(score);
+    }
+    Ok(best)
+}
+
 #[cfg(test)]
 pub(crate) fn calculate_skill_damage_for_type(
     weapon: &Weapon,

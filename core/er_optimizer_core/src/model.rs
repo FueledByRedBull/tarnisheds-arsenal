@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -744,6 +744,9 @@ pub(crate) struct CalcCurveMeta {
     /// Precomputed `ceil(gamma(x) * 2^32)` from exact `f32` bits; `None` for invalid/overflowing.
     #[allow(dead_code)] // Wired into optimizer.rs by Lane 2E.
     pub(crate) ceil_q32: Vec<Option<u64>>,
+    /// Dense `f32` curve values when every entry in `0..curve.len()` is `Some(v)`, finite, and
+    /// nonnegative (matching `compile_formula`'s validation).
+    pub(crate) dense_f32: Option<Arc<[f32]>>,
 }
 
 impl CalcCurveMeta {
@@ -751,6 +754,8 @@ impl CalcCurveMeta {
         let mut run_start = Vec::with_capacity(curve.len());
         let mut exact = Vec::with_capacity(curve.len());
         let mut ceil_q32 = Vec::with_capacity(curve.len());
+        let mut dense = Vec::with_capacity(curve.len());
+        let mut all_valid = true;
         let mut prev_value: Option<f32> = None;
         let mut prev_run_start: u16 = u16::MAX;
         for (idx, entry) in curve.iter().enumerate() {
@@ -765,6 +770,9 @@ impl CalcCurveMeta {
                     run_start.push(start);
                     exact.push(crate::math::exact::rational(*value, "calc-correct curve").ok());
                     ceil_q32.push(f32_ceil_scaled_u64(*value, 32));
+                    if all_valid {
+                        dense.push(*value);
+                    }
                     prev_value = Some(*value);
                     prev_run_start = start;
                 }
@@ -772,6 +780,7 @@ impl CalcCurveMeta {
                     run_start.push(u16::MAX);
                     exact.push(None);
                     ceil_q32.push(None);
+                    all_valid = false;
                     prev_value = None;
                     prev_run_start = u16::MAX;
                 }
@@ -781,6 +790,7 @@ impl CalcCurveMeta {
             run_start,
             exact,
             ceil_q32,
+            dense_f32: all_valid.then(|| dense.into()),
         }
     }
 
@@ -993,6 +1003,13 @@ impl GameData {
             }
         }
         Some(maximum)
+    }
+
+    pub(crate) fn calc_curve_dense_f32(&self, curve_id: usize) -> Option<&Arc<[f32]>> {
+        self.calc_curve_meta
+            .get(curve_id)
+            .and_then(Option::as_ref)
+            .and_then(|meta| meta.dense_f32.as_ref())
     }
 
     #[cfg(test)]
