@@ -855,9 +855,20 @@ pub struct GameData {
     pub weapon_passive_overlays: HashMap<u32, Vec<Option<StatusEffectSource>>>,
     /// Character-creation classes of this profile; empty without class budgets.
     pub starting_classes: Vec<crate::math::StartingClass>,
+    pub(crate) search_index: crate::search_index::SearchIndexSlot,
 }
 
 impl GameData {
+    pub(crate) fn search_index(&self) -> &crate::search_index::SearchIndex {
+        self.search_index
+            .0
+            .get_or_init(|| crate::search_index::SearchIndex::build(self))
+    }
+
+    pub fn warm_search_index(&self) {
+        let _ = self.search_index();
+    }
+
     /// The profile's class of that name, or the neutral Custom stats budget where the
     /// profile offers it.
     pub fn class_by_name(&self, name: &str) -> Option<crate::math::StartingClass> {

@@ -64,7 +64,7 @@ import EldenRingOpt
 #print axioms EldenRingOpt.bestOver_ge
 #print axioms EldenRingOpt.bestOver_eq_none_iff
 
--- FeasibleDomain.lean (9)
+-- FeasibleDomain.lean (20)
 #print axioms EldenRingOpt.activeCap_add_inactiveCap
 #print axioms EldenRingOpt.activeSpent_add_inactiveSpent
 #print axioms EldenRingOpt.feasible_interval_nonempty
@@ -74,6 +74,17 @@ import EldenRingOpt
 #print axioms EldenRingOpt.fillInactive_lex_min
 #print axioms EldenRingOpt.feasible_spend_iff
 #print axioms EldenRingOpt.inactive_completion_preserves_opt
+#print axioms EldenRingOpt.binom_eq_zero_of_lt
+#print axioms EldenRingOpt.binom_self
+#print axioms EldenRingOpt.binomial_prefix_sum
+#print axioms EldenRingOpt.inclExclAux_eq_zero_of_neg
+#print axioms EldenRingOpt.inclExclAux_prefix_sum
+#print axioms EldenRingOpt.inclExclAux_eq_maskAux
+#print axioms EldenRingOpt.inclExclCount_eq_maskCount
+#print axioms EldenRingOpt.boundedCount_eq_sum_exactCount
+#print axioms EldenRingOpt.count_relevant_distributions_inclusion_exclusion
+#print axioms EldenRingOpt.count_relevant_distributions_interval
+#print axioms EldenRingOpt.count_relevant_distributions_interval_mask
 
 -- ExactNormalization.lean (16)
 #print axioms EldenRingOpt.scale_div_gcd_preserves_order

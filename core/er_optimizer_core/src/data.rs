@@ -533,6 +533,7 @@ fn load_validated_game_data<'a>(
         weapon_passives,
         weapon_passive_overlays,
         starting_classes,
+        search_index: Default::default(),
     };
     validate_cross_table_references(&data)?;
     Ok((data, manifest))
@@ -3319,6 +3320,7 @@ mod tests {
             weapon_passives: HashMap::new(),
             weapon_passive_overlays: HashMap::new(),
             starting_classes: Vec::new(),
+            search_index: Default::default(),
         }
     }
 

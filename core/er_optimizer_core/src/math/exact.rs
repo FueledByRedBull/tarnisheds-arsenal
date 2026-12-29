@@ -20,8 +20,10 @@ use crate::model::{
     ReinforceLevel, STAT_ARC, Stats, Weapon,
 };
 
+#[cfg(test)]
+use super::ScalarAowRoute;
 use super::correction::{Correction, CorrectionBonus};
-use super::{ScalarAowRoute, stat_values_for_scaling};
+use super::{ScalarRouteRef, stat_values_for_scaling};
 
 #[cfg(test)]
 use super::ScalarAowHit;
@@ -730,19 +732,20 @@ impl ExactScalarRouteFormula {
     }
 }
 
-pub(crate) fn compile_scalar_route_formula(
-    route: &ScalarAowRoute<'_>,
+pub(crate) fn compile_scalar_route_formula<'r, 'd: 'r>(
+    route: impl Into<ScalarRouteRef<'r, 'd>>,
     weapon: &Weapon,
     upgrade: u8,
     damage_multiplier: f32,
     data: &GameData,
     max_stat_values: [u16; COMBAT_STAT_COUNT],
 ) -> Result<ExactScalarRouteFormula, String> {
+    let route = route.into();
     let correction = Correction::resolve(weapon, upgrade, data)?;
     let multiplier = rational(damage_multiplier, "damage multiplier")?;
-    let mut hits = Vec::with_capacity(route.hits.len());
+    let mut hits = Vec::with_capacity(route.len());
     let mut first_positive_hit = None;
-    for hit in &route.hits {
+    for hit in route.iter_hits() {
         let mut formula = ExactFormula::zero(max_stat_values);
         for damage_type in DamageType::ALL {
             formula.add_assign(compile_skill_formula(
@@ -801,17 +804,18 @@ pub(crate) fn compile_scalar_route_formula(
 /// keeps its base and per-stat contribution tables, so evaluation equals `exact_scalar_route`
 /// for every allocation within `max_stat_values`. Only evaluation is supported:
 /// `unscaled_delta` refuses corrected terms.
-pub(crate) fn compile_coupled_route_formula(
-    route: &ScalarAowRoute<'_>,
+pub(crate) fn compile_coupled_route_formula<'r, 'd: 'r>(
+    route: impl Into<ScalarRouteRef<'r, 'd>>,
     weapon: &Weapon,
     upgrade: u8,
     damage_multiplier: f32,
     data: &GameData,
     max_stat_values: [u16; COMBAT_STAT_COUNT],
 ) -> Result<ExactScalarRouteFormula, String> {
+    let route = route.into();
     let correction = Correction::resolve(weapon, upgrade, data)?;
-    let mut hits = Vec::with_capacity(route.hits.len());
-    for hit in &route.hits {
+    let mut hits = Vec::with_capacity(route.len());
+    for hit in route.iter_hits() {
         let mut formula = ExactFormula::zero(max_stat_values);
         let mut corrected = Vec::new();
         for damage_type in DamageType::ALL {
@@ -1050,8 +1054,8 @@ pub(crate) fn arc_status_curve_nonnegative(weapon: &Weapon, max_arc: u16, data: 
         })
 }
 
-pub(crate) fn exact_scalar_route(
-    route: &ScalarAowRoute<'_>,
+pub(crate) fn exact_scalar_route<'r, 'd: 'r>(
+    route: impl Into<ScalarRouteRef<'r, 'd>>,
     weapon: &Weapon,
     upgrade: u8,
     stats: &Stats,
@@ -1059,11 +1063,12 @@ pub(crate) fn exact_scalar_route(
     damage_multiplier: f32,
     data: &GameData,
 ) -> Result<(ExactRational, ExactRational), String> {
+    let route = route.into();
     let damage_multiplier = rational(damage_multiplier, "damage multiplier")?;
     let mut first_hit = ExactRational::zero();
     let mut full_sequence = ExactRational::zero();
 
-    for hit in &route.hits {
+    for hit in route.iter_hits() {
         let mut damage = ExactRational::zero();
         for damage_type in DamageType::ALL {
             add_nonzero(
@@ -1104,7 +1109,6 @@ pub(crate) fn exact_scalar_route(
 pub(crate) struct RouteBoundCache<'a> {
     curve_maxima: CurveMaxima,
     terms: Vec<(u8, [Option<SkillWeaponTerms<'a>>; DAMAGE_TYPE_COUNT])>,
-    #[allow(dead_code)] // Wired into optimizer.rs by Lane 2E.
     pub(crate) fast: FastRouteBoundCache,
 }
 
@@ -1114,8 +1118,8 @@ pub(crate) struct RouteBoundCache<'a> {
 /// contribution to the nonnegative sum as values rise), so evaluating every stat at its
 /// interval's largest curve value bounds coupled and additive routes alike.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn exact_scalar_route_upper_bound<'a>(
-    route: &ScalarAowRoute<'_>,
+pub(crate) fn exact_scalar_route_upper_bound<'a, 'r, 'd: 'r>(
+    route: impl Into<ScalarRouteRef<'r, 'd>>,
     weapon: &Weapon,
     upgrade: u8,
     damage_multiplier: f32,
@@ -1141,8 +1145,8 @@ pub(crate) fn exact_scalar_route_upper_bound<'a>(
 /// Variant of `exact_scalar_route_upper_bound` that skips computing unused components when
 /// `need_first` or `need_full` is `false` (unused slots return `0`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn exact_scalar_route_upper_bound_need<'a>(
-    route: &ScalarAowRoute<'_>,
+pub(crate) fn exact_scalar_route_upper_bound_need<'a, 'r, 'd: 'r>(
+    route: impl Into<ScalarRouteRef<'r, 'd>>,
     weapon: &Weapon,
     upgrade: u8,
     damage_multiplier: f32,
@@ -1153,13 +1157,14 @@ pub(crate) fn exact_scalar_route_upper_bound_need<'a>(
     need_full: bool,
     cache: &mut RouteBoundCache<'a>,
 ) -> Result<(ExactRational, ExactRational), String> {
+    let route = route.into();
     let damage_multiplier = rational(damage_multiplier, "damage multiplier")?;
     let mut first_hit = ExactRational::zero();
     let mut full_sequence = ExactRational::zero();
     if !need_first && !need_full {
         return Ok((first_hit, full_sequence));
     }
-    for hit in &route.hits {
+    for hit in route.iter_hits() {
         let mut damage = ExactRational::zero();
         for damage_type in DamageType::ALL {
             add_nonzero(
