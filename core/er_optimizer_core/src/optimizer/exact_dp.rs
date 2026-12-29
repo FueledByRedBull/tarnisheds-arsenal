@@ -18,7 +18,64 @@ type BigDeltas<const N: usize> = [Vec<BigKey<N>>; COMBAT_STAT_COUNT];
 type SmallKey<const N: usize> = Key<i128, N>;
 type SmallDeltas<const N: usize> = [Vec<SmallKey<N>>; COMBAT_STAT_COUNT];
 type DynBigDeltas = [Vec<Vec<BigInt>>; COMBAT_STAT_COUNT];
-type DynSmallDeltas = [Vec<Vec<i128>>; COMBAT_STAT_COUNT];
+struct FlatSmallDeltas {
+    stat_lens: [usize; COMBAT_STAT_COUNT],
+    stat_offsets: [usize; COMBAT_STAT_COUNT],
+    total_values: usize,
+    k_count: usize,
+    /// Column-major: data[k_idx * total_values + stat_offsets[stat] + add]
+    data: Vec<i128>,
+}
+
+impl FlatSmallDeltas {
+    fn new(stat_lens: [usize; COMBAT_STAT_COUNT], k_count: usize) -> Self {
+        let mut stat_offsets = [0_usize; COMBAT_STAT_COUNT];
+        let mut total_values = 0_usize;
+        for stat in 0..COMBAT_STAT_COUNT {
+            stat_offsets[stat] = total_values;
+            total_values = total_values
+                .checked_add(stat_lens[stat])
+                .expect("flat small deltas stat count overflow");
+        }
+        let data_len = k_count
+            .checked_mul(total_values)
+            .expect("flat small deltas allocation size overflow");
+        Self {
+            stat_lens,
+            stat_offsets,
+            total_values,
+            k_count,
+            data: vec![0_i128; data_len],
+        }
+    }
+
+    #[inline]
+    fn stat_lens(&self) -> [usize; COMBAT_STAT_COUNT] {
+        self.stat_lens
+    }
+
+    #[inline]
+    fn col(&self, k_idx: usize) -> &[i128] {
+        debug_assert!(k_idx < self.k_count);
+        let start = k_idx * self.total_values;
+        &self.data[start..start + self.total_values]
+    }
+
+    #[inline]
+    fn col_mut(&mut self, k_idx: usize) -> &mut [i128] {
+        debug_assert!(k_idx < self.k_count);
+        let start = k_idx * self.total_values;
+        &mut self.data[start..start + self.total_values]
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[inline]
+    fn stat_slice(&self, k_idx: usize, stat: usize) -> &[i128] {
+        debug_assert!(k_idx < self.k_count && stat < COMBAT_STAT_COUNT);
+        let start = k_idx * self.total_values + self.stat_offsets[stat];
+        &self.data[start..start + self.stat_lens[stat]]
+    }
+}
 type BigCoreResult = (Vec<Vec<BigInt>>, Vec<u64>, usize, DpAdditions);
 
 /// Sentinel for unreachable packed combat vectors. Valid packed values use only 40 bits.
@@ -318,10 +375,11 @@ pub fn solve_exact_compact<const N: usize>(
     )?;
 
     if kept_components.is_empty() {
+        let stat_lens = std::array::from_fn(|i| deltas[i].len());
         return run_copy_dp_zero(
             mins,
             active,
-            deltas,
+            stat_lens,
             budget,
             primary_only,
             primary_only,
@@ -424,10 +482,11 @@ pub fn solve_exact_best<const N: usize>(
     )?;
 
     if kept_components.is_empty() {
+        let stat_lens = std::array::from_fn(|i| deltas[i].len());
         return run_copy_dp_zero_best(
             mins,
             active,
-            deltas,
+            stat_lens,
             budget,
             p_min,
             p_end,
@@ -637,10 +696,11 @@ fn run_big_normalized_from_i128<const N: usize>(
         }
     }
     if kept.is_empty() {
+        let stat_lens = std::array::from_fn(|i| deltas[i].len());
         return run_copy_dp_zero(
             mins,
             active,
-            deltas,
+            stat_lens,
             budget,
             primary_only,
             track_additions,
@@ -649,39 +709,43 @@ fn run_big_normalized_from_i128<const N: usize>(
             should_continue,
         );
     }
-    let mut packed: [Vec<Vec<i128>>; COMBAT_STAT_COUNT] = std::array::from_fn(|_| Vec::new());
+    let stat_lens: [usize; COMBAT_STAT_COUNT] = std::array::from_fn(|stat| {
+        if active[stat] {
+            deltas[stat].len().min(slots)
+        } else {
+            0
+        }
+    });
+    let mut packed = FlatSmallDeltas::new(stat_lens, kept.len());
     let mut max_bound = 0_i128;
     let mut fits_i128 = true;
-    for stat in 0..COMBAT_STAT_COUNT {
-        if !active[stat] {
-            continue;
-        }
-        let len = deltas[stat].len().min(slots);
-        packed[stat] = Vec::with_capacity(len);
-        for row in deltas[stat].iter().take(len) {
-            packed[stat].push(kept.iter().map(|&c| row[c]).collect());
-        }
-    }
-    for k in 0..kept.len() {
+    for (k_idx, &component) in kept.iter().enumerate() {
+        let col = packed.col_mut(k_idx);
+        let mut write_idx = 0_usize;
         let mut bound = 0_i128;
-        for (stat, stat_deltas) in packed.iter().enumerate() {
-            if !active[stat] {
+        for (stat, &len) in stat_lens.iter().enumerate() {
+            if len == 0 {
                 continue;
             }
             let mut max_mag = 0_i128;
-            for delta in stat_deltas {
-                let Some(mag) = delta[k].checked_abs() else {
+            for row in deltas[stat].iter().take(len) {
+                let value = row[component];
+                col[write_idx] = value;
+                write_idx += 1;
+                let Some(mag) = value.checked_abs() else {
                     fits_i128 = false;
-                    break;
+                    continue;
                 };
                 max_mag = max_mag.max(mag);
             }
-            let Some(next) = bound.checked_add(max_mag) else {
-                fits_i128 = false;
-                break;
-            };
-            bound = next;
+            if fits_i128 {
+                match bound.checked_add(max_mag) {
+                    Some(next) => bound = next,
+                    None => fits_i128 = false,
+                }
+            }
         }
+        debug_assert_eq!(write_idx, packed.total_values);
         max_bound = max_bound.max(bound);
     }
     if fits_i128 && kept.len() <= COMBAT_STAT_COUNT {
@@ -713,9 +777,13 @@ fn run_big_normalized_from_i128<const N: usize>(
         );
     }
     let big: [Vec<Vec<BigInt>>; COMBAT_STAT_COUNT] = std::array::from_fn(|stat| {
-        packed[stat]
-            .iter()
-            .map(|row| row.iter().copied().map(BigInt::from).collect())
+        let len = stat_lens[stat];
+        (0..len)
+            .map(|add| {
+                (0..kept.len())
+                    .map(|k| BigInt::from(packed.stat_slice(k, stat)[add]))
+                    .collect()
+            })
             .collect()
     });
     run_big_dp_compact(
@@ -1009,7 +1077,7 @@ fn normalize_kept_small<const N: usize>(
     kept_components: &[usize],
     ticker: &mut PollTicker,
     should_continue: &mut dyn FnMut() -> bool,
-) -> Result<Option<(DynSmallDeltas, i128)>, SearchError> {
+) -> Result<Option<(FlatSmallDeltas, i128)>, SearchError> {
     let stat_lens: [usize; COMBAT_STAT_COUNT] = std::array::from_fn(|stat| {
         if active[stat] {
             deltas[stat].len().min(slots)
@@ -1017,7 +1085,6 @@ fn normalize_kept_small<const N: usize>(
             0
         }
     });
-    let total_values: usize = stat_lens.iter().sum();
     let k_count = kept_components.len();
 
     // Verify all active kept values have small i128 representations.
@@ -1036,14 +1103,8 @@ fn normalize_kept_small<const N: usize>(
         }
     }
 
-    let mut out: [Vec<Vec<i128>>; COMBAT_STAT_COUNT] = std::array::from_fn(|_| Vec::new());
-    for (stat, &len) in stat_lens.iter().enumerate() {
-        if len > 0 {
-            out[stat] = vec![vec![0_i128; k_count]; len];
-        }
-    }
-
-    let mut values = Vec::with_capacity(total_values);
+    let mut out = FlatSmallDeltas::new(stat_lens, k_count);
+    let total_values = out.total_values;
     let mut overall_max_bound = 0_i128;
 
     for (k_idx, &component) in kept_components.iter().enumerate() {
@@ -1081,8 +1142,9 @@ fn normalize_kept_small<const N: usize>(
             }
         }
 
-        values.clear();
+        let col = out.col_mut(k_idx);
         let mut min_tz = 128_u32;
+        let mut write_idx = 0_usize;
         if all_dyadic {
             for (stat, stat_deltas) in deltas.iter().enumerate() {
                 if !active[stat] {
@@ -1100,7 +1162,8 @@ fn normalize_kept_small<const N: usize>(
                     if scaled != 0 {
                         min_tz = min_tz.min(scaled.trailing_zeros());
                     }
-                    values.push(scaled);
+                    col[write_idx] = scaled;
+                    write_idx += 1;
                 }
             }
         } else {
@@ -1119,14 +1182,16 @@ fn normalize_kept_small<const N: usize>(
                     if scaled != 0 {
                         min_tz = min_tz.min(scaled.trailing_zeros());
                     }
-                    values.push(scaled);
+                    col[write_idx] = scaled;
+                    write_idx += 1;
                 }
             }
         }
+        debug_assert_eq!(write_idx, total_values);
 
         // Step (a): Strip common power-of-2 factor via pure bit-shift (zero divisions).
         if min_tz > 0 && min_tz < 128 {
-            for value in &mut values {
+            for value in &mut *col {
                 ticker.tick(should_continue)?;
                 // Every non-zero value is divisible by 2^min_tz, so arithmetic shift is exact.
                 *value >>= min_tz;
@@ -1134,13 +1199,13 @@ fn normalize_kept_small<const N: usize>(
         }
 
         // Step (b): If max_bound already fits in i64::MAX, skip odd GCD completely!
-        let mut bound_opt = checked_max_bound_flat(&values, &stat_lens);
+        let mut bound_opt = checked_max_bound_flat(col, &stat_lens);
         let skip_odd_gcd = bound_opt.is_some_and(|b| b <= i128::from(i64::MAX));
 
         if !skip_odd_gcd {
             // Step (c): Odd GCD via Stein's binary GCD (zero u128 divisions).
             let mut divisor = 0_u128;
-            for &value in &values {
+            for &value in col.iter() {
                 ticker.tick(should_continue)?;
                 let Some(abs_val) = value.checked_abs() else {
                     return Ok(None);
@@ -1167,7 +1232,7 @@ fn normalize_kept_small<const N: usize>(
                         continue;
                     }
                     let mut max_mag = 0_i128;
-                    for value in &mut values[offset..offset + len] {
+                    for value in &mut col[offset..offset + len] {
                         ticker.tick(should_continue)?;
                         let divided = div_i128_by_u128(*value, divisor);
                         *value = divided;
@@ -1191,17 +1256,6 @@ fn normalize_kept_small<const N: usize>(
         };
         if component_bound > overall_max_bound {
             overall_max_bound = component_bound;
-        }
-
-        let mut idx = 0;
-        for (stat, &len) in stat_lens.iter().enumerate() {
-            if len == 0 {
-                continue;
-            }
-            for row in out[stat].iter_mut().take(len) {
-                row[k_idx] = values[idx];
-                idx += 1;
-            }
         }
     }
 
@@ -1707,30 +1761,38 @@ fn cmp_add_key<I: DpInt, const M: usize>(prev: &[I; M], delta: &[I; M], best: &[
 }
 
 fn convert_deltas_i64<const M: usize>(
-    source: &[Vec<Vec<i128>>; COMBAT_STAT_COUNT],
+    source: &FlatSmallDeltas,
 ) -> [Vec<[i64; M]>; COMBAT_STAT_COUNT] {
+    debug_assert!(source.k_count >= M);
+    let cols: [&[i128]; M] = std::array::from_fn(|c| source.col(c));
     std::array::from_fn(|stat| {
-        source[stat]
-            .iter()
-            .map(|row| std::array::from_fn(|c| row[c] as i64))
+        let offset = source.stat_offsets[stat];
+        let len = source.stat_lens[stat];
+        let slices: [&[i128]; M] = std::array::from_fn(|c| &cols[c][offset..offset + len]);
+        (0..len)
+            .map(|add| std::array::from_fn(|c| slices[c][add] as i64))
             .collect()
     })
 }
 
 fn convert_deltas_i128<const M: usize>(
-    source: &[Vec<Vec<i128>>; COMBAT_STAT_COUNT],
+    source: &FlatSmallDeltas,
 ) -> [Vec<[i128; M]>; COMBAT_STAT_COUNT] {
+    debug_assert!(source.k_count >= M);
+    let cols: [&[i128]; M] = std::array::from_fn(|c| source.col(c));
     std::array::from_fn(|stat| {
-        source[stat]
-            .iter()
-            .map(|row| std::array::from_fn(|c| row[c]))
+        let offset = source.stat_offsets[stat];
+        let len = source.stat_lens[stat];
+        let slices: [&[i128]; M] = std::array::from_fn(|c| &cols[c][offset..offset + len]);
+        (0..len)
+            .map(|add| std::array::from_fn(|c| slices[c][add]))
             .collect()
     })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn dispatch_copy_dp_i64(
-    source: &[Vec<Vec<i128>>; COMBAT_STAT_COUNT],
+    source: &FlatSmallDeltas,
     kept_len: usize,
     mins: Combat,
     active: [bool; COMBAT_STAT_COUNT],
@@ -1745,7 +1807,7 @@ fn dispatch_copy_dp_i64(
         0 => run_copy_dp_zero(
             mins,
             active,
-            source,
+            source.stat_lens(),
             budget,
             primary_only,
             track_additions,
@@ -1814,7 +1876,7 @@ fn dispatch_copy_dp_i64(
 
 #[allow(clippy::too_many_arguments)]
 fn dispatch_copy_dp_i128(
-    source: &[Vec<Vec<i128>>; COMBAT_STAT_COUNT],
+    source: &FlatSmallDeltas,
     kept_len: usize,
     mins: Combat,
     active: [bool; COMBAT_STAT_COUNT],
@@ -1829,7 +1891,7 @@ fn dispatch_copy_dp_i128(
         0 => run_copy_dp_zero(
             mins,
             active,
-            source,
+            source.stat_lens(),
             budget,
             primary_only,
             track_additions,
@@ -1899,7 +1961,7 @@ fn dispatch_copy_dp_i128(
 #[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 fn dispatch_copy_dp_best_i64(
-    source: &[Vec<Vec<i128>>; COMBAT_STAT_COUNT],
+    source: &FlatSmallDeltas,
     kept_len: usize,
     mins: Combat,
     active: [bool; COMBAT_STAT_COUNT],
@@ -1914,7 +1976,7 @@ fn dispatch_copy_dp_best_i64(
         0 => run_copy_dp_zero_best(
             mins,
             active,
-            source,
+            source.stat_lens(),
             budget,
             p_min,
             p_max,
@@ -1983,7 +2045,7 @@ fn dispatch_copy_dp_best_i64(
 #[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 fn dispatch_copy_dp_best_i128(
-    source: &[Vec<Vec<i128>>; COMBAT_STAT_COUNT],
+    source: &FlatSmallDeltas,
     kept_len: usize,
     mins: Combat,
     active: [bool; COMBAT_STAT_COUNT],
@@ -1998,7 +2060,7 @@ fn dispatch_copy_dp_best_i128(
         0 => run_copy_dp_zero_best(
             mins,
             active,
-            source,
+            source.stat_lens(),
             budget,
             p_min,
             p_max,
@@ -2094,10 +2156,10 @@ fn singleton_additions(max_spend: usize, slots: usize) -> StatAdditions {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_copy_dp_zero<T>(
+fn run_copy_dp_zero(
     mins: Combat,
     active: [bool; COMBAT_STAT_COUNT],
-    deltas: &[Vec<T>; COMBAT_STAT_COUNT],
+    stat_lens: [usize; COMBAT_STAT_COUNT],
     budget: usize,
     primary_only: bool,
     track_additions: bool,
@@ -2107,7 +2169,7 @@ fn run_copy_dp_zero<T>(
 ) -> Result<CompactDpResult, SearchError> {
     let dummy_deltas: [Vec<[i64; 0]>; COMBAT_STAT_COUNT] = std::array::from_fn(|stat| {
         if active[stat] {
-            vec![[]; deltas[stat].len().min(budget + 1)]
+            vec![[]; stat_lens[stat].min(budget + 1)]
         } else {
             Vec::new()
         }
@@ -2127,10 +2189,10 @@ fn run_copy_dp_zero<T>(
 
 #[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
-fn run_copy_dp_zero_best<T>(
+fn run_copy_dp_zero_best(
     mins: Combat,
     active: [bool; COMBAT_STAT_COUNT],
-    deltas: &[Vec<T>; COMBAT_STAT_COUNT],
+    stat_lens: [usize; COMBAT_STAT_COUNT],
     budget: usize,
     p_min: usize,
     p_max: usize,
@@ -2139,7 +2201,7 @@ fn run_copy_dp_zero_best<T>(
 ) -> Result<Option<(usize, Combat)>, SearchError> {
     let dummy_deltas: [Vec<[i64; 0]>; COMBAT_STAT_COUNT] = std::array::from_fn(|stat| {
         if active[stat] {
-            vec![[]; deltas[stat].len().min(budget + 1)]
+            vec![[]; stat_lens[stat].min(budget + 1)]
         } else {
             Vec::new()
         }
@@ -3621,6 +3683,47 @@ mod kani_proofs {
         assert_eq!((mask >> a) & 1, 1);
         assert_eq!((mask >> b) & 1, 1);
     }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn proof_flat_small_deltas_index() {
+        let stat_lens: [usize; COMBAT_STAT_COUNT] = [
+            kani::any::<u8>() as usize,
+            kani::any::<u8>() as usize,
+            kani::any::<u8>() as usize,
+            kani::any::<u8>() as usize,
+            kani::any::<u8>() as usize,
+        ];
+        kani::assume(
+            stat_lens[0] <= 2
+                && stat_lens[1] <= 2
+                && stat_lens[2] <= 2
+                && stat_lens[3] <= 2
+                && stat_lens[4] <= 2,
+        );
+        let k_count = kani::any::<u8>() as usize;
+        kani::assume((1..=2).contains(&k_count));
+
+        let k_idx = kani::any::<u8>() as usize;
+        let stat = kani::any::<u8>() as usize;
+        kani::assume(k_idx < k_count && stat < COMBAT_STAT_COUNT);
+        let len = stat_lens[stat];
+        kani::assume(len > 0);
+        let add = kani::any::<u8>() as usize;
+        kani::assume(add < len);
+        let val: i128 = kani::any();
+
+        let mut flat = FlatSmallDeltas::new(stat_lens, k_count);
+        let flat_idx = k_idx * flat.total_values + flat.stat_offsets[stat] + add;
+        assert!(flat_idx < flat.data.len());
+        assert_eq!(flat.stat_lens(), stat_lens);
+        assert_eq!(flat.col(k_idx).len(), flat.total_values);
+        assert_eq!(flat.stat_slice(k_idx, stat).len(), len);
+
+        flat.col_mut(k_idx)[flat.stat_offsets[stat] + add] = val;
+        assert_eq!(flat.stat_slice(k_idx, stat)[add], val);
+        assert_eq!(flat.data[flat_idx], val);
+    }
 }
 
 #[cfg(test)]
@@ -4987,5 +5090,115 @@ mod tests {
         assert_eq!(checked_scale_ratio(&Ratio::new_raw(-5, 3), 12), Some(-20));
         assert_eq!(checked_scale_ratio(&Ratio::new_raw(3, 4), 16), Some(12));
         assert_eq!(checked_scale_ratio(&Ratio::new_raw(7, 6), 6), Some(7));
+    }
+
+    #[test]
+    fn flat_small_deltas_layout_round_trip_and_normalization_equivalence() {
+        // Empty k_count == 0 and all-zero stat_lens.
+        let empty_k = FlatSmallDeltas::new([2, 0, 3, 0, 1], 0);
+        assert_eq!(empty_k.stat_lens(), [2, 0, 3, 0, 1]);
+        assert_eq!(empty_k.total_values, 6);
+        assert!(empty_k.data.is_empty());
+
+        let empty_stats = FlatSmallDeltas::new([0; COMBAT_STAT_COUNT], 3);
+        assert_eq!(empty_stats.total_values, 0);
+        assert!(empty_stats.data.is_empty());
+        for k in 0..3 {
+            assert!(empty_stats.col(k).is_empty());
+            for stat in 0..COMBAT_STAT_COUNT {
+                assert!(empty_stats.stat_slice(k, stat).is_empty());
+            }
+        }
+
+        // Column-major indexing and round-trip.
+        let lens = [2, 0, 3, 1, 2];
+        let mut flat = FlatSmallDeltas::new(lens, 3);
+        assert_eq!(flat.stat_offsets, [0, 2, 2, 5, 6]);
+        assert_eq!(flat.total_values, 8);
+        assert_eq!(flat.data.len(), 24);
+        for k in 0..3 {
+            let col = flat.col_mut(k);
+            let mut off = 0;
+            for (stat, &len) in lens.iter().enumerate() {
+                for add in 0..len {
+                    col[off + add] = ((k as i128) + 1) * 1000 + (stat as i128) * 10 + (add as i128);
+                }
+                off += len;
+            }
+        }
+        for k in 0..3 {
+            for (stat, &len) in lens.iter().enumerate() {
+                let slice = flat.stat_slice(k, stat);
+                assert_eq!(slice.len(), len);
+                for (add, &actual) in slice.iter().enumerate() {
+                    let expected = ((k as i128) + 1) * 1000 + (stat as i128) * 10 + (add as i128);
+                    assert_eq!(actual, expected);
+                    let raw_idx = k * flat.total_values + flat.stat_offsets[stat] + add;
+                    assert_eq!(flat.data[raw_idx], expected);
+                }
+            }
+        }
+
+        // Equivalence of normalize_kept_small multi-component output against per-component runs
+        // and convert_deltas_{i64,i128}.
+        let active = [true, false, true, true, false];
+        let deltas: [Vec<[ExactRational; 5]>; 5] = [
+            vec![
+                exact_zero_row(),
+                exact_row(exact_ratio(1, 8), exact_ratio(-2, 3), exact_ratio(5, 6)),
+                exact_row(exact_ratio(3, 4), exact_ratio(1, 6), exact_ratio(-1, 2)),
+            ],
+            vec![],
+            vec![
+                exact_zero_row(),
+                exact_row(exact_ratio(-5, 16), exact_ratio(4, 9), exact_ratio(7, 12)),
+            ],
+            vec![
+                exact_zero_row(),
+                exact_row(exact_ratio(1, 2), exact_ratio(0, 1), exact_ratio(1, 3)),
+                exact_row(exact_ratio(1, 4), exact_ratio(5, 3), exact_ratio(2, 3)),
+                exact_row(exact_ratio(-3, 8), exact_ratio(-1, 3), exact_ratio(-5, 6)),
+            ],
+            vec![],
+        ];
+        let slots = 3;
+        let kept = [0, 1, 2];
+        let mut ticker = PollTicker::default();
+        let (multi, multi_bound) =
+            normalize_kept_small(&deltas, active, slots, &kept, &mut ticker, &mut || true)
+                .unwrap()
+                .unwrap();
+        assert_eq!(multi.stat_lens(), [3, 0, 2, 3, 0]);
+        assert_eq!(multi.total_values, 8);
+        assert_eq!(multi.k_count, 3);
+        assert_eq!(multi.data.len(), 24);
+
+        let mut expected_max_bound = 0_i128;
+        for (k_idx, &comp) in kept.iter().enumerate() {
+            let (single, single_bound) =
+                normalize_kept_small(&deltas, active, slots, &[comp], &mut ticker, &mut || true)
+                    .unwrap()
+                    .unwrap();
+            expected_max_bound = expected_max_bound.max(single_bound);
+            assert_eq!(multi.col(k_idx), single.col(0));
+            for stat in 0..COMBAT_STAT_COUNT {
+                assert_eq!(multi.stat_slice(k_idx, stat), single.stat_slice(0, stat));
+            }
+        }
+        assert_eq!(multi_bound, expected_max_bound);
+
+        let conv64: [Vec<[i64; 3]>; COMBAT_STAT_COUNT] = convert_deltas_i64(&multi);
+        let conv128: [Vec<[i128; 3]>; COMBAT_STAT_COUNT] = convert_deltas_i128(&multi);
+        for stat in 0..COMBAT_STAT_COUNT {
+            assert_eq!(conv64[stat].len(), multi.stat_lens()[stat]);
+            assert_eq!(conv128[stat].len(), multi.stat_lens()[stat]);
+            for add in 0..multi.stat_lens()[stat] {
+                for c in 0..3 {
+                    let expected = multi.stat_slice(c, stat)[add];
+                    assert_eq!(conv128[stat][add][c], expected);
+                    assert_eq!(i128::from(conv64[stat][add][c]), expected);
+                }
+            }
+        }
     }
 }

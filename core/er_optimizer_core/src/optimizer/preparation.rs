@@ -111,22 +111,25 @@ pub(super) fn prepare_weapons_with_cancel<'a>(
 ) -> Result<Vec<PreparedWeapon<'a>>, SearchError> {
     // Each weapon prepares independently, so chunks run in parallel. Results keep weapon
     // order and the first error by weapon order wins, exactly as a serial pass would.
+    let matching_weapons: Vec<&'a Weapon> = data
+        .weapons
+        .iter()
+        .filter(|weapon| weapon_matches_request(weapon, request, data))
+        .collect();
     let templates = ash_templates(
-        data.weapons
-            .iter()
-            .filter(|weapon| weapon_matches_request(weapon, request, data)),
+        matching_weapons.iter().copied(),
         request,
         data,
         should_continue,
     )?;
     let mut out = Vec::new();
-    for chunk in data.weapons.chunks(prepare_weapon_chunk()) {
+    for chunk in matching_weapons.chunks(prepare_weapon_chunk()) {
         if !should_continue() {
             return Err(SearchError::Cancelled);
         }
         let prepared: Vec<Result<Vec<PreparedWeapon<'a>>, String>> = chunk
             .par_iter()
-            .map(|weapon| prepare_weapon(weapon, request, data, constraints, &templates))
+            .map(|weapon| prepare_matching_weapon(weapon, request, data, constraints, &templates))
             .collect();
         for weapon in prepared {
             out.extend(weapon?);
@@ -137,14 +140,14 @@ pub(super) fn prepare_weapons_with_cancel<'a>(
 
 /// The weapon's prepared entries: one, or with a minimum bleed buildup one per distinct ARC
 /// floor (none when no Ash choice and upgrade can reach it).
-pub(super) fn prepare_weapon<'a>(
+fn prepare_matching_weapon<'a>(
     weapon: &'a Weapon,
     request: &OptimizeRequest,
     data: &'a GameData,
     constraints: Option<CombatConstraints>,
     templates: &AshTemplates<'a>,
 ) -> Result<Vec<PreparedWeapon<'a>>, String> {
-    if !weapon_matches_request(weapon, request, data) || !data.weapon_ar_supported(weapon) {
+    if !data.weapon_ar_supported(weapon) {
         return Ok(Vec::new());
     }
     // Reusable evaluators can change stat budgets after preparation.
@@ -175,7 +178,7 @@ pub(super) fn prepare_weapon<'a>(
 fn prepared_entry<'a>(
     weapon: &'a Weapon,
     aow_choices: Vec<AowChoice<'a>>,
-    upgrades: Vec<u8>,
+    upgrades: UpgradeList,
     arc_floor: u8,
     data: &GameData,
 ) -> PreparedWeapon<'a> {
@@ -201,16 +204,14 @@ fn split_by_bleed_floor<'a>(
     request: &OptimizeRequest,
     data: &GameData,
     aow_choices: Vec<AowChoice<'a>>,
-    upgrades: Vec<u8>,
+    upgrades: UpgradeList,
     min_bleed: u32,
 ) -> Result<Vec<PreparedWeapon<'a>>, String> {
     let target = ExactRational::from_integer(BigInt::from(min_bleed));
     let mut floors_by_effect: Vec<([u32; 4], Vec<Option<u8>>)> = Vec::new();
     let mut choice_groups: Vec<(Vec<Option<u8>>, Vec<AowChoice<'a>>)> = Vec::new();
     for choice in aow_choices {
-        let effect: [u32; 4] = primary_effect_key(&choice)[5..]
-            .try_into()
-            .expect("four bleed effect fields");
+        let effect = bleed_effect_key(&choice);
         let floors = match floors_by_effect.iter().find(|(key, _)| *key == effect) {
             Some((_, floors)) => floors.clone(),
             None => {
@@ -238,12 +239,14 @@ fn split_by_bleed_floor<'a>(
             }
         }
         for floor in distinct {
-            let entry_upgrades = upgrades
-                .iter()
-                .zip(&floors)
-                .filter(|(_, upgrade_floor)| **upgrade_floor == Some(floor))
-                .map(|(upgrade, _)| *upgrade)
-                .collect();
+            let entry_upgrades = UpgradeList::from_vec(
+                upgrades
+                    .iter()
+                    .zip(&floors)
+                    .filter(|(_, upgrade_floor)| **upgrade_floor == Some(floor))
+                    .map(|(upgrade, _)| *upgrade)
+                    .collect(),
+            );
             entries.push(prepared_entry(
                 weapon,
                 choices.clone(),
@@ -351,40 +354,73 @@ pub(super) fn weapon_matches_request(
     if request.filters.is_empty() {
         return true;
     }
-    let family_id = weapon.family_filter_id();
-    let type_id = weapon.type_filter_id();
-    let affinity_id = weapon.affinity_filter_id();
-    let reinforcement_id = if weapon.is_somber {
-        "reinforcement:somber"
-    } else {
-        "reinforcement:standard"
+    let mut filter_mask = 0_u8;
+    for filter in &request.filters {
+        filter_mask |= filter_dimension_bit(filter.dimension);
+    }
+    let has = |dimension: FilterDimension| (filter_mask & filter_dimension_bit(dimension)) != 0;
+    let family_ok = !has(FilterDimension::WeaponFamily) || {
+        let family_id = weapon.family_filter_id();
+        filter_dimension_matches(request, FilterDimension::WeaponFamily, |id| {
+            id.eq_ignore_ascii_case(&family_id)
+        })
     };
-    let mut coverage_ids = vec!["coverage:weapon-ar"];
-    if data.capabilities.status_buildup {
-        coverage_ids.push("coverage:status");
+    if !family_ok {
+        return false;
     }
-    if data.capabilities.aow_compatibility {
-        coverage_ids.push("coverage:aow-compatibility");
+    let type_ok = !has(FilterDimension::WeaponType) || {
+        let type_id = weapon.type_filter_id();
+        filter_dimension_matches(request, FilterDimension::WeaponType, |id| {
+            id.eq_ignore_ascii_case(&type_id)
+        })
+    };
+    if !type_ok {
+        return false;
     }
-    if data.capabilities.aow_damage {
-        coverage_ids.push("coverage:aow-damage");
+    let affinity_ok = !has(FilterDimension::Affinity) || {
+        let affinity_id = weapon.affinity_filter_id();
+        filter_dimension_matches(request, FilterDimension::Affinity, |id| {
+            id.eq_ignore_ascii_case(&affinity_id)
+        })
+    };
+    if !affinity_ok {
+        return false;
     }
-    if data.capabilities.aow_routes {
-        coverage_ids.push("coverage:aow-routes");
+    let reinforcement_ok = !has(FilterDimension::Reinforcement) || {
+        let reinforcement_id = if weapon.is_somber {
+            "reinforcement:somber"
+        } else {
+            "reinforcement:standard"
+        };
+        filter_dimension_matches(request, FilterDimension::Reinforcement, |id| {
+            id.eq_ignore_ascii_case(reinforcement_id)
+        })
+    };
+    if !reinforcement_ok {
+        return false;
     }
-    filter_dimension_matches(request, FilterDimension::WeaponFamily, |id| {
-        id.eq_ignore_ascii_case(&family_id)
-    }) && filter_dimension_matches(request, FilterDimension::WeaponType, |id| {
-        id.eq_ignore_ascii_case(&type_id)
-    }) && filter_dimension_matches(request, FilterDimension::Affinity, |id| {
-        id.eq_ignore_ascii_case(&affinity_id)
-    }) && filter_dimension_matches(request, FilterDimension::Reinforcement, |id| {
-        id.eq_ignore_ascii_case(reinforcement_id)
-    }) && filter_dimension_matches(request, FilterDimension::Coverage, |id| {
-        coverage_ids
-            .iter()
-            .any(|value| id.eq_ignore_ascii_case(value))
+    if !has(FilterDimension::Coverage) {
+        return true;
+    }
+    filter_dimension_matches(request, FilterDimension::Coverage, |id| {
+        id.eq_ignore_ascii_case("coverage:weapon-ar")
+            || (data.capabilities.status_buildup && id.eq_ignore_ascii_case("coverage:status"))
+            || (data.capabilities.aow_compatibility
+                && id.eq_ignore_ascii_case("coverage:aow-compatibility"))
+            || (data.capabilities.aow_damage && id.eq_ignore_ascii_case("coverage:aow-damage"))
+            || (data.capabilities.aow_routes && id.eq_ignore_ascii_case("coverage:aow-routes"))
     })
+}
+
+fn filter_dimension_bit(dimension: FilterDimension) -> u8 {
+    match dimension {
+        FilterDimension::WeaponFamily => 1 << 0,
+        FilterDimension::WeaponType => 1 << 1,
+        FilterDimension::Affinity => 1 << 2,
+        FilterDimension::Aow => 1 << 3,
+        FilterDimension::Reinforcement => 1 << 4,
+        FilterDimension::Coverage => 1 << 5,
+    }
 }
 
 pub(super) fn filter_dimension_matches(
@@ -392,6 +428,9 @@ pub(super) fn filter_dimension_matches(
     dimension: FilterDimension,
     matches_id: impl Fn(&str) -> bool,
 ) -> bool {
+    if request.filters.is_empty() {
+        return true;
+    }
     let mut has_include = false;
     let mut include_matches = false;
     for filter in request
@@ -420,11 +459,63 @@ pub(super) fn weapon_type_matches(weapon: &Weapon, type_key: &str) -> bool {
             .any(|key| key.eq_ignore_ascii_case(type_key))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum UpgradeList {
+    Single([u8; 1]),
+    Many(Vec<u8>),
+}
+
+impl UpgradeList {
+    pub(super) fn single(level: u8) -> Self {
+        Self::Single([level])
+    }
+
+    pub(super) fn from_vec(levels: Vec<u8>) -> Self {
+        if levels.len() == 1 {
+            Self::Single([levels[0]])
+        } else {
+            Self::Many(levels)
+        }
+    }
+}
+
+impl std::ops::Deref for UpgradeList {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Single(level) => level.as_slice(),
+            Self::Many(levels) => levels.as_slice(),
+        }
+    }
+}
+
+impl AsRef<[u8]> for UpgradeList {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
+impl PartialEq<Vec<u8>> for UpgradeList {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        self.as_ref() == other.as_slice()
+    }
+}
+
+impl<'a> IntoIterator for &'a UpgradeList {
+    type Item = &'a u8;
+    type IntoIter = std::slice::Iter<'a, u8>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 pub(super) fn available_upgrades(
     weapon: &Weapon,
     request: &OptimizeRequest,
     data: &GameData,
-) -> Option<Vec<u8>> {
+) -> Option<UpgradeList> {
     let levels = data.reinforce.get(usize::from(weapon.reinforce_type))?;
     if levels.is_empty() {
         return None;
@@ -437,7 +528,7 @@ pub(super) fn available_upgrades(
         return data
             .reinforce_level(weapon.reinforce_type, fixed)
             .is_some()
-            .then(|| vec![fixed]);
+            .then(|| UpgradeList::single(fixed));
     }
 
     let out: Vec<u8> = levels
@@ -447,7 +538,7 @@ pub(super) fn available_upgrades(
             (value.is_some() && level <= usize::from(cap)).then_some(level as u8)
         })
         .collect();
-    (!out.is_empty()).then_some(out)
+    (!out.is_empty()).then(|| UpgradeList::from_vec(out))
 }
 
 pub(super) struct LazyScalarRoutes<'a> {
@@ -505,13 +596,14 @@ type AshTemplate<'a> = Vec<(
 /// with per-hit attack power, which no objective can score yet.
 pub(super) struct AshTemplates<'a> {
     ashes: HashMap<(bool, &'a str, &'a str, &'a str, Option<u32>), AshTemplate<'a>>,
-    native: HashMap<(u16, &'a str, Option<&'a str>), OnceLock<NativeSkillRows<'a>>>,
+    native: HashMap<(u16, &'a str, Option<&'a str>, bool), OnceLock<NativeSkillRows<'a>>>,
 }
 
 /// What a native skill resolves to for every weapon of one type (and override variant) that
 /// has no rows of its own, derived by whichever thread first needs it.
 struct NativeSkillRows<'a> {
     attack_rows: Arc<[&'a AowAttackRow]>,
+    scalar_routes: Option<SharedScalarRoutes<'a>>,
     aow: Option<&'a Aow>,
     unmodeled: bool,
 }
@@ -585,6 +677,7 @@ pub(super) fn ash_templates<'a>(
                     skill_id,
                     weapon.weapon_type_name.as_str(),
                     data.aow_weapon_override(skill_id, weapon.weapon_id),
+                    weapon_uses_two_handing(request, weapon),
                 ))
                 .or_insert_with(OnceLock::new);
         }
@@ -687,10 +780,11 @@ pub(super) fn resolve_aow_choices_cached<'a>(
     // Every objective's fixed-stat evaluation scores the chosen Ash's route, and no route
     // with per-hit attack power can be scored yet, so those choices are skipped for every
     // objective instead of failing the whole search; template rows carry the check.
-    let (native, native_unmodeled) = match native_skill_choice(weapon, data, Some(templates)) {
-        Some((choice, unmodeled)) => (Some(choice), unmodeled),
-        None => (None, false),
-    };
+    let (native, native_unmodeled) =
+        match native_skill_choice(weapon, data, Some(request), Some(templates)) {
+            Some((choice, unmodeled)) => (Some(choice), unmodeled),
+            None => (None, false),
+        };
     let mut choices: Vec<_> = native
         .clone()
         .filter(|_| !native_unmodeled)
@@ -771,15 +865,17 @@ pub(super) fn resolve_aow_choices_cached<'a>(
         {
             return false;
         }
-        filter_dimension_matches(request, FilterDimension::Aow, |id| {
-            if id.eq_ignore_ascii_case("aow:none") {
-                choice.no_applied_ash
-            } else {
-                choice
-                    .skill_id
-                    .is_some_and(|skill| id.eq_ignore_ascii_case(&format!("aow:{skill}")))
-            }
-        }) && seen_skills.insert(choice.skill_id)
+        (request.filters.is_empty()
+            || filter_dimension_matches(request, FilterDimension::Aow, |id| {
+                if id.eq_ignore_ascii_case("aow:none") {
+                    choice.no_applied_ash
+                } else {
+                    choice
+                        .skill_id
+                        .is_some_and(|skill| id.eq_ignore_ascii_case(&format!("aow:{skill}")))
+                }
+            }))
+            && seen_skills.insert(choice.skill_id)
     });
     Ok((!choices.is_empty()).then_some(choices))
 }
@@ -789,7 +885,7 @@ pub(super) fn native_skill_choice_for_weapon<'a>(
     weapon: &'a Weapon,
     data: &'a GameData,
 ) -> Option<AowChoice<'a>> {
-    native_skill_choice(weapon, data, None).map(|(choice, _)| choice)
+    native_skill_choice(weapon, data, None, None).map(|(choice, _)| choice)
 }
 
 /// The weapon's native skill choice and whether its rows carry unmodeled per-hit attack power.
@@ -797,6 +893,7 @@ pub(super) fn native_skill_choice_for_weapon<'a>(
 fn native_skill_choice<'a>(
     weapon: &'a Weapon,
     data: &'a GameData,
+    request: Option<&OptimizeRequest>,
     templates: Option<&AshTemplates<'a>>,
 ) -> Option<(AowChoice<'a>, bool)> {
     if !data.native_skill_compatible_with_weapon(weapon) {
@@ -809,26 +906,32 @@ fn native_skill_choice<'a>(
     } else {
         exact_rows
     };
+    let two_handing = request.map(|req| weapon_uses_two_handing(req, weapon));
     let derive = || {
         let attack_rows: Arc<[_]> = if exact_rows.is_empty() {
             select_aow_attack_rows(native_skill_id, weapon, data).into()
         } else {
             select_attack_rows(exact_rows, weapon).into()
         };
+        let scalar_routes =
+            two_handing.map(|th| Arc::new(LazyScalarRoutes::new(attack_rows.clone(), th)));
         NativeSkillRows {
             unmodeled: rows_have_unmodeled_attack_power(&attack_rows, data),
             aow: data.aows.iter().find(|aow| aow.aow_id == native_skill_id),
             attack_rows,
+            scalar_routes,
         }
     };
     let owned;
     let rows = match templates
         .filter(|_| exact_rows.is_empty())
-        .and_then(|templates| {
+        .zip(two_handing)
+        .and_then(|(templates, th)| {
             templates.native.get(&(
                 native_skill_id,
                 weapon.weapon_type_name.as_str(),
                 data.aow_weapon_override(native_skill_id, weapon.weapon_id),
+                th,
             ))
         }) {
         Some(shared) => shared.get_or_init(derive),
@@ -837,7 +940,12 @@ fn native_skill_choice<'a>(
             &owned
         }
     };
-    let (attack_rows, aow, unmodeled) = (rows.attack_rows.clone(), rows.aow, rows.unmodeled);
+    let (attack_rows, scalar_routes, aow, unmodeled) = (
+        rows.attack_rows.clone(),
+        rows.scalar_routes.clone(),
+        rows.aow,
+        rows.unmodeled,
+    );
     let skill_name = weapon
         .native_skill_name
         .as_deref()
@@ -850,7 +958,7 @@ fn native_skill_choice<'a>(
         skill_id: Some(native_skill_id),
         skill_name,
         attack_rows,
-        scalar_routes: None,
+        scalar_routes,
     };
     Some((choice, unmodeled))
 }
@@ -1744,12 +1852,15 @@ mod tests {
 
         let request = base_request();
         let templates = ash_templates(data.weapons.iter(), &request, &data, &mut || true).unwrap();
-        let (default_choice, _) = native_skill_choice(&weapon_default, &data, Some(&templates))
-            .expect("default native choice");
+        let (default_choice, _) =
+            native_skill_choice(&weapon_default, &data, Some(&request), Some(&templates))
+                .expect("default native choice");
         let (gs_choice, _) =
-            native_skill_choice(&weapon_gs, &data, Some(&templates)).expect("gs native choice");
-        let (generic_choice, _) = native_skill_choice(&weapon_generic, &data, Some(&templates))
-            .expect("generic native choice");
+            native_skill_choice(&weapon_gs, &data, Some(&request), Some(&templates))
+                .expect("gs native choice");
+        let (generic_choice, _) =
+            native_skill_choice(&weapon_generic, &data, Some(&request), Some(&templates))
+                .expect("generic native choice");
 
         assert_eq!(
             default_choice
@@ -1836,7 +1947,9 @@ mod tests {
         let request = base_request();
         let templates = ash_templates(data.weapons.iter(), &request, &data, &mut || true).unwrap();
         let (native_choice, _) =
-            native_skill_choice(&weapon, &data, Some(&templates)).expect("native choice");
+            native_skill_choice(&weapon, &data, Some(&request), Some(&templates))
+                .expect("native choice");
+        assert!(native_choice.scalar_routes.is_some());
         assert_eq!(
             native_choice
                 .attack_rows
@@ -1861,6 +1974,30 @@ mod tests {
                 .map(|r| r.sheet_row)
                 .collect::<Vec<_>>(),
             vec![99]
+        );
+    }
+
+    #[test]
+    fn upgrade_list_single_and_many_match_vec_semantics() {
+        let single = UpgradeList::single(25);
+        assert!(matches!(single, UpgradeList::Single([25])));
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0], 25);
+        assert_eq!(single, vec![25]);
+        assert!(single.contains(&25));
+        assert_eq!(single.last(), Some(&25));
+
+        let single_from_vec = UpgradeList::from_vec(vec![10]);
+        assert!(matches!(single_from_vec, UpgradeList::Single([10])));
+        assert_eq!(single_from_vec, vec![10]);
+
+        let many = UpgradeList::from_vec(vec![0, 3, 6]);
+        assert!(matches!(many, UpgradeList::Many(_)));
+        assert_eq!(many.len(), 3);
+        assert_eq!(many, vec![0, 3, 6]);
+        assert_eq!(
+            (&many).into_iter().copied().collect::<Vec<_>>(),
+            vec![0, 3, 6]
         );
     }
 }
