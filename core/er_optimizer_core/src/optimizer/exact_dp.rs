@@ -3717,7 +3717,12 @@ mod kani_proofs {
         let stat_offset = flat.stat_offsets[stat];
         let flat_idx = k_idx * flat.total_values + stat_offset + add;
         assert!(flat_idx < flat.data.len());
-        assert_eq!(flat.stat_lens(), stat_lens);
+        let got_lens = flat.stat_lens();
+        assert_eq!(got_lens[0], stat_lens[0]);
+        assert_eq!(got_lens[1], stat_lens[1]);
+        assert_eq!(got_lens[2], stat_lens[2]);
+        assert_eq!(got_lens[3], stat_lens[3]);
+        assert_eq!(got_lens[4], stat_lens[4]);
         assert_eq!(flat.col(k_idx).len(), flat.total_values);
         assert_eq!(flat.stat_slice(k_idx, stat).len(), len);
 
