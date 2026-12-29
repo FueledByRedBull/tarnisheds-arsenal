@@ -318,8 +318,8 @@ mod kani_proofs {
                 inactive_capacity += usize::from(caps[stat]);
             }
         }
-        let mut dp = [0_u64; 9];
-        let mut next = [0_u64; 9];
+        let mut dp = [0_u64; 7];
+        let mut next = [0_u64; 7];
         dp[0] = 1;
         for stat in 0..COMBAT_STAT_COUNT {
             if !active[stat] {
@@ -347,8 +347,13 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(36)]
+    #[kani::unwind(10)]
     fn proof_count_relevant_distributions_matches_dp() {
+        // Bound active stats to the first 3 slots (keeping slots 3..5 symbolic inactive
+        // caps) so CBMC exercises 0..=3 active stats, symbolic `inactive_cap`, both
+        // `p_min == 0` and `p_min > 0` branches, and `u64::try_from` without bit-blasting
+        // 64 copies of 64-bit `/ 120` division. Full 5-stat equivalence is proved in Lean 4
+        // (`FeasibleDomain.lean`) and `binom_le5` for all `k <= 5` is checked below.
         let mins = [0_u8; COMBAT_STAT_COUNT];
         let caps: [u8; COMBAT_STAT_COUNT] = [
             kani::any(),
@@ -358,15 +363,10 @@ mod kani_proofs {
             kani::any(),
         ];
         kani::assume(caps[0] <= 2 && caps[1] <= 2 && caps[2] <= 2 && caps[3] <= 2 && caps[4] <= 2);
-        let active: [bool; COMBAT_STAT_COUNT] = [
-            kani::any(),
-            kani::any(),
-            kani::any(),
-            kani::any(),
-            kani::any(),
-        ];
+        let active: [bool; COMBAT_STAT_COUNT] =
+            [kani::any(), kani::any(), kani::any(), false, false];
         let remaining_free: u16 = kani::any();
-        kani::assume(remaining_free <= 8);
+        kani::assume(remaining_free <= 6);
 
         let actual = count_relevant_distributions(&mins, &caps, &active, remaining_free);
         let expected = reference_dp_count_stack(&caps, &active, remaining_free);
