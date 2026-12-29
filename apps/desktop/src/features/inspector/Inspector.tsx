@@ -1,4 +1,4 @@
-import { ChartScatter, LockKeyhole, Pin, Save, Target } from "lucide-react";
+import { ChartScatter, LockKeyhole, Pin, Save, Target, TriangleAlert } from "lucide-react";
 import { memo, useDeferredValue, useEffect, useMemo, useRef } from "react";
 import { bleedTradeoffUnavailableReason } from "../../lib/bleed-tradeoffs";
 import { useWeaponProfileResource } from "../../lib/hooks";
@@ -9,7 +9,7 @@ import { DEFAULT_STANCE_MOVE, formatStance, stanceMoveLabel, stanceValue } from 
 import { budgetSnapshot, buildOptimizeRequest, rowFingerprint, usesFixedStats } from "../../lib/session";
 import { EASE_OUT, reducedMotion } from "../../lib/motion";
 import { activeProfileRules, useDesktopStore } from "../../lib/state";
-import { AowRouteDto, CatalogDto, DamageBreakdownDto, OptimizeRequestDto, SolvedBuildDto, StatusBuildupDto, WeaponProfileDto } from "../../lib/types";
+import { AowEffectDto, AowHitDto, AowRouteDto, CatalogDto, DamageBreakdownDto, OptimizeRequestDto, SolvedBuildDto, StatusBuildupDto, WeaponProfileDto } from "../../lib/types";
 import { lockRowAndSearch } from "../../lib/workflows";
 import { ScalingTokens, StatusTokens } from "../shared/BuildMetricTokens";
 import { exploreTradeoffs } from "../compare/LoadoutTradeoffs";
@@ -97,8 +97,18 @@ export function Inspector() {
             </div>
           </div>
           {modelWarnings.length ? (
-            <div className="selection-notes">
-              {modelWarnings.map((warning) => <small className="tone-warning" key={warning}>{warning}</small>)}
+            <div className="selection-notes" role="note" aria-label={modelWarnings.length === 1 ? "Model note" : "Model notes"}>
+              <div className="selection-notes-head">
+                <TriangleAlert size={13} aria-hidden="true" />
+                <span>{modelWarnings.length === 1 ? "Model note" : `Model notes (${modelWarnings.length})`}</span>
+              </div>
+              {modelWarnings.length === 1 ? (
+                <p>{modelWarnings[0]}</p>
+              ) : (
+                <ul>
+                  {modelWarnings.map((warning) => <li key={warning}>{warning}</li>)}
+                </ul>
+              )}
             </div>
           ) : null}
           {weaponResource.status === "loading" ? <WeaponPoiseSkeleton /> : null}
@@ -274,6 +284,10 @@ function ModelCoverage() {
   const request = useDesktopStore((state) => state.request);
   const aowModelUnavailable = catalog && !aowModelSupported(catalog.dataManifest);
   const profileRules = useDesktopStore(activeProfileRules);
+  // weaponArForAmmunition is not yet forwarded on ProfileCapabilitiesDto (dto.rs / types.ts);
+  // bundled mod profiles (Convergence) omit it while Vanilla supports ammunition AR.
+  const ammoArUnavailable = Boolean(catalog && catalog.dataManifest.profile.modVersion !== null);
+  const fixedStatusBuildup = profileRules?.statusBuildupScales === false;
   const objectiveWarning = aowModelUnavailable
     ? "Weapon AR, status, passives, affinities, and AoW compatibility are modeled. This profile's AoW hit and route damage is not mapped, so those objectives are unavailable."
     : request.objective === "max_ar_plus_bleed"
@@ -285,6 +299,8 @@ function ModelCoverage() {
     <div className="model-coverage-notes">
       <strong>Model coverage and assumptions</strong>
       <p>{objectiveWarning}</p>
+      {ammoArUnavailable ? <p>Bow and ammunition AR are not modeled for this profile.</p> : null}
+      {fixedStatusBuildup ? <p>Status buildup is fixed for this profile and does not scale with Arcane.</p> : null}
       {aowModelUnavailable ? null : <p>Profile capabilities do not guarantee every skill is modeled; a skill that isn&apos;t shows no skill damage.</p>}
       <p>Scored setups count stat spreads that differ only in stats a setup doesn't use once.</p>
       <p>Temporary buff stacking is not a universal layer. Values are raw model outputs, not expected damage against a specific enemy.</p>
@@ -345,7 +361,39 @@ function WeaponPoiseDetails({ profile, route, twoHanding }: { profile: WeaponPro
   );
 }
 
-function AowRouteDetails({ route }: { route: AowRouteDto | null }) {
+function formatHitEffectLabel(effect: Pick<AowEffectDto, "effectId" | "effectName">): string {
+  return effect.effectName.trim() || `Effect ${effect.effectId}`;
+}
+
+export function dedupeHitWarnings(hit: Pick<AowHitDto, "effects" | "warnings">) {
+  const shownEffects = new Set<string>();
+  const coveredWarnings = new Set<string>();
+  const effects: AowEffectDto[] = [];
+  for (const effect of hit.effects) {
+    if (effect.role !== "per_hit_status" && effect.isSupported) continue;
+    const trimmedName = effect.effectName.trim();
+    const label = trimmedName || `Effect ${effect.effectId}`;
+    if (!effect.isSupported) {
+      // Matches the warning emitted in core/er_optimizer_core/src/math.rs for unsupported per-hit effects.
+      if (trimmedName) {
+        coveredWarnings.add(`effect ${effect.effectId} (${trimmedName}) is not modeled: ${effect.reason}`);
+        coveredWarnings.add(`${trimmedName}: ${effect.reason}`);
+      } else {
+        coveredWarnings.add(`effect ${effect.effectId} is not modeled: ${effect.reason}`);
+        coveredWarnings.add(`effect ${effect.effectId} () is not modeled: ${effect.reason}`);
+        coveredWarnings.add(`Effect ${effect.effectId}: ${effect.reason}`);
+      }
+    }
+    const displayKey = `${label}\0${effect.isSupported}\0${effect.reason}`;
+    if (shownEffects.has(displayKey)) continue;
+    shownEffects.add(displayKey);
+    effects.push(effect);
+  }
+  const warnings = [...new Set(hit.warnings)].filter((warning) => !coveredWarnings.has(warning));
+  return { effects, warnings };
+}
+
+export function AowRouteDetails({ route }: { route: AowRouteDto | null }) {
   if (!route) return null;
   const hasPoise = route.totalPoiseDamage > 0;
   return (
@@ -363,21 +411,22 @@ function AowRouteDetails({ route }: { route: AowRouteDto | null }) {
           <div className="aow-action" key={`${action.actionOrder}-${action.actionId}`}>
             <b>{action.actionOrder}. {formatActionLabel(action.actionId)}</b>
             <small>{fixed1(action.staminaCost)} stamina</small>
-            {action.hits.map((hit) => (
-              <div className="aow-hit" key={`${hit.sheetRow}-${hit.hitOrder}`}>
-                <span>{hit.rawName}</span>
-                <strong>{compactNumber(hit.damage.total)} raw{hasPoise ? ` / ${formatPoiseNumber(hit.poiseDamage)} poise` : ""} / {hit.physicalAttackAttribute.replaceAll("_", " ")}</strong>
-                <small>{formatStatus(hit.statusBuildup)}{hit.buffActive ? " / buff active" : ""}</small>
-                {hit.effects
-                  .filter((effect) => effect.role === "per_hit_status" || !effect.isSupported)
-                  .map((effect) => (
-                    <small key={`${hit.sheetRow}-${effect.effectId}`} className={effect.isSupported ? "" : "tone-warning"}>
-                      {effect.effectName || `Effect ${effect.effectId}`}: {effect.reason}
+            {action.hits.map((hit) => {
+              const notes = dedupeHitWarnings(hit);
+              return (
+                <div className="aow-hit" key={`${hit.sheetRow}-${hit.hitOrder}`}>
+                  <span>{hit.rawName}</span>
+                  <strong>{compactNumber(hit.damage.total)} raw{hasPoise ? ` / ${formatPoiseNumber(hit.poiseDamage)} poise` : ""} / {hit.physicalAttackAttribute.replaceAll("_", " ")}</strong>
+                  <small>{formatStatus(hit.statusBuildup)}{hit.buffActive ? " / buff active" : ""}</small>
+                  {notes.effects.map((effect) => (
+                    <small key={`${hit.sheetRow}-${effect.effectId}-${effect.isSupported}-${effect.reason}`} className={effect.isSupported ? "" : "tone-warning"}>
+                      {formatHitEffectLabel(effect)}: {effect.reason}
                     </small>
                   ))}
-                {hit.warnings.map((warning) => <small className="tone-warning" key={warning}>{warning}</small>)}
-              </div>
-            ))}
+                  {notes.warnings.map((warning) => <small className="tone-warning" key={warning}>{warning}</small>)}
+                </div>
+              );
+            })}
           </div>
         ))}
       </div>

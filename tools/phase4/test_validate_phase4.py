@@ -17,6 +17,7 @@ from tools.phase4.validate_phase4 import (
     validate_profile_source_provenance,
     validate_reinforce_levels,
     validate_used_calc_correct_curves,
+    validate_weapon_overrides,
     validate_weapon_upgrade_caps,
 )
 
@@ -404,6 +405,107 @@ class ValidatePhase4Tests(unittest.TestCase):
             with self.subTest(broken=broken):
                 self.assertEqual(len(validation.validate_class_catalog([broken])), 1)
         self.assertEqual(len(validation.validate_class_catalog([row, row])), 1)
+
+    def test_weapon_overrides_validate_uniqueness_refs_and_capability(self) -> None:
+        aows = [{"aow_id": "100"}]
+        weapons = [{"weapon_id": "1000"}, {"weapon_id": "2000"}]
+        attacks = [{"aow_id": "100", "variant_weapon_type": "override:48:3005"}]
+        valid = [{"aow_id": "100", "weapon_id": "1000", "variant_weapon_type": "override:48:3005"}]
+        self.assertEqual(
+            validate_weapon_overrides([], aows, weapons, attacks, aow_damage_supported=False),
+            [],
+        )
+        self.assertEqual(
+            validate_weapon_overrides(valid, aows, weapons, attacks, aow_damage_supported=True),
+            [],
+        )
+        self.assertTrue(
+            any(
+                "unsupported" in issue.message
+                for issue in validate_weapon_overrides(valid, aows, weapons, attacks, aow_damage_supported=False)
+            )
+        )
+        self.assertTrue(
+            any(
+                "missing columns" in issue.message
+                for issue in validate_weapon_overrides([{"aow_id": "100"}], aows, weapons, attacks, aow_damage_supported=True)
+            )
+        )
+        self.assertTrue(
+            any(
+                "repeats" in issue.message
+                for issue in validate_weapon_overrides([*valid, *valid], aows, weapons, attacks, aow_damage_supported=True)
+            )
+        )
+        self.assertTrue(
+            any(
+                "unknown aow_id" in issue.message
+                for issue in validate_weapon_overrides(
+                    [{**valid[0], "aow_id": "999"}], aows, weapons, attacks, aow_damage_supported=True
+                )
+            )
+        )
+        self.assertTrue(
+            any(
+                "unknown weapon_id" in issue.message
+                for issue in validate_weapon_overrides(
+                    [{**valid[0], "weapon_id": "999"}], aows, weapons, attacks, aow_damage_supported=True
+                )
+            )
+        )
+        self.assertTrue(
+            any(
+                "missing (aow_id, variant_weapon_type)" in issue.message
+                for issue in validate_weapon_overrides(
+                    [{**valid[0], "variant_weapon_type": "override:0:99"}],
+                    aows,
+                    weapons,
+                    attacks,
+                    aow_damage_supported=True,
+                )
+            )
+        )
+        # Empty header-only CSV with corrupted or unexpected header columns fails closed.
+        self.assertTrue(
+            any(
+                "missing columns" in issue.message
+                for issue in validate_weapon_overrides(
+                    [],
+                    aows,
+                    weapons,
+                    attacks,
+                    aow_damage_supported=True,
+                    override_headers=["aow_id", "weapon_id"],
+                )
+            )
+        )
+        self.assertTrue(
+            any(
+                "unexpected columns" in issue.message
+                for issue in validate_weapon_overrides(
+                    [],
+                    aows,
+                    weapons,
+                    attacks,
+                    aow_damage_supported=True,
+                    override_headers=["aow_id", "weapon_id", "variant_weapon_type", "extra_col"],
+                )
+            )
+        )
+        # Malformed variant_weapon_type labels are rejected.
+        for bad_label in ("custom_label", "override:", "override:   "):
+            with self.subTest(bad_label=bad_label):
+                issues = validate_weapon_overrides(
+                    [{**valid[0], "variant_weapon_type": bad_label}],
+                    aows,
+                    weapons,
+                    [{**attacks[0], "variant_weapon_type": bad_label}],
+                    aow_damage_supported=True,
+                )
+                self.assertTrue(
+                    any("malformed variant_weapon_type" in issue.message for issue in issues),
+                    issues,
+                )
 
 
 if __name__ == "__main__":

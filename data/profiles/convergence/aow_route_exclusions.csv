@@ -1,15 +1,21 @@
 aow_id,sheet_row,raw_name,reason
 100,2,Lion's Claw a040005 [1] (Lacking FP),lacking_fp_variant
-101,2,Impaling Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+101,2,Impaling Thrust a040205 [1] (Lacking FP),lacking_fp_variant
 101,4,[Claw] Impaling Thrust a044205 [1] (Lacking FP),lacking_fp_variant
-101,6,[Great Katana] Impaling Thrust a040205 [1] (Lacking FP),lacking_fp_variant
-101,8,[Greatsword] Impaling Thrust a040205 [1] (Lacking FP),lacking_fp_variant
-101,10,[Halberd] Impaling Thrust a040305 [1] (Lacking FP),lacking_fp_variant
-101,12,[Heavy Spear] Impaling Thrust a040305 [1] (Lacking FP),lacking_fp_variant
-101,14,[Spear] Impaling Thrust a040305 [1] (Lacking FP),lacking_fp_variant
-101,16,[Thrusting Shield] Impaling Thrust a045905 [1] (Lacking FP),lacking_fp_variant
-101,18,[Twinblade] Impaling Thrust a040305 [1] (Lacking FP),lacking_fp_variant
-101,20,Impaling Thrust a044205 [1] (Lacking FP),lacking_fp_variant
+101,6,[Dagger] Impaling Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+101,8,[Halberd] Impaling Thrust a040305 [1] (Lacking FP),lacking_fp_variant
+101,10,[Heavy Spear] Impaling Thrust a040305 [1] (Lacking FP),lacking_fp_variant
+101,12,[Heavy Thrusting Sword] Impaling Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+101,14,[Katana] Impaling Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+101,16,[Light Greatsword] Impaling Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+101,18,[Spear] Impaling Thrust a040305 [1] (Lacking FP),lacking_fp_variant
+101,20,[Straight Sword] Impaling Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+101,22,[Throwing Blade] Impaling Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+101,24,[Thrusting Shield] Impaling Thrust a045905 [1] (Lacking FP),lacking_fp_variant
+101,26,[Thrusting Sword] Impaling Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+101,28,[Twinblade] Impaling Thrust a040305 [1] (Lacking FP),lacking_fp_variant
+101,30,[override:1:130] Impaling Thrust a040115 [1] (Lacking FP),lacking_fp_variant
+101,32,Impaling Thrust a044205 [1] (Lacking FP),lacking_fp_variant
 102,2,Piercing Fang a040005 [1] (Lacking FP),lacking_fp_variant
 102,4,[Thrusting Shield] Piercing Fang a045905 [1] (Lacking FP),lacking_fp_variant
 103,2,Spinning Slash a040005 [1] (Lacking FP),lacking_fp_variant
@@ -63,98 +69,154 @@ aow_id,sheet_row,raw_name,reason
 106,5,Stamp a040025 [1] (Lacking FP),lacking_fp_variant
 106,6,Stamp a040025 [2] (Lacking FP),lacking_fp_variant
 107,2,Stamp (Sweep) a040205 [1] (Lacking FP),lacking_fp_variant
-107,4,Stamp (Sweep) a040215 [1] (Lacking FP),lacking_fp_variant
-107,5,Stamp (Sweep) a040215 [2] (Lacking FP),lacking_fp_variant
-107,7,[Axe] Stamp (Sweep) a040005 [1] (Lacking FP),lacking_fp_variant
-107,10,[Axe] Stamp (Sweep) a040015 [1] (Lacking FP),lacking_fp_variant
-107,11,[Axe] Stamp (Sweep) a040015 [2] (Lacking FP),lacking_fp_variant
-107,16,[Colossal Weapon] Stamp (Sweep) a040205 [1] (Lacking FP),lacking_fp_variant
-107,18,[Colossal Weapon] Stamp (Sweep) a040215 [1] (Lacking FP),lacking_fp_variant
-107,19,[Colossal Weapon] Stamp (Sweep) a040215 [2] (Lacking FP),lacking_fp_variant
-107,21,[Flail] Stamp (Sweep) a040005 [1] (Lacking FP),lacking_fp_variant
-107,24,[Flail] Stamp (Sweep) a040015 [1] (Lacking FP),lacking_fp_variant
-107,25,[Flail] Stamp (Sweep) a040015 [2] (Lacking FP),lacking_fp_variant
-107,27,[Great Hammer] Stamp (Sweep) a040205 [1] (Lacking FP),lacking_fp_variant
-107,28,[Great Hammer] Stamp (Sweep) a040215 [1] (Lacking FP),lacking_fp_variant
-107,29,[Great Hammer] Stamp (Sweep) a040215 [2] (Lacking FP),lacking_fp_variant
-107,31,[Hammer] Stamp (Sweep) a040005 [1] (Lacking FP),lacking_fp_variant
-107,34,[Hammer] Stamp (Sweep) a040015 [1] (Lacking FP),lacking_fp_variant
-107,35,[Hammer] Stamp (Sweep) a040015 [2] (Lacking FP),lacking_fp_variant
-107,37,[Heavy Thrusting Sword] Stamp (Sweep) a040005 [1] (Lacking FP),lacking_fp_variant
-107,40,[Heavy Thrusting Sword] Stamp (Sweep) a040015 [1] (Lacking FP),lacking_fp_variant
-107,41,[Heavy Thrusting Sword] Stamp (Sweep) a040015 [2] (Lacking FP),lacking_fp_variant
-108,5,Blood Tax a040005 [1] (Lacking FP),lacking_fp_variant
-108,6,Blood Tax a040005 [2] (Lacking FP),lacking_fp_variant
-108,7,Blood Tax a040005 [3] (Lacking FP),lacking_fp_variant
-108,8,Blood Tax a040005 [4] (Lacking FP),lacking_fp_variant
+107,3,Stamp (Sweep) a040215 [1] (Lacking FP),lacking_fp_variant
+107,4,Stamp (Sweep) a040215 [2] (Lacking FP),lacking_fp_variant
+107,6,[Axe] Stamp (Sweep) a040005 [1] (Lacking FP),lacking_fp_variant
+107,9,[Axe] Stamp (Sweep) a040015 [1] (Lacking FP),lacking_fp_variant
+107,10,[Axe] Stamp (Sweep) a040015 [2] (Lacking FP),lacking_fp_variant
+107,12,[Colossal Sword] Stamp (Sweep) a040205 [1] (Lacking FP),lacking_fp_variant
+107,14,[Colossal Sword] Stamp (Sweep) a040215 [1] (Lacking FP),lacking_fp_variant
+107,15,[Colossal Sword] Stamp (Sweep) a040215 [2] (Lacking FP),lacking_fp_variant
+107,20,[Colossal Weapon] Stamp (Sweep) a040205 [1] (Lacking FP),lacking_fp_variant
+107,22,[Colossal Weapon] Stamp (Sweep) a040215 [1] (Lacking FP),lacking_fp_variant
+107,23,[Colossal Weapon] Stamp (Sweep) a040215 [2] (Lacking FP),lacking_fp_variant
+107,25,[Curved Greatsword] Stamp (Sweep) a040205 [1] (Lacking FP),lacking_fp_variant
+107,27,[Curved Greatsword] Stamp (Sweep) a040215 [1] (Lacking FP),lacking_fp_variant
+107,28,[Curved Greatsword] Stamp (Sweep) a040215 [2] (Lacking FP),lacking_fp_variant
+107,30,[Flail] Stamp (Sweep) a040005 [1] (Lacking FP),lacking_fp_variant
+107,33,[Flail] Stamp (Sweep) a040015 [1] (Lacking FP),lacking_fp_variant
+107,34,[Flail] Stamp (Sweep) a040015 [2] (Lacking FP),lacking_fp_variant
+107,36,[Great Katana] Stamp (Sweep) a040205 [1] (Lacking FP),lacking_fp_variant
+107,38,[Great Katana] Stamp (Sweep) a040215 [1] (Lacking FP),lacking_fp_variant
+107,39,[Great Katana] Stamp (Sweep) a040215 [2] (Lacking FP),lacking_fp_variant
+107,41,[Greataxe] Stamp (Sweep) a040205 [1] (Lacking FP),lacking_fp_variant
+107,43,[Greataxe] Stamp (Sweep) a040215 [1] (Lacking FP),lacking_fp_variant
+107,44,[Greataxe] Stamp (Sweep) a040215 [2] (Lacking FP),lacking_fp_variant
+107,46,[Greatsword] Stamp (Sweep) a040205 [1] (Lacking FP),lacking_fp_variant
+107,48,[Greatsword] Stamp (Sweep) a040215 [1] (Lacking FP),lacking_fp_variant
+107,49,[Greatsword] Stamp (Sweep) a040215 [2] (Lacking FP),lacking_fp_variant
+107,51,[Hammer] Stamp (Sweep) a040005 [1] (Lacking FP),lacking_fp_variant
+107,54,[Hammer] Stamp (Sweep) a040015 [1] (Lacking FP),lacking_fp_variant
+107,55,[Hammer] Stamp (Sweep) a040015 [2] (Lacking FP),lacking_fp_variant
+107,57,[Heavy Thrusting Sword] Stamp (Sweep) a040005 [1] (Lacking FP),lacking_fp_variant
+107,60,[Heavy Thrusting Sword] Stamp (Sweep) a040015 [1] (Lacking FP),lacking_fp_variant
+107,61,[Heavy Thrusting Sword] Stamp (Sweep) a040015 [2] (Lacking FP),lacking_fp_variant
+107,63,[override:2:805] Stamp (Sweep) a040205 [1] (Lacking FP),lacking_fp_variant
+107,65,[override:2:805] Stamp (Sweep) a040215 [1] (Lacking FP),lacking_fp_variant
+107,66,[override:2:805] Stamp (Sweep) a040215 [2] (Lacking FP),lacking_fp_variant
+107,69,[override:2:1509] Stamp (Sweep) a040205 [1] (Lacking FP),lacking_fp_variant
+107,72,[override:2:1509] Stamp (Sweep) a040215 [1] (Lacking FP),lacking_fp_variant
+107,73,[override:2:1509] Stamp (Sweep) a040215 [2] (Lacking FP),lacking_fp_variant
+107,76,[override:2:1513] Stamp (Sweep) a040205 [1] (Lacking FP),lacking_fp_variant
+107,79,[override:2:1513] Stamp (Sweep) a040215 [1] (Lacking FP),lacking_fp_variant
+107,80,[override:2:1513] Stamp (Sweep) a040215 [2] (Lacking FP),lacking_fp_variant
+107,81,[override:2:307] Stamp (Sweep) a040205 [1] (Lacking FP),lacking_fp_variant
+107,82,[override:2:307] Stamp (Sweep) a040215 [1] (Lacking FP),lacking_fp_variant
+107,83,[override:2:307] Stamp (Sweep) a040215 [2] (Lacking FP),lacking_fp_variant
+108,5,Blood Tax a040205 [1] (Lacking FP),lacking_fp_variant
+108,6,Blood Tax a040205 [2] (Lacking FP),lacking_fp_variant
+108,7,Blood Tax a040205 [3] (Lacking FP),lacking_fp_variant
+108,8,Blood Tax a040205 [4] (Lacking FP),lacking_fp_variant
 108,13,[Dagger] Blood Tax a040005 [1] (Lacking FP),lacking_fp_variant
 108,14,[Dagger] Blood Tax a040005 [2] (Lacking FP),lacking_fp_variant
 108,15,[Dagger] Blood Tax a040005 [3] (Lacking FP),lacking_fp_variant
 108,16,[Dagger] Blood Tax a040005 [4] (Lacking FP),lacking_fp_variant
-108,21,[Great Katana] Blood Tax a040205 [1] (Lacking FP),lacking_fp_variant
-108,22,[Great Katana] Blood Tax a040205 [2] (Lacking FP),lacking_fp_variant
-108,23,[Great Katana] Blood Tax a040205 [3] (Lacking FP),lacking_fp_variant
-108,24,[Great Katana] Blood Tax a040205 [4] (Lacking FP),lacking_fp_variant
-108,29,[Greatsword] Blood Tax a040205 [1] (Lacking FP),lacking_fp_variant
-108,30,[Greatsword] Blood Tax a040205 [2] (Lacking FP),lacking_fp_variant
-108,31,[Greatsword] Blood Tax a040205 [3] (Lacking FP),lacking_fp_variant
-108,32,[Greatsword] Blood Tax a040205 [4] (Lacking FP),lacking_fp_variant
-108,37,[Halberd] Blood Tax a040305 [1] (Lacking FP),lacking_fp_variant
-108,38,[Halberd] Blood Tax a040305 [2] (Lacking FP),lacking_fp_variant
-108,39,[Halberd] Blood Tax a040305 [3] (Lacking FP),lacking_fp_variant
-108,40,[Halberd] Blood Tax a040305 [4] (Lacking FP),lacking_fp_variant
-108,45,[Heavy Spear] Blood Tax a040305 [1] (Lacking FP),lacking_fp_variant
-108,46,[Heavy Spear] Blood Tax a040305 [2] (Lacking FP),lacking_fp_variant
-108,47,[Heavy Spear] Blood Tax a040305 [3] (Lacking FP),lacking_fp_variant
-108,48,[Heavy Spear] Blood Tax a040305 [4] (Lacking FP),lacking_fp_variant
-108,53,[Spear] Blood Tax a040305 [1] (Lacking FP),lacking_fp_variant
-108,54,[Spear] Blood Tax a040305 [2] (Lacking FP),lacking_fp_variant
-108,55,[Spear] Blood Tax a040305 [3] (Lacking FP),lacking_fp_variant
-108,56,[Spear] Blood Tax a040305 [4] (Lacking FP),lacking_fp_variant
-108,61,[Thrusting Shield] Blood Tax a045905 [1] (Lacking FP),lacking_fp_variant
-108,62,[Thrusting Shield] Blood Tax a045905 [2] (Lacking FP),lacking_fp_variant
-108,63,[Thrusting Shield] Blood Tax a045905 [3] (Lacking FP),lacking_fp_variant
-108,64,[Thrusting Shield] Blood Tax a045905 [4] (Lacking FP),lacking_fp_variant
-108,69,[Twinblade] Blood Tax a040305 [1] (Lacking FP),lacking_fp_variant
-108,70,[Twinblade] Blood Tax a040305 [2] (Lacking FP),lacking_fp_variant
-108,71,[Twinblade] Blood Tax a040305 [3] (Lacking FP),lacking_fp_variant
-108,72,[Twinblade] Blood Tax a040305 [4] (Lacking FP),lacking_fp_variant
-109,5,Repeating Thrust a040005 [1] (Lacking FP),lacking_fp_variant
-109,6,Repeating Thrust a040005 [2] (Lacking FP),lacking_fp_variant
-109,7,Repeating Thrust a040005 [3] (Lacking FP),lacking_fp_variant
-109,8,Repeating Thrust a040005 [4] (Lacking FP),lacking_fp_variant
+108,21,[Halberd] Blood Tax a040305 [1] (Lacking FP),lacking_fp_variant
+108,22,[Halberd] Blood Tax a040305 [2] (Lacking FP),lacking_fp_variant
+108,23,[Halberd] Blood Tax a040305 [3] (Lacking FP),lacking_fp_variant
+108,24,[Halberd] Blood Tax a040305 [4] (Lacking FP),lacking_fp_variant
+108,29,[Heavy Spear] Blood Tax a040305 [1] (Lacking FP),lacking_fp_variant
+108,30,[Heavy Spear] Blood Tax a040305 [2] (Lacking FP),lacking_fp_variant
+108,31,[Heavy Spear] Blood Tax a040305 [3] (Lacking FP),lacking_fp_variant
+108,32,[Heavy Spear] Blood Tax a040305 [4] (Lacking FP),lacking_fp_variant
+108,37,[Heavy Thrusting Sword] Blood Tax a040005 [1] (Lacking FP),lacking_fp_variant
+108,38,[Heavy Thrusting Sword] Blood Tax a040005 [2] (Lacking FP),lacking_fp_variant
+108,39,[Heavy Thrusting Sword] Blood Tax a040005 [3] (Lacking FP),lacking_fp_variant
+108,40,[Heavy Thrusting Sword] Blood Tax a040005 [4] (Lacking FP),lacking_fp_variant
+108,45,[Katana] Blood Tax a040005 [1] (Lacking FP),lacking_fp_variant
+108,46,[Katana] Blood Tax a040005 [2] (Lacking FP),lacking_fp_variant
+108,47,[Katana] Blood Tax a040005 [3] (Lacking FP),lacking_fp_variant
+108,48,[Katana] Blood Tax a040005 [4] (Lacking FP),lacking_fp_variant
+108,53,[Light Greatsword] Blood Tax a040005 [1] (Lacking FP),lacking_fp_variant
+108,54,[Light Greatsword] Blood Tax a040005 [2] (Lacking FP),lacking_fp_variant
+108,55,[Light Greatsword] Blood Tax a040005 [3] (Lacking FP),lacking_fp_variant
+108,56,[Light Greatsword] Blood Tax a040005 [4] (Lacking FP),lacking_fp_variant
+108,61,[Spear] Blood Tax a040305 [1] (Lacking FP),lacking_fp_variant
+108,62,[Spear] Blood Tax a040305 [2] (Lacking FP),lacking_fp_variant
+108,63,[Spear] Blood Tax a040305 [3] (Lacking FP),lacking_fp_variant
+108,64,[Spear] Blood Tax a040305 [4] (Lacking FP),lacking_fp_variant
+108,69,[Straight Sword] Blood Tax a040005 [1] (Lacking FP),lacking_fp_variant
+108,70,[Straight Sword] Blood Tax a040005 [2] (Lacking FP),lacking_fp_variant
+108,71,[Straight Sword] Blood Tax a040005 [3] (Lacking FP),lacking_fp_variant
+108,72,[Straight Sword] Blood Tax a040005 [4] (Lacking FP),lacking_fp_variant
+108,77,[Throwing Blade] Blood Tax a040005 [1] (Lacking FP),lacking_fp_variant
+108,78,[Throwing Blade] Blood Tax a040005 [2] (Lacking FP),lacking_fp_variant
+108,79,[Throwing Blade] Blood Tax a040005 [3] (Lacking FP),lacking_fp_variant
+108,80,[Throwing Blade] Blood Tax a040005 [4] (Lacking FP),lacking_fp_variant
+108,85,[Thrusting Shield] Blood Tax a045905 [1] (Lacking FP),lacking_fp_variant
+108,86,[Thrusting Shield] Blood Tax a045905 [2] (Lacking FP),lacking_fp_variant
+108,87,[Thrusting Shield] Blood Tax a045905 [3] (Lacking FP),lacking_fp_variant
+108,88,[Thrusting Shield] Blood Tax a045905 [4] (Lacking FP),lacking_fp_variant
+108,93,[Thrusting Sword] Blood Tax a040005 [1] (Lacking FP),lacking_fp_variant
+108,94,[Thrusting Sword] Blood Tax a040005 [2] (Lacking FP),lacking_fp_variant
+108,95,[Thrusting Sword] Blood Tax a040005 [3] (Lacking FP),lacking_fp_variant
+108,96,[Thrusting Sword] Blood Tax a040005 [4] (Lacking FP),lacking_fp_variant
+108,101,[Twinblade] Blood Tax a040305 [1] (Lacking FP),lacking_fp_variant
+108,102,[Twinblade] Blood Tax a040305 [2] (Lacking FP),lacking_fp_variant
+108,103,[Twinblade] Blood Tax a040305 [3] (Lacking FP),lacking_fp_variant
+108,104,[Twinblade] Blood Tax a040305 [4] (Lacking FP),lacking_fp_variant
+109,5,Repeating Thrust a040205 [1] (Lacking FP),lacking_fp_variant
+109,6,Repeating Thrust a040205 [2] (Lacking FP),lacking_fp_variant
+109,7,Repeating Thrust a040205 [3] (Lacking FP),lacking_fp_variant
+109,8,Repeating Thrust a040205 [4] (Lacking FP),lacking_fp_variant
 109,13,[Dagger] Repeating Thrust a040005 [1] (Lacking FP),lacking_fp_variant
 109,14,[Dagger] Repeating Thrust a040005 [2] (Lacking FP),lacking_fp_variant
 109,15,[Dagger] Repeating Thrust a040005 [3] (Lacking FP),lacking_fp_variant
 109,16,[Dagger] Repeating Thrust a040005 [4] (Lacking FP),lacking_fp_variant
-109,21,[Great Katana] Repeating Thrust a040205 [1] (Lacking FP),lacking_fp_variant
-109,22,[Great Katana] Repeating Thrust a040205 [2] (Lacking FP),lacking_fp_variant
-109,23,[Great Katana] Repeating Thrust a040205 [3] (Lacking FP),lacking_fp_variant
-109,24,[Great Katana] Repeating Thrust a040205 [4] (Lacking FP),lacking_fp_variant
-109,29,[Greatsword] Repeating Thrust a040205 [1] (Lacking FP),lacking_fp_variant
-109,30,[Greatsword] Repeating Thrust a040205 [2] (Lacking FP),lacking_fp_variant
-109,31,[Greatsword] Repeating Thrust a040205 [3] (Lacking FP),lacking_fp_variant
-109,32,[Greatsword] Repeating Thrust a040205 [4] (Lacking FP),lacking_fp_variant
-109,37,[Halberd] Repeating Thrust a040305 [1] (Lacking FP),lacking_fp_variant
-109,38,[Halberd] Repeating Thrust a040305 [2] (Lacking FP),lacking_fp_variant
-109,39,[Halberd] Repeating Thrust a040305 [3] (Lacking FP),lacking_fp_variant
-109,40,[Halberd] Repeating Thrust a040305 [4] (Lacking FP),lacking_fp_variant
-109,45,[Heavy Spear] Repeating Thrust a040305 [1] (Lacking FP),lacking_fp_variant
-109,46,[Heavy Spear] Repeating Thrust a040305 [2] (Lacking FP),lacking_fp_variant
-109,47,[Heavy Spear] Repeating Thrust a040305 [3] (Lacking FP),lacking_fp_variant
-109,48,[Heavy Spear] Repeating Thrust a040305 [4] (Lacking FP),lacking_fp_variant
-109,53,[Spear] Repeating Thrust a040305 [1] (Lacking FP),lacking_fp_variant
-109,54,[Spear] Repeating Thrust a040305 [2] (Lacking FP),lacking_fp_variant
-109,55,[Spear] Repeating Thrust a040305 [3] (Lacking FP),lacking_fp_variant
-109,56,[Spear] Repeating Thrust a040305 [4] (Lacking FP),lacking_fp_variant
-109,61,[Thrusting Shield] Repeating Thrust a045905 [1] (Lacking FP),lacking_fp_variant
-109,62,[Thrusting Shield] Repeating Thrust a045905 [2] (Lacking FP),lacking_fp_variant
-109,63,[Thrusting Shield] Repeating Thrust a045905 [3] (Lacking FP),lacking_fp_variant
-109,64,[Thrusting Shield] Repeating Thrust a045905 [4] (Lacking FP),lacking_fp_variant
-109,69,[Twinblade] Repeating Thrust a040305 [1] (Lacking FP),lacking_fp_variant
-109,70,[Twinblade] Repeating Thrust a040305 [2] (Lacking FP),lacking_fp_variant
-109,71,[Twinblade] Repeating Thrust a040305 [3] (Lacking FP),lacking_fp_variant
-109,72,[Twinblade] Repeating Thrust a040305 [4] (Lacking FP),lacking_fp_variant
+109,21,[Halberd] Repeating Thrust a040305 [1] (Lacking FP),lacking_fp_variant
+109,22,[Halberd] Repeating Thrust a040305 [2] (Lacking FP),lacking_fp_variant
+109,23,[Halberd] Repeating Thrust a040305 [3] (Lacking FP),lacking_fp_variant
+109,24,[Halberd] Repeating Thrust a040305 [4] (Lacking FP),lacking_fp_variant
+109,29,[Heavy Spear] Repeating Thrust a040305 [1] (Lacking FP),lacking_fp_variant
+109,30,[Heavy Spear] Repeating Thrust a040305 [2] (Lacking FP),lacking_fp_variant
+109,31,[Heavy Spear] Repeating Thrust a040305 [3] (Lacking FP),lacking_fp_variant
+109,32,[Heavy Spear] Repeating Thrust a040305 [4] (Lacking FP),lacking_fp_variant
+109,37,[Heavy Thrusting Sword] Repeating Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+109,38,[Heavy Thrusting Sword] Repeating Thrust a040005 [2] (Lacking FP),lacking_fp_variant
+109,39,[Heavy Thrusting Sword] Repeating Thrust a040005 [3] (Lacking FP),lacking_fp_variant
+109,40,[Heavy Thrusting Sword] Repeating Thrust a040005 [4] (Lacking FP),lacking_fp_variant
+109,45,[Katana] Repeating Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+109,46,[Katana] Repeating Thrust a040005 [2] (Lacking FP),lacking_fp_variant
+109,47,[Katana] Repeating Thrust a040005 [3] (Lacking FP),lacking_fp_variant
+109,48,[Katana] Repeating Thrust a040005 [4] (Lacking FP),lacking_fp_variant
+109,53,[Light Greatsword] Repeating Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+109,54,[Light Greatsword] Repeating Thrust a040005 [2] (Lacking FP),lacking_fp_variant
+109,55,[Light Greatsword] Repeating Thrust a040005 [3] (Lacking FP),lacking_fp_variant
+109,56,[Light Greatsword] Repeating Thrust a040005 [4] (Lacking FP),lacking_fp_variant
+109,61,[Spear] Repeating Thrust a040305 [1] (Lacking FP),lacking_fp_variant
+109,62,[Spear] Repeating Thrust a040305 [2] (Lacking FP),lacking_fp_variant
+109,63,[Spear] Repeating Thrust a040305 [3] (Lacking FP),lacking_fp_variant
+109,64,[Spear] Repeating Thrust a040305 [4] (Lacking FP),lacking_fp_variant
+109,69,[Straight Sword] Repeating Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+109,70,[Straight Sword] Repeating Thrust a040005 [2] (Lacking FP),lacking_fp_variant
+109,71,[Straight Sword] Repeating Thrust a040005 [3] (Lacking FP),lacking_fp_variant
+109,72,[Straight Sword] Repeating Thrust a040005 [4] (Lacking FP),lacking_fp_variant
+109,77,[Throwing Blade] Repeating Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+109,78,[Throwing Blade] Repeating Thrust a040005 [2] (Lacking FP),lacking_fp_variant
+109,79,[Throwing Blade] Repeating Thrust a040005 [3] (Lacking FP),lacking_fp_variant
+109,80,[Throwing Blade] Repeating Thrust a040005 [4] (Lacking FP),lacking_fp_variant
+109,85,[Thrusting Shield] Repeating Thrust a045905 [1] (Lacking FP),lacking_fp_variant
+109,86,[Thrusting Shield] Repeating Thrust a045905 [2] (Lacking FP),lacking_fp_variant
+109,87,[Thrusting Shield] Repeating Thrust a045905 [3] (Lacking FP),lacking_fp_variant
+109,88,[Thrusting Shield] Repeating Thrust a045905 [4] (Lacking FP),lacking_fp_variant
+109,93,[Thrusting Sword] Repeating Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+109,94,[Thrusting Sword] Repeating Thrust a040005 [2] (Lacking FP),lacking_fp_variant
+109,95,[Thrusting Sword] Repeating Thrust a040005 [3] (Lacking FP),lacking_fp_variant
+109,96,[Thrusting Sword] Repeating Thrust a040005 [4] (Lacking FP),lacking_fp_variant
+109,101,[Twinblade] Repeating Thrust a040305 [1] (Lacking FP),lacking_fp_variant
+109,102,[Twinblade] Repeating Thrust a040305 [2] (Lacking FP),lacking_fp_variant
+109,103,[Twinblade] Repeating Thrust a040305 [3] (Lacking FP),lacking_fp_variant
+109,104,[Twinblade] Repeating Thrust a040305 [4] (Lacking FP),lacking_fp_variant
 110,6,Wild Strikes a040056 [1] (Lacking FP),lacking_fp_variant
 110,7,Wild Strikes a040056 [2] (Lacking FP),lacking_fp_variant
 110,8,Wild Strikes a040057 [1] (Lacking FP),lacking_fp_variant
@@ -367,36 +429,36 @@ aow_id,sheet_row,raw_name,reason
 121,70,[Fist] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
 121,76,[Flail] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
 121,77,[Flail] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
-121,83,[Great Hammer] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,84,[Great Hammer] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
-121,90,[Great Katana] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,91,[Great Katana] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
-121,97,[Greataxe] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,98,[Greataxe] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
-121,104,[Greatsword] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,105,[Greatsword] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
-121,111,[Halberd] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,112,[Halberd] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
-121,118,[Hammer] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,119,[Hammer] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
-121,125,[Hand-to-Hand] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,126,[Hand-to-Hand] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
-121,132,[Heavy Spear] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,133,[Heavy Spear] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
-121,139,[Heavy Thrusting Sword] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,140,[Heavy Thrusting Sword] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
-121,146,[Katana] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,147,[Katana] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
-121,153,[Light Greatsword] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,154,[Light Greatsword] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
-121,160,[Perfume Bottle] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,161,[Perfume Bottle] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,167,[Reverse-hand Blade] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,168,[Reverse-hand Blade] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
-121,174,[Scythe] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,175,[Scythe] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
-121,181,[Spear] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-121,182,[Spear] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,83,[Great Katana] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,84,[Great Katana] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,90,[Greataxe] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,91,[Greataxe] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,97,[Greatsword] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,98,[Greatsword] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,104,[Halberd] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,105,[Halberd] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,111,[Hammer] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,112,[Hammer] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,118,[Hand-to-Hand] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,119,[Hand-to-Hand] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,125,[Heavy Spear] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,126,[Heavy Spear] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,132,[Heavy Thrusting Sword] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,133,[Heavy Thrusting Sword] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,139,[Katana] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,140,[Katana] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,146,[Light Greatsword] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,147,[Light Greatsword] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,153,[Perfume Bottle] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,154,[Perfume Bottle] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,160,[Reverse-hand Blade] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,161,[Reverse-hand Blade] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,167,[Scythe] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,168,[Scythe] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,174,[Spear] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,175,[Spear] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,181,[Straight Sword] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,182,[Straight Sword] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
 121,188,[Throwing Blade] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
 121,194,[Thrusting Shield] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
 121,195,[Thrusting Shield] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
@@ -406,6 +468,42 @@ aow_id,sheet_row,raw_name,reason
 121,209,[Twinblade] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
 121,215,[Whip] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
 121,216,[Whip] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,222,[override:0:1401] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,223,[override:0:1401] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,229,[override:0:1406] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,230,[override:0:1406] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,236,[override:0:420] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,237,[override:0:420] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,243,[override:0:714] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,244,[override:0:714] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,250,[override:0:2101] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,251,[override:0:2101] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,257,[override:0:2122] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,258,[override:0:2122] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,264,[override:0:1205] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,265,[override:0:1205] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,271,[override:0:321] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,272,[override:0:321] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,278,[override:0:1800] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,279,[override:0:1800] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,285,[override:0:1801] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,286,[override:0:1801] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,292,[override:0:1810] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,293,[override:0:1810] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,299,[override:0:1101] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,300,[override:0:1101] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,306,[override:0:6301] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,307,[override:0:6301] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,313,[override:0:1606] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,314,[override:0:1606] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,320,[override:0:1611] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,321,[override:0:1611] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,327,[override:0:1621] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,328,[override:0:1621] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,334,[override:0:504] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,335,[override:0:504] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
+121,341,[override:0:1002] Storm Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+121,342,[override:0:1002] Storm Stomp a040015 [2] (Lacking FP),lacking_fp_variant
 122,6,Storm Assault a040305 [1] (Lacking FP),lacking_fp_variant
 122,7,Storm Assault a040305 [2] (Lacking FP),lacking_fp_variant
 122,8,Storm Assault a040305 [3] (Lacking FP),lacking_fp_variant
@@ -523,7 +621,7 @@ aow_id,sheet_row,raw_name,reason
 132,2,Osian's Fury a040005 [1] (Lacking FP),lacking_fp_variant
 132,5,Osian's Fury a040015 [1] (Lacking FP),lacking_fp_variant
 132,6,Osian's Fury a040015 [2] (Lacking FP),lacking_fp_variant
-133,2,Storm Thrust a040005 [1] (Lacking FP),lacking_fp_variant
+133,2,Storm Thrust a040115 [1] (Lacking FP),lacking_fp_variant
 136,5,Bloodhound Assault a040005 [1] (Lacking FP),lacking_fp_variant
 136,6,Bloodhound Assault a040005 [2] (Lacking FP),lacking_fp_variant
 136,7,Bloodhound Assault a040005 [3] (Lacking FP),lacking_fp_variant
@@ -543,7 +641,10 @@ aow_id,sheet_row,raw_name,reason
 141,5,Carwyn's Bladestorm a040005 [2] (Lacking FP),lacking_fp_variant
 141,6,Carwyn's Bladestorm a040005 [3] (Lacking FP),lacking_fp_variant
 141,8,Carwyn's Bladestorm a040015 [1] (Lacking FP),lacking_fp_variant
-142,3,Vaulting Strike a040005 [1] (Lacking FP),lacking_fp_variant
+142,4,Vaulting Strike a040005 [1] (Lacking FP),lacking_fp_variant
+142,5,Vaulting Strike a040006 [1] (Lacking FP),lacking_fp_variant
+142,7,Vaulting Strike a040015 [1] (Lacking FP),lacking_fp_variant
+142,9,Vaulting Strike a040025 [1] (Lacking FP),lacking_fp_variant
 144,2,Evasive Strike a040005 [1] (Lacking FP),lacking_fp_variant
 144,4,Evasive Strike a040015 [1] (Lacking FP),lacking_fp_variant
 145,2,Heart Piercer a040005 [1] (Lacking FP),lacking_fp_variant
@@ -616,34 +717,34 @@ aow_id,sheet_row,raw_name,reason
 160,60,[Fist] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
 160,62,[Flail] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
 160,66,[Flail] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,68,[Great Hammer] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,72,[Great Hammer] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,74,[Great Katana] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,78,[Great Katana] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,80,[Greataxe] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,84,[Greataxe] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,86,[Greatsword] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,90,[Greatsword] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,92,[Halberd] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,96,[Halberd] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,98,[Hammer] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,102,[Hammer] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,104,[Hand-to-Hand] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,108,[Hand-to-Hand] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,110,[Heavy Spear] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,114,[Heavy Spear] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,116,[Heavy Thrusting Sword] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,120,[Heavy Thrusting Sword] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,122,[Katana] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,126,[Katana] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,128,[Light Greatsword] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,132,[Light Greatsword] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,134,[Reverse-hand Blade] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,138,[Reverse-hand Blade] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,140,[Scythe] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,144,[Scythe] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,146,[Spear] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,150,[Spear] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,68,[Great Katana] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,72,[Great Katana] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,74,[Greataxe] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,78,[Greataxe] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,80,[Greatsword] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,84,[Greatsword] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,86,[Halberd] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,90,[Halberd] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,92,[Hammer] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,96,[Hammer] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,98,[Hand-to-Hand] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,102,[Hand-to-Hand] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,104,[Heavy Spear] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,108,[Heavy Spear] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,110,[Heavy Thrusting Sword] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,114,[Heavy Thrusting Sword] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,116,[Katana] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,120,[Katana] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,122,[Light Greatsword] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,126,[Light Greatsword] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,128,[Reverse-hand Blade] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,132,[Reverse-hand Blade] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,134,[Scythe] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,138,[Scythe] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,140,[Spear] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,144,[Spear] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,146,[Straight Sword] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,150,[Straight Sword] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
 160,152,[Throwing Blade] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
 160,156,[Throwing Blade] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
 160,158,[Thrusting Shield] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
@@ -654,8 +755,44 @@ aow_id,sheet_row,raw_name,reason
 160,174,[Twinblade] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
 160,176,[Whip] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
 160,180,[Whip] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
-160,181,Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
-160,182,Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,182,[override:0:1401] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,186,[override:0:1401] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,188,[override:0:1406] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,192,[override:0:1406] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,194,[override:0:420] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,198,[override:0:420] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,200,[override:0:714] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,204,[override:0:714] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,206,[override:0:2101] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,210,[override:0:2101] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,212,[override:0:2122] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,216,[override:0:2122] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,218,[override:0:1205] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,222,[override:0:1205] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,224,[override:0:321] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,228,[override:0:321] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,230,[override:0:1800] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,234,[override:0:1800] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,236,[override:0:1801] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,240,[override:0:1801] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,242,[override:0:1810] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,246,[override:0:1810] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,248,[override:0:1101] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,252,[override:0:1101] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,254,[override:0:6301] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,258,[override:0:6301] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,260,[override:0:1606] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,264,[override:0:1606] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,266,[override:0:1611] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,270,[override:0:1611] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,272,[override:0:1621] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,276,[override:0:1621] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,278,[override:0:504] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,282,[override:0:504] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+160,284,[override:0:1002] Hoarfrost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+160,288,[override:0:1002] Hoarfrost Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+161,3,Crusader's Ignition a040205 [1] (Lacking FP),lacking_fp_variant
+161,5,Crusader's Ignition a040215 [2] (Lacking FP),lacking_fp_variant
 162,3,Archea's Dance a040005 [1] (Lacking FP),lacking_fp_variant
 162,4,Archea's Dance a040005 [2] (Lacking FP),lacking_fp_variant
 162,6,Archea's Dance a040015 [1] (Lacking FP),lacking_fp_variant
@@ -717,36 +854,51 @@ aow_id,sheet_row,raw_name,reason
 204,4,Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
 204,6,[Curved Greatsword] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
 204,8,[Curved Greatsword] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
-204,10,[Curved Sword] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
-204,12,[Curved Sword] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
-204,14,[Dagger] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
-204,16,[Dagger] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
-204,18,[Great Katana] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
-204,20,[Great Katana] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
-204,22,[Greatsword] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
-204,24,[Greatsword] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
-204,26,[Heavy Thrusting Sword] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
-204,28,[Heavy Thrusting Sword] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
-204,30,[Katana] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
-204,32,[Katana] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
-204,34,[Light Greatsword] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
-204,36,[Light Greatsword] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
+204,10,[Dagger] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
+204,12,[Dagger] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
+204,14,[Great Katana] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
+204,16,[Great Katana] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
+204,18,[Greatsword] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
+204,20,[Greatsword] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
+204,22,[Heavy Thrusting Sword] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
+204,24,[Heavy Thrusting Sword] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
+204,26,[Katana] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
+204,28,[Katana] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
+204,30,[Light Greatsword] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
+204,32,[Light Greatsword] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
+204,34,[Straight Sword] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
+204,36,[Straight Sword] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
 204,38,[Throwing Blade] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
 204,40,[Throwing Blade] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
 204,42,[Thrusting Sword] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
 204,44,[Thrusting Sword] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
 204,46,[Twinblade] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
 204,48,[Twinblade] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
+204,50,[override:0:321] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
+204,52,[override:0:321] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
+204,54,[override:0:504] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
+204,56,[override:0:504] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
+204,58,[override:0:1002] Bloody Slash a040005 [1] (Lacking FP),lacking_fp_variant
+204,60,[override:0:1002] Bloody Slash a040015 [1] (Lacking FP),lacking_fp_variant
 205,2,Lifesteal Fist a040005 [1] (Lacking FP),lacking_fp_variant
 207,7,Eruption a040005 [1] (Lacking FP),lacking_fp_variant
 207,8,Eruption a040005 [2] (Lacking FP),lacking_fp_variant
-208,2,Prayerful Strike a040005 [1] (Lacking FP),lacking_fp_variant
-208,5,[Colossal Weapon] Prayerful Strike a040205 [1] (Lacking FP),lacking_fp_variant
-208,6,[Colossal Weapon] Prayerful Strike a040205 [2] (Lacking FP),lacking_fp_variant
-208,9,[Great Hammer] Prayerful Strike a040205 [1] (Lacking FP),lacking_fp_variant
-208,10,[Great Hammer] Prayerful Strike a040205 [2] (Lacking FP),lacking_fp_variant
-208,13,[Greataxe] Prayerful Strike a040205 [1] (Lacking FP),lacking_fp_variant
-208,14,[Greataxe] Prayerful Strike a040205 [2] (Lacking FP),lacking_fp_variant
+207,15,[override:0:1513] Eruption a040005 [1] (Lacking FP),lacking_fp_variant
+207,16,[override:0:1513] Eruption a040005 [2] (Lacking FP),lacking_fp_variant
+208,3,Prayerful Strike a040205 [1] (Lacking FP),lacking_fp_variant
+208,4,Prayerful Strike a040205 [2] (Lacking FP),lacking_fp_variant
+208,7,[Axe] Prayerful Strike a040005 [1] (Lacking FP),lacking_fp_variant
+208,8,[Axe] Prayerful Strike a040005 [2] (Lacking FP),lacking_fp_variant
+208,11,[Colossal Weapon] Prayerful Strike a040205 [1] (Lacking FP),lacking_fp_variant
+208,12,[Colossal Weapon] Prayerful Strike a040205 [2] (Lacking FP),lacking_fp_variant
+208,15,[Flail] Prayerful Strike a040005 [1] (Lacking FP),lacking_fp_variant
+208,16,[Flail] Prayerful Strike a040005 [2] (Lacking FP),lacking_fp_variant
+208,19,[Greataxe] Prayerful Strike a040205 [1] (Lacking FP),lacking_fp_variant
+208,20,[Greataxe] Prayerful Strike a040205 [2] (Lacking FP),lacking_fp_variant
+208,23,[Hammer] Prayerful Strike a040005 [1] (Lacking FP),lacking_fp_variant
+208,24,[Hammer] Prayerful Strike a040005 [2] (Lacking FP),lacking_fp_variant
+208,27,[override:2:1205] Prayerful Strike a040205 [1] (Lacking FP),lacking_fp_variant
+208,28,[override:2:1205] Prayerful Strike a040205 [2] (Lacking FP),lacking_fp_variant
 209,5,Gravitas a040005 [1] (Lacking FP),lacking_fp_variant
 209,10,[Reverse-hand Blade] Gravitas a045805 [1] (Lacking FP),lacking_fp_variant
 209,15,[Thrusting Shield] Gravitas a045905 [1] (Lacking FP),lacking_fp_variant
@@ -957,11 +1109,31 @@ aow_id,sheet_row,raw_name,reason
 308,142,[Small Shield] Shield Crash a044845 [4] (Lacking FP),lacking_fp_variant
 308,143,[Small Shield] Shield Crash a044845 [5] (Lacking FP),lacking_fp_variant
 308,144,[Small Shield] Shield Crash a044846 [1] (Lacking FP),lacking_fp_variant
+308,151,[override:47:3220] Shield Crash a044705 [1] (Lacking FP),lacking_fp_variant
+308,152,[override:47:3220] Shield Crash a044705 [2] (Lacking FP),lacking_fp_variant
+308,153,[override:47:3220] Shield Crash a044705 [3] (Lacking FP),lacking_fp_variant
+308,154,[override:47:3220] Shield Crash a044705 [4] (Lacking FP),lacking_fp_variant
+308,155,[override:47:3220] Shield Crash a044705 [5] (Lacking FP),lacking_fp_variant
+308,156,[override:47:3220] Shield Crash a044706 [1] (Lacking FP),lacking_fp_variant
+308,163,[override:47:3220] Shield Crash a044735 [1] (Lacking FP),lacking_fp_variant
+308,164,[override:47:3220] Shield Crash a044735 [2] (Lacking FP),lacking_fp_variant
+308,165,[override:47:3220] Shield Crash a044735 [3] (Lacking FP),lacking_fp_variant
+308,166,[override:47:3220] Shield Crash a044735 [4] (Lacking FP),lacking_fp_variant
+308,167,[override:47:3220] Shield Crash a044735 [5] (Lacking FP),lacking_fp_variant
+308,168,[override:47:3220] Shield Crash a044736 [1] (Lacking FP),lacking_fp_variant
+308,175,[override:47:3220] Shield Crash a044745 [1] (Lacking FP),lacking_fp_variant
+308,176,[override:47:3220] Shield Crash a044745 [2] (Lacking FP),lacking_fp_variant
+308,177,[override:47:3220] Shield Crash a044745 [3] (Lacking FP),lacking_fp_variant
+308,178,[override:47:3220] Shield Crash a044745 [4] (Lacking FP),lacking_fp_variant
+308,179,[override:47:3220] Shield Crash a044745 [5] (Lacking FP),lacking_fp_variant
+308,180,[override:47:3220] Shield Crash a044746 [1] (Lacking FP),lacking_fp_variant
 309,2,Cragbolt Slam a040005 [1] (Lacking FP),lacking_fp_variant
 309,4,[Small Shield] Cragbolt Slam a040005 [1] (Lacking FP),lacking_fp_variant
 309,8,Cragbolt Slam a040005 [1] (Lacking FP),lacking_fp_variant
 309,9,Cragbolt Slam a040005 [2] (Lacking FP),lacking_fp_variant
 502,6,Cyclopean Conflagration a040005 [1] (Lacking FP),lacking_fp_variant
+503,2,Kick a040005 [1] (Lacking FP),lacking_fp_variant
+503,4,[override:0:1002] Kick a040005 [1] (Lacking FP),lacking_fp_variant
 504,2,Lightning Ram a040005 [1] (Lacking FP),lacking_fp_variant
 504,4,Lightning Ram a040015 [1] (Lacking FP),lacking_fp_variant
 506,3,Ground Slam a040009 [1] (Lacking FP),lacking_fp_variant
@@ -973,6 +1145,8 @@ aow_id,sheet_row,raw_name,reason
 508,7,Waves of Darkness a040015 [1] (Lacking FP),lacking_fp_variant
 509,5,Hoarah Loux's Earthshaker a040005 [1] (Lacking FP),lacking_fp_variant
 509,7,Hoarah Loux's Earthshaker a040015 [1] (Lacking FP),lacking_fp_variant
+509,12,[override:0:1002] Hoarah Loux's Earthshaker a040005 [1] (Lacking FP),lacking_fp_variant
+509,14,[override:0:1002] Hoarah Loux's Earthshaker a040015 [1] (Lacking FP),lacking_fp_variant
 510,4,Break the Seal a040005 [1] (Lacking FP),lacking_fp_variant
 510,5,Break the Seal a040005 [2] (Lacking FP),lacking_fp_variant
 510,9,Break the Seal a040015 [1] (Lacking FP),lacking_fp_variant
@@ -1312,6 +1486,8 @@ aow_id,sheet_row,raw_name,reason
 1205,3,Pulverizing Thrust a040005 [1] (Lacking FP),lacking_fp_variant
 1205,4,Pulverizing Thrust a040006 [1] (Lacking FP),lacking_fp_variant
 1206,4,Bloodflame Stomp a040015 [1] (Lacking FP),lacking_fp_variant
+1208,3,Vapor-fly Ignition a040205 [1] (Lacking FP),lacking_fp_variant
+1208,6,Vapor-fly Ignition a040215 [1] (Lacking FP),lacking_fp_variant
 1209,21,Aromatic Chain-Whip a040005 [1] (Lacking FP),lacking_fp_variant
 1209,22,Aromatic Chain-Whip a040005 [2] (Lacking FP),lacking_fp_variant
 1209,23,Aromatic Chain-Whip a040005 [3] (Lacking FP),lacking_fp_variant
@@ -1352,8 +1528,11 @@ aow_id,sheet_row,raw_name,reason
 4090,6,Blind Spot a040086 [1] (Lacking FP),lacking_fp_variant
 4090,7,Blind Spot a040087 [1] (Lacking FP),lacking_fp_variant
 4090,8,Blind Spot a040088 [1] (Lacking FP),lacking_fp_variant
-4100,7,Swift Slash a040006 [1] (Lacking FP),lacking_fp_variant
-4100,8,Swift Slash a040006 [2] (Lacking FP),lacking_fp_variant
+4100,7,Swift Slash a040005 [1] (Lacking FP),lacking_fp_variant
+4100,8,Swift Slash a040005 [1] (Lacking FP),lacking_fp_variant
+4100,9,Swift Slash a040005 [2] (Lacking FP),lacking_fp_variant
+4100,10,Swift Slash a040006 [1] (Lacking FP),lacking_fp_variant
+4100,11,Swift Slash a040006 [2] (Lacking FP),lacking_fp_variant
 4110,2,Overhead Stance a040065 [1] (Lacking FP),lacking_fp_variant
 4110,6,Overhead Stance a040075 [1] (Lacking FP),lacking_fp_variant
 4110,7,Overhead Stance a040075 [2] (Lacking FP),lacking_fp_variant
@@ -1384,24 +1563,32 @@ aow_id,sheet_row,raw_name,reason
 4150,2,Savage Lion's Claw a040005 [1] (Lacking FP),lacking_fp_variant
 4150,5,Savage Lion's Claw a040015 [1] (Lacking FP),lacking_fp_variant
 4150,6,Savage Lion's Claw a040015 [2] (Lacking FP),lacking_fp_variant
-4170,5,Flame Spear a040005 [1] (Lacking FP),lacking_fp_variant
-4170,6,Flame Spear a040006 [1] (Lacking FP),lacking_fp_variant
-4170,11,[Colossal Sword] Flame Spear a040205 [1] (Lacking FP),lacking_fp_variant
-4170,12,[Colossal Sword] Flame Spear a040206 [1] (Lacking FP),lacking_fp_variant
-4170,17,[Great Katana] Flame Spear a040205 [1] (Lacking FP),lacking_fp_variant
-4170,18,[Great Katana] Flame Spear a040206 [1] (Lacking FP),lacking_fp_variant
-4170,23,[Greatsword] Flame Spear a040205 [1] (Lacking FP),lacking_fp_variant
-4170,24,[Greatsword] Flame Spear a040206 [1] (Lacking FP),lacking_fp_variant
-4170,29,[Halberd] Flame Spear a040305 [1] (Lacking FP),lacking_fp_variant
-4170,30,[Halberd] Flame Spear a040306 [1] (Lacking FP),lacking_fp_variant
-4170,35,[Heavy Spear] Flame Spear a040305 [1] (Lacking FP),lacking_fp_variant
-4170,36,[Heavy Spear] Flame Spear a040306 [1] (Lacking FP),lacking_fp_variant
-4170,41,[Spear] Flame Spear a040305 [1] (Lacking FP),lacking_fp_variant
-4170,42,[Spear] Flame Spear a040306 [1] (Lacking FP),lacking_fp_variant
-4170,47,[Thrusting Shield] Flame Spear a040305 [1] (Lacking FP),lacking_fp_variant
-4170,48,[Thrusting Shield] Flame Spear a040306 [1] (Lacking FP),lacking_fp_variant
-4170,53,[Twinblade] Flame Spear a040305 [1] (Lacking FP),lacking_fp_variant
-4170,54,[Twinblade] Flame Spear a040306 [1] (Lacking FP),lacking_fp_variant
+4160,7,Divine Beast Frost Stomp a040005 [1] (Lacking FP),lacking_fp_variant
+4160,8,Divine Beast Frost Stomp a040006 [1] (Lacking FP),lacking_fp_variant
+4170,5,Flame Spear a040205 [1] (Lacking FP),lacking_fp_variant
+4170,6,Flame Spear a040206 [1] (Lacking FP),lacking_fp_variant
+4170,11,[Dagger] Flame Spear a040005 [1] (Lacking FP),lacking_fp_variant
+4170,12,[Dagger] Flame Spear a040006 [1] (Lacking FP),lacking_fp_variant
+4170,17,[Halberd] Flame Spear a040305 [1] (Lacking FP),lacking_fp_variant
+4170,18,[Halberd] Flame Spear a040306 [1] (Lacking FP),lacking_fp_variant
+4170,23,[Heavy Spear] Flame Spear a040305 [1] (Lacking FP),lacking_fp_variant
+4170,24,[Heavy Spear] Flame Spear a040306 [1] (Lacking FP),lacking_fp_variant
+4170,29,[Heavy Thrusting Sword] Flame Spear a040005 [1] (Lacking FP),lacking_fp_variant
+4170,30,[Heavy Thrusting Sword] Flame Spear a040006 [1] (Lacking FP),lacking_fp_variant
+4170,35,[Katana] Flame Spear a040005 [1] (Lacking FP),lacking_fp_variant
+4170,36,[Katana] Flame Spear a040006 [1] (Lacking FP),lacking_fp_variant
+4170,41,[Light Greatsword] Flame Spear a040005 [1] (Lacking FP),lacking_fp_variant
+4170,42,[Light Greatsword] Flame Spear a040006 [1] (Lacking FP),lacking_fp_variant
+4170,47,[Spear] Flame Spear a040305 [1] (Lacking FP),lacking_fp_variant
+4170,48,[Spear] Flame Spear a040306 [1] (Lacking FP),lacking_fp_variant
+4170,53,[Straight Sword] Flame Spear a040005 [1] (Lacking FP),lacking_fp_variant
+4170,54,[Straight Sword] Flame Spear a040006 [1] (Lacking FP),lacking_fp_variant
+4170,59,[Thrusting Shield] Flame Spear a040305 [1] (Lacking FP),lacking_fp_variant
+4170,60,[Thrusting Shield] Flame Spear a040306 [1] (Lacking FP),lacking_fp_variant
+4170,65,[Thrusting Sword] Flame Spear a040005 [1] (Lacking FP),lacking_fp_variant
+4170,66,[Thrusting Sword] Flame Spear a040006 [1] (Lacking FP),lacking_fp_variant
+4170,71,[Twinblade] Flame Spear a040305 [1] (Lacking FP),lacking_fp_variant
+4170,72,[Twinblade] Flame Spear a040306 [1] (Lacking FP),lacking_fp_variant
 4180,4,Carian Sovereignty a040005 [1] (Lacking FP),lacking_fp_variant
 4180,5,Carian Sovereignty a040006 [1] (Lacking FP),lacking_fp_variant
 4180,7,Carian Sovereignty a040015 [1] (Lacking FP),lacking_fp_variant
@@ -1463,10 +1650,6 @@ aow_id,sheet_row,raw_name,reason
 5100,20,Revenger's Blade a040015 [5] (Lacking FP),lacking_fp_variant
 5100,21,Revenger's Blade a040015 [6] (Lacking FP),lacking_fp_variant
 5100,22,Revenger's Blade a040015 [7] (Lacking FP),lacking_fp_variant
-5111,5,a040005 [1] (Lacking FP),lacking_fp_variant
-5111,6,a040005 [2] (Lacking FP),lacking_fp_variant
-5111,7,a040005 [3] (Lacking FP),lacking_fp_variant
-5111,8,a040005 [4] (Lacking FP),lacking_fp_variant
 5120,2,Dynastic Sickleplay a040015 [1] (Lacking FP),lacking_fp_variant
 5120,6,Dynastic Sickleplay a040025 [1] (Lacking FP),lacking_fp_variant
 5120,7,Dynastic Sickleplay a040025 [2] (Lacking FP),lacking_fp_variant
@@ -1519,12 +1702,9 @@ aow_id,sheet_row,raw_name,reason
 5190,10,Messmer's Assault a040015 [2] (Lacking FP),lacking_fp_variant
 5190,11,Messmer's Assault a040015 [3] (Lacking FP),lacking_fp_variant
 5190,15,Messmer's Assault a040025 [1] (Lacking FP),lacking_fp_variant
-5191,4,Idris's Sacrilege a040005 [1] (Lacking FP),lacking_fp_variant
-5191,5,Idris's Sacrilege a040005 [2] (Lacking FP),lacking_fp_variant
-5191,9,Idris's Sacrilege a040015 [1] (Lacking FP),lacking_fp_variant
-5191,10,Idris's Sacrilege a040015 [2] (Lacking FP),lacking_fp_variant
-5191,11,Idris's Sacrilege a040015 [3] (Lacking FP),lacking_fp_variant
-5191,15,Idris's Sacrilege a040025 [1] (Lacking FP),lacking_fp_variant
+5191,3,Idris's Sacrilege a040205 [1] (Lacking FP),lacking_fp_variant
+5191,6,Idris's Sacrilege a040215 [1] (Lacking FP),lacking_fp_variant
+5191,9,Idris's Sacrilege a040225 [1] (Lacking FP),lacking_fp_variant
 5200,5,Lord of Light Stance a040015 [1] (Lacking FP),lacking_fp_variant
 5200,6,Lord of Light Stance a040015 [2] (Lacking FP),lacking_fp_variant
 5200,13,Lord of Light Stance a040025 [1] (Lacking FP),lacking_fp_variant
@@ -1557,6 +1737,7 @@ aow_id,sheet_row,raw_name,reason
 5230,41,Moore's Charge a040045 [5] (Lacking FP),lacking_fp_variant
 5230,42,Moore's Charge a040046 [1] (Lacking FP),lacking_fp_variant
 5240,2,Cosmic Burst a040005 [1] (Lacking FP),lacking_fp_variant
+5240,4,Cosmic Burst a040015 [1] (Lacking FP),lacking_fp_variant
 5250,4,Rancor Slash a040005 [1] (Lacking FP),lacking_fp_variant
 5250,5,Rancor Slash a040005 [2] (Lacking FP),lacking_fp_variant
 5250,8,Rancor Slash a040015 [1] (Lacking FP),lacking_fp_variant
@@ -1591,6 +1772,9 @@ aow_id,sheet_row,raw_name,reason
 5370,9,Discus Hurl a040045 [1] (Lacking FP),lacking_fp_variant
 5380,7,Flower Dragonbolt a040005 [1] (Lacking FP),lacking_fp_variant
 5380,8,Flower Dragonbolt a040006 [1] (Lacking FP),lacking_fp_variant
+5390,8,Kowtower's Resentment a040005 [1] (Lacking FP),lacking_fp_variant
+5390,9,Kowtower's Resentment a040005 [2] (Lacking FP),lacking_fp_variant
+5390,10,Kowtower's Resentment a040006 [1] (Lacking FP),lacking_fp_variant
 5420,4,Painful Strike a040005 [1] (Lacking FP),lacking_fp_variant
 5420,5,Painful Strike a040005 [2] (Lacking FP),lacking_fp_variant
 5420,6,Painful Strike a040005 [3] (Lacking FP),lacking_fp_variant

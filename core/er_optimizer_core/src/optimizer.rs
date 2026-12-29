@@ -5221,10 +5221,19 @@ fn materialize_aow_route(
     let resolved_attack_rows;
     let attack_rows = if aow_choice.attack_rows.is_empty() {
         resolved_attack_rows = if !prepared.weapon.can_change_aow {
-            select_attack_rows(
+            let exact_rows = select_attack_rows(
                 data.native_skill_attack_rows(prepared.weapon.weapon_id),
                 prepared.weapon,
-            )
+            );
+            if exact_rows.is_empty() {
+                if let Some(skill_id) = aow_choice.skill_id {
+                    select_aow_attack_rows(skill_id, prepared.weapon, data)
+                } else {
+                    Vec::new()
+                }
+            } else {
+                exact_rows
+            }
         } else if let Some(skill_id) = aow_choice.skill_id {
             select_aow_attack_rows(skill_id, prepared.weapon, data)
         } else {

@@ -214,10 +214,11 @@ it is selected.
 
 The profile supports melee weapon AR and upgrades through `+15`. Status buildup is fixed
 because the mod assigns weapons a flat status correction curve, so Arcane and upgrades do
-not raise it. AoW damage and routes come from the mod's animations; bow skills and hold
-loops stay unmodeled, and the [coverage table](docs/model-reference.md#convergence) lists
-which Ashes resolve damage. Attack poise comes from those animations, and Scadutree
-Blessing works as in Vanilla. Ammunition AR is unavailable.
+not raise it. AoW damage and routes come from the mod's animations, including per-weapon
+Ash overrides, transferable weapon-buff roots, and one-loop hold routes; bow skills stay
+unmodeled, and the [coverage table](docs/model-reference.md#convergence) lists which
+Ashes resolve damage. Attack poise comes from those animations, and Scadutree Blessing
+works as in Vanilla. Ammunition AR is unavailable.
 
 Vanilla rules, classes, and missing damage tables are never substituted into Convergence.
 See [Convergence coverage](docs/model-reference.md#convergence).

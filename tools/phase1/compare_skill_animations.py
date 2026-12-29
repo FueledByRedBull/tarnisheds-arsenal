@@ -75,16 +75,20 @@ def route_hits(rows: Iterable[Mapping[str, str]], assignments: Iterable[Mapping[
 
 def compare_routes(book: RouteHits, extracted: RouteHits) -> tuple[int, int]:
     """(matching, total) workbook routes with the same hits as some route of that skill and
-    variant; a variant the extractor did not need falls back to the skill's generic rows."""
-    names = {name for name, _ in extracted}
+    variant; a variant the extractor did not need falls back to the skill's generic rows.
+    Skills with no extracted routes stay in the denominator as misses."""
     matching = total = 0
     for (name, variant), routes in book.items():
-        if name not in names:
-            continue
         candidates = extracted.get((name, variant)) or extracted.get((name, ""), [])
         total += len(routes)
         matching += sum(route in candidates for route in routes)
     return matching, total
+
+
+def missing_route_skills(book: RouteHits, extracted: RouteHits) -> list[str]:
+    """Sorted workbook skill names that produced zero extracted routes."""
+    extracted_names = {name for name, _ in extracted}
+    return sorted({name for name, _ in book if name not in extracted_names})
 
 
 def compare_first_hit_poise(
@@ -134,13 +138,19 @@ def main() -> int:
             damaging_attacks(read_csv(snapshot / "aow_attack_data.csv")),
         )
         poise = compare_first_hit_poise(read_csv(book_dir / "weapons.csv"), read_csv(snapshot / "weapons.csv"))
-        routes = compare_routes(
-            route_hits(read_csv(book_dir / "aow_attack_data.csv"), read_csv(book_dir / "aow_route_assignments.csv")),
-            route_hits(read_csv(snapshot / "aow_attack_data.csv"), read_csv(snapshot / "aow_route_assignments.csv")),
+        book_routes = route_hits(
+            read_csv(book_dir / "aow_attack_data.csv"), read_csv(book_dir / "aow_route_assignments.csv")
         )
+        extracted_routes = route_hits(
+            read_csv(snapshot / "aow_attack_data.csv"), read_csv(snapshot / "aow_route_assignments.csv")
+        )
+        routes = compare_routes(book_routes, extracted_routes)
+        zero_route_skills = missing_route_skills(book_routes, extracted_routes)
     print(f"Ashes with identical damaging attacks: {attacks.exact_skills} of {attacks.skills}")
     print(f"Workbook attacks found: {attacks.found_attacks} of {attacks.attacks}")
     print(f"Workbook routes with the same hits: {routes[0]} of {routes[1]}")
+    if zero_route_skills:
+        print(f"Workbook skills with zero extracted routes: {len(zero_route_skills)} ({', '.join(zero_route_skills)})")
     for column, (agreeing, total) in poise.items():
         print(f"{column}: {agreeing} of {total}")
     return 0

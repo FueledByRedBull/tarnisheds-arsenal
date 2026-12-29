@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::OnceLock;
 
@@ -846,6 +846,8 @@ pub struct GameData {
     pub attack_element_correct_ext: HashMap<usize, AttackElementCorrectExt>,
     pub aows: Vec<Aow>,
     pub aow_attack_rows: HashMap<u16, Vec<AowAttackRow>>,
+    pub aow_weapon_overrides: HashMap<(u16, u32), String>,
+    pub(crate) aow_override_weapons: HashSet<u32>,
     pub native_skill_attack_rows: HashMap<u32, Vec<AowAttackRow>>,
     pub aow_route_assignments: HashMap<(u16, u16), Vec<AowRouteAssignment>>,
     pub aow_effects: HashMap<(u16, u16), Vec<AowEffect>>,
@@ -1013,6 +1015,16 @@ impl GameData {
             .get(&aow_id)
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    pub fn aow_weapon_override(&self, aow_id: u16, weapon_id: u32) -> Option<&str> {
+        self.aow_weapon_overrides
+            .get(&(aow_id, weapon_id))
+            .map(String::as_str)
+    }
+
+    pub fn has_aow_weapon_override(&self, weapon_id: u32) -> bool {
+        self.aow_override_weapons.contains(&weapon_id)
     }
 
     pub fn native_skill_attack_rows(&self, weapon_id: u32) -> &[AowAttackRow] {

@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 6,
+  "schemaVersion": 7,
   "datasetVersion": "vanilla-1.17.2-r2",
   "modelVersion": "aow-routes-effects-v9",
   "id": "vanilla-1.17.2-r2",
@@ -31,7 +31,7 @@
     "extendedScalingGrades": false,
     "statusBuildupScales": true
   },
-  "generatedAt": "2026-11-26",
+  "generatedAt": "2026-12-29",
   "extractorVersion": "phase1-python-v15-f32-shortest-floats",
   "provenance": "profile-bound regulation, names, motion data, and numeric PARAM effect graph",
   "runtimeFiles": [
@@ -54,6 +54,11 @@
       "path": "aow_route_assignments.csv",
       "size": 122624,
       "sha256": "1982450cee68482dd98e807daaf7fb75494c12cfbb8296b6448679d8192439bf"
+    },
+    {
+      "path": "aow_weapon_overrides.csv",
+      "size": 37,
+      "sha256": "d7c167ca59b393476233c675739ea317df250c2a08c7300408f2ecf9f3ee0f05"
     },
     {
       "path": "attack_element_correct.csv",

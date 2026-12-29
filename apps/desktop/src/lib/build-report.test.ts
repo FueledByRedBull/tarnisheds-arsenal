@@ -92,7 +92,7 @@ describe("reproduction reports", () => {
     expect(report.error).toMatch(/^\[Omitted:/);
   });
   it.each([
-    "Search failed:/ retry", "Unexpected token } in JSON", "Convergence 3.0.0.1 data could not be loaded",
+    "Search failed:/ retry", "Unexpected token } in JSON", "Convergence 3.0.3.0 data could not be loaded",
   ])("keeps ordinary error text: %s", error => {
     expect(JSON.parse(reproductionReport({ ...state(), error })).error).toBe(error);
   });

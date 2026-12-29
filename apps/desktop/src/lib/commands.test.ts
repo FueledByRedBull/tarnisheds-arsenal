@@ -20,6 +20,8 @@ function catalog(profileId: "vanilla" | "convergence" = "vanilla"): CatalogDto {
       { id: "affinity", label: "Affinity", options: [{ id: "affinity:keen", label: "Keen", count: 3 }] },
     ],
     dataManifest: {
+      // Intentionally models a restricted legacy Convergence 3.0.0.1 profile (no class budget,
+      // Scadutree scaling, or AoW route damage) to exercise capability-gating in the command palette.
       schemaVersion: 4, datasetVersion: `${profileId}-test`, modelVersion: "test", id: profileId, label: profileId,
       appVersion: "1", source: "test",
       profile: { id: profileId, displayName: vanilla ? "Vanilla" : "Convergence", gameVersion: "1.17", modVersion: vanilla ? null : "3.0.0.1" },

@@ -495,6 +495,21 @@ pub(crate) fn calculate_aow_routes(
     )
 }
 
+fn format_unmodeled_effect_warning(effect: &AowEffect) -> String {
+    let name = effect.effect_name.trim();
+    if name.is_empty() {
+        format!(
+            "effect {} is not modeled: {}",
+            effect.effect_id, effect.reason
+        )
+    } else {
+        format!(
+            "effect {} ({name}) is not modeled: {}",
+            effect.effect_id, effect.reason
+        )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn calculate_aow_routes_scaled_with_cancel(
     weapon: &Weapon,
@@ -556,10 +571,7 @@ pub(crate) fn calculate_aow_routes_scaled_with_cancel(
                 return Err(SearchError::Cancelled);
             }
             if !effect.is_supported {
-                warnings.push(format!(
-                    "effect {} ({}) is not modeled: {}",
-                    effect.effect_id, effect.effect_name, effect.reason
-                ));
+                warnings.push(format_unmodeled_effect_warning(effect));
                 continue;
             }
             match effect.role {
@@ -2154,5 +2166,161 @@ mod tests {
         assert!(plus_zero.bleed >= 69.0);
         assert_eq!(plus_twenty_five.bleed, 101.0);
         assert!(plus_twenty_five.bleed > plus_zero.bleed + 25.0);
+    }
+
+    #[test]
+    fn unmodeled_effect_warning_omits_empty_name_parentheses() {
+        let effect = |effect_id: u32, effect_name: &str, reason: &str| AowEffect {
+            record_id: 1,
+            aow_id: 100,
+            sheet_row: 1,
+            effect_id,
+            effect_name: effect_name.to_string(),
+            role: AowEffectRole::PerHitStatus,
+            activation_action_id: String::new(),
+            activation_timing: String::new(),
+            is_canonical: Some(false),
+            is_supported: false,
+            reason: reason.to_string(),
+            attack_power: [0.0; DAMAGE_TYPE_COUNT],
+            status_buildup: StatusBuildup::default(),
+            uses_status_correction: false,
+        };
+
+        assert_eq!(
+            format_unmodeled_effect_warning(&effect(500, "", "unsupported trigger")),
+            "effect 500 is not modeled: unsupported trigger"
+        );
+        assert_eq!(
+            format_unmodeled_effect_warning(&effect(501, "   \t ", "unsupported trigger")),
+            "effect 501 is not modeled: unsupported trigger"
+        );
+        assert_eq!(
+            format_unmodeled_effect_warning(&effect(502, "Frostbite", "overlap")),
+            "effect 502 (Frostbite) is not modeled: overlap"
+        );
+        assert_eq!(
+            format_unmodeled_effect_warning(&effect(503, " Bleed Proc ", "conditional")),
+            "effect 503 (Bleed Proc) is not modeled: conditional"
+        );
+    }
+
+    #[test]
+    fn convergence_godskin_peeler_and_persistent_buff_routes_resolve_cleanly() {
+        use crate::data::{CONVERGENCE_PROFILE_ID, load_embedded_game_profile};
+
+        let data = load_embedded_game_profile(CONVERGENCE_PROFILE_ID)
+            .expect("Convergence embedded snapshot loads");
+        let peeler = data
+            .weapons
+            .iter()
+            .find(|weapon| weapon.weapon_id == 10_010_000)
+            .expect("Convergence Godskin Peeler");
+        let peeler_rows: Vec<&AowAttackRow> = data
+            .native_skill_attack_rows(peeler.weapon_id)
+            .iter()
+            .collect();
+        assert!(
+            !peeler_rows.is_empty(),
+            "Godskin Peeler has native skill rows"
+        );
+        let stats = Stats {
+            vig: 40,
+            mnd: 20,
+            end: 25,
+            str: 30,
+            dex: 40,
+            int: 10,
+            fai: 30,
+            arc: 10,
+        };
+        let routes = calculate_aow_routes(peeler, &peeler_rows, 10, &stats, 30, &data)
+            .expect("Godskin Peeler routes calculate");
+        assert!(!routes.is_empty(), "Godskin Peeler has evaluated routes");
+        for route in &routes {
+            let route_warnings: Vec<&str> = route
+                .actions
+                .iter()
+                .flat_map(|action| action.hits.iter())
+                .flat_map(|hit| hit.warnings.iter().map(String::as_str))
+                .collect();
+            assert!(
+                route_warnings.is_empty(),
+                "Godskin Peeler route {} should not carry false SpEffect warnings: {:?}",
+                route.route_id,
+                route_warnings
+            );
+            assert!(
+                route
+                    .actions
+                    .iter()
+                    .flat_map(|action| action.hits.iter())
+                    .flat_map(|hit| hit.effects.iter())
+                    .all(|effect| effect.is_supported),
+                "Godskin Peeler route {} should have no unsupported effects",
+                route.route_id
+            );
+        }
+
+        // Genuinely unmodeled Poison Moth Flight (119) still warns, with a populated effect name
+        // rather than empty `()`.
+        let uchi = find_weapon(&data, "Uchigatana", "Standard");
+        let pmf_rows: Vec<&AowAttackRow> = data
+            .aow_attack_rows(119)
+            .iter()
+            .filter(|row| row.variant_weapon_type.is_empty())
+            .collect();
+        let pmf_routes = calculate_aow_routes(uchi, &pmf_rows, 10, &stats, 30, &data)
+            .expect("Poison Moth Flight routes calculate");
+        let pmf_warnings: Vec<&str> = pmf_routes
+            .iter()
+            .flat_map(|route| route.actions.iter())
+            .flat_map(|action| action.hits.iter())
+            .flat_map(|hit| hit.warnings.iter().map(String::as_str))
+            .collect();
+        assert!(
+            !pmf_warnings.is_empty(),
+            "Poison Moth Flight must remain flagged for its unmodeled conditional chain"
+        );
+        assert!(
+            pmf_warnings.iter().all(|warning| !warning.contains("()")),
+            "warnings must never contain empty parentheses: {pmf_warnings:?}"
+        );
+
+        // Convergence transferable persistent weapon buff Flaming Strike (214) activates on slot_10
+        // (matching Vanilla's r2 activation), while Flame Arc (807) activates on slot_00 so its
+        // slot_10 follow-up hits carry `buff_active == true`.
+        let flaming_rows: Vec<&AowAttackRow> = data
+            .aow_attack_rows(214)
+            .iter()
+            .filter(|row| row.variant_weapon_type.is_empty())
+            .collect();
+        let flaming_routes = calculate_aow_routes(uchi, &flaming_rows, 10, &stats, 30, &data)
+            .expect("Flaming Strike routes calculate");
+        assert!(
+            flaming_routes
+                .iter()
+                .any(|route| route.buff_activation_action_id.as_deref() == Some("slot_10")),
+            "Flaming Strike follow-up must record buff activation at slot_10"
+        );
+
+        let flame_arc_rows: Vec<&AowAttackRow> = data
+            .aow_attack_rows(807)
+            .iter()
+            .filter(|row| row.variant_weapon_type.is_empty())
+            .collect();
+        let flame_arc_routes = calculate_aow_routes(uchi, &flame_arc_rows, 10, &stats, 30, &data)
+            .expect("Flame Arc routes calculate");
+        assert!(
+            flame_arc_routes.iter().any(|route| {
+                route.buff_activation_action_id.as_deref() == Some("slot_00")
+                    && route
+                        .actions
+                        .iter()
+                        .flat_map(|action| action.hits.iter())
+                        .any(|hit| hit.buff_active)
+            }),
+            "Flame Arc follow-up hits must carry active weapon buff from slot_00"
+        );
     }
 }

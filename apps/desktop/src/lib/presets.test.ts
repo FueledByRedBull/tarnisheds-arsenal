@@ -126,7 +126,7 @@ describe("saved build persistence", () => {
     const saved = saveBuildPreset({
       ...preset(),
       request: { ...defaultRequest, profileId: "convergence" },
-      dataVersion: "convergence:3:convergence-3.0.0.1:model",
+      dataVersion: "convergence:7:convergence-3.0.3.0-r5:model",
     });
 
     expect(saved.profileId).toBe("convergence");
@@ -138,7 +138,7 @@ describe("saved build persistence", () => {
     const saved = saveBuildPreset({
       ...preset(),
       request: { ...defaultRequest, profileId: "convergence" },
-      dataVersion: "convergence:3:convergence-3.0.0.1:model",
+      dataVersion: "convergence:7:convergence-3.0.3.0-r5:model",
     });
     const before = localStorage.getItem(`tarnisheds-arsenal.savedBuild.v2.${saved.id}`);
     expect(() => saveBuildPreset({ ...preset(saved.id, "Vanilla over it"), dataVersion: "vanilla:7:vanilla-1.17.2:model" }))
@@ -171,7 +171,7 @@ describe("saved build persistence", () => {
       standardMaxUpgrade: 15,
       somberMaxUpgrade: 15,
     };
-    convergence.dataVersion = "convergence:4:convergence-3.0.0.1:model";
+    convergence.dataVersion = "convergence:7:convergence-3.0.3.0-r5:model";
 
     const parsed = parsePresetText(JSON.stringify(convergence));
 

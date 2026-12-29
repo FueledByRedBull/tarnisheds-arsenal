@@ -25,6 +25,7 @@ from tools.phase1.extract_motion_workbook import (
     ROUTE_ASSIGNMENT_FIELDS,
     load_weapon_workbook_data,
 )
+from tools.phase1.extract_skill_animations import WEAPON_OVERRIDE_FIELDS
 from tools.phase1.phase1_dump import (
     MAX_EFFECTIVE_STRENGTH,
     STATUS_ATTACK_POWER_FIELDS,
@@ -565,6 +566,7 @@ class Phase1DumpTests(unittest.TestCase):
             for name, fields in (("aow_attack_data.csv", AOW_ATTACK_FIELDS),
                                  ("native_skill_attack_data.csv", NATIVE_SKILL_ATTACK_FIELDS),
                                  ("aow_route_assignments.csv", ROUTE_ASSIGNMENT_FIELDS),
+                                 ("aow_weapon_overrides.csv", WEAPON_OVERRIDE_FIELDS),
                                  ("aow_effect_data.csv", OUTPUT_FIELDS)):
                 with self.subTest(name=name):
                     self.assertEqual((output / name).read_bytes(), (",".join(fields) + "\n").encode())

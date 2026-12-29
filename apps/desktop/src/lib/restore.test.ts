@@ -21,6 +21,8 @@ function catalog(profileId = "vanilla"): CatalogDto {
     somberFilters: ["all"],
     filterDimensions: [{ id: "affinity", label: "Affinity", options: [{ id: "affinity:keen", label: "Keen", count: 1 }] }],
     dataManifest: {
+      // Intentionally models a restricted Convergence profile (no AoW damage or Scadutree scaling)
+      // to exercise profile rule normalization and capability gating during restore.
       schemaVersion: 4, datasetVersion: `${profileId}-test`, modelVersion: "test-model", id: `${profileId}-test`,
       label: profileId, appVersion: "1.16.1", source: "test",
       profile: { id: profileId, displayName: profileId, gameVersion: "1.16.1", modVersion: convergence ? "test" : null },

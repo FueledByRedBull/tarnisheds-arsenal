@@ -3385,6 +3385,32 @@ textarea:hover {
   width: 380px;
 }
 
+.coverage-body {
+  gap: 8px;
+}
+
+.coverage-section {
+  display: grid;
+  gap: 4px;
+}
+
+.coverage-heading {
+  color: var(--text-strong);
+  font-size: var(--text-label);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.coverage-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 16px;
+  color: var(--text-muted);
+  font-size: var(--text-note);
+  line-height: 1.4;
+}
+
 /* More options: blessing and results on the left, locks and minimums on the right. */
 .popover-panel.options-panel {
   width: 660px;
@@ -5001,12 +5027,47 @@ summary:focus-visible {
 
 .selection-notes {
   display: grid;
-  gap: 2px;
-  margin-bottom: 10px;
+  gap: 5px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  color: var(--warning-ink);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent);
+  border-radius: 4px;
+  overflow-wrap: anywhere;
 }
 
-.selection-notes small {
+.selection-notes-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warning-ink);
+  font-size: var(--text-label);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.selection-notes-head svg {
+  flex: 0 0 auto;
+  color: var(--warning);
+}
+
+.selection-notes p,
+.selection-notes ul {
+  margin: 0;
+  color: color-mix(in srgb, var(--warning-ink) 88%, var(--text));
   font-size: var(--text-note);
+  line-height: 1.4;
+}
+
+.selection-notes ul {
+  display: grid;
+  gap: 4px;
+  padding-left: 16px;
+}
+
+.selection-notes li {
+  min-width: 0;
 }
 
 /* Stats: value over its change from the entered stats, under the same columns as scaling. */

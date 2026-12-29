@@ -648,10 +648,16 @@ mod tests {
         let mut manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(snapshot.path.join("manifest.json")).unwrap())
                 .unwrap();
-        manifest["schemaVersion"] = 5.into();
+        let old_schema = SNAPSHOT_SCHEMA_VERSION - 1;
+        manifest["schemaVersion"] = old_schema.into();
         let error =
             parse_and_validate_manifest(&serde_json::to_vec(&manifest).unwrap()).unwrap_err();
-        assert_eq!(error, "unsupported data snapshot schema 5; expected 6");
+        assert_eq!(
+            error,
+            format!(
+                "unsupported data snapshot schema {old_schema}; expected {SNAPSHOT_SCHEMA_VERSION}"
+            )
+        );
     }
 
     #[test]

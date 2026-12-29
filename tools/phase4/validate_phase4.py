@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import math
 import sys
@@ -17,7 +18,10 @@ from tools.phase1.extract_motion_workbook import (  # noqa: E402
     load_weapon_workbook_data,
     move_poise_for_base,
 )
-from tools.phase1.extract_skill_animations import ROUTE_EFFECT_ROLES  # noqa: E402
+from tools.phase1.extract_skill_animations import (  # noqa: E402
+    ROUTE_EFFECT_ROLES,
+    WEAPON_OVERRIDE_FIELDS,
+)
 from tools.phase1.phase1_dump import (  # noqa: E402
     CLASS_CATALOG_FILE,
     CLASS_LEVEL_OFFSET,
@@ -52,7 +56,7 @@ SKILL_ANIMATION_SOURCE_KINDS = {
 # Convergence 3.0.3.0's Ashes of War by skill-animation damage status (122 in all). A new
 # mod version that changes these counts must be reviewed and the counts and the model
 # reference updated together.
-SKILL_ANIMATION_AOW_COVERAGE = {"direct_damage": 93, "missing": 20, "utility_only": 9}
+SKILL_ANIMATION_AOW_COVERAGE = {"direct_damage": 94, "missing": 7, "utility_only": 21}
 VALID_PHYSICAL_ATTRIBUTES = {
     "standard",
     "strike",
@@ -395,6 +399,133 @@ def validate_fixed_status_rule(
     return issues
 
 
+def _read_csv_header(path: Path) -> list[str]:
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle).fieldnames or ())
+
+
+def validate_weapon_overrides(
+    overrides: list[dict[str, str]],
+    aows: list[dict[str, str]],
+    weapons: list[dict[str, str]],
+    aow_attack_data: list[dict[str, str]],
+    *,
+    aow_damage_supported: bool,
+    override_headers: Iterable[str] | None = None,
+) -> list[ValidationIssue]:
+    """Validate aow_weapon_overrides.csv headers, uniqueness, references, and capability gating."""
+    expected_fields = set(WEAPON_OVERRIDE_FIELDS)
+    if override_headers is not None:
+        header_list = list(override_headers)
+        header_issues: list[ValidationIssue] = []
+        missing = sorted(expected_fields.difference(header_list))
+        extra = sorted(set(header_list).difference(expected_fields))
+        if missing:
+            header_issues.append(
+                ValidationIssue(
+                    "error",
+                    f"aow_weapon_overrides.csv is missing columns: {', '.join(missing)}",
+                )
+            )
+        if extra:
+            header_issues.append(
+                ValidationIssue(
+                    "error",
+                    f"aow_weapon_overrides.csv has unexpected columns: {', '.join(extra)}",
+                )
+            )
+        if header_issues:
+            return header_issues
+    if overrides and not aow_damage_supported:
+        return [
+            ValidationIssue(
+                "error",
+                "AoW damage is declared unsupported but aow_weapon_overrides.csv has rows",
+            )
+        ]
+    if not overrides:
+        return []
+    column_issues = missing_columns("aow_weapon_overrides.csv", overrides, WEAPON_OVERRIDE_FIELDS)
+    if column_issues:
+        return column_issues
+    extra_row_cols = sorted(set(overrides[0]).difference(expected_fields))
+    if extra_row_cols:
+        return [
+            ValidationIssue(
+                "error",
+                f"aow_weapon_overrides.csv has unexpected columns: {', '.join(extra_row_cols)}",
+            )
+        ]
+    issues: list[ValidationIssue] = []
+    seen_keys: set[tuple[str, str]] = set()
+    duplicates: list[tuple[str, str]] = []
+    aow_ids = {row["aow_id"] for row in aows}
+    weapon_ids = {row["weapon_id"] for row in weapons}
+    weapon_types = {row["weapon_type_name"] for row in weapons if row.get("weapon_type_name")}
+    attack_variants = {(row["aow_id"], row["variant_weapon_type"]) for row in aow_attack_data}
+    missing_aows: list[str] = []
+    missing_weapons: list[str] = []
+    missing_variants: list[tuple[str, str]] = []
+    malformed_variants: list[str] = []
+    for row in overrides:
+        aow_id = row["aow_id"]
+        weapon_id = row["weapon_id"]
+        variant = row["variant_weapon_type"]
+        key = (aow_id, weapon_id)
+        if key in seen_keys:
+            duplicates.append(key)
+        seen_keys.add(key)
+        if aow_id not in aow_ids:
+            missing_aows.append(aow_id)
+        if weapon_id not in weapon_ids:
+            missing_weapons.append(weapon_id)
+        if (
+            variant != ""
+            and variant not in weapon_types
+            and not (variant.startswith("override:") and bool(variant.removeprefix("override:").strip()))
+        ):
+            malformed_variants.append(variant)
+        if (aow_id, variant) not in attack_variants:
+            missing_variants.append((aow_id, variant))
+    if duplicates:
+        issues.append(
+            ValidationIssue(
+                "error",
+                f"aow_weapon_overrides.csv repeats (aow_id, weapon_id) pairs: {duplicates[:5]}",
+            )
+        )
+    if missing_aows:
+        issues.append(
+            ValidationIssue(
+                "error",
+                f"aow_weapon_overrides.csv references unknown aow_id values: {sorted(set(missing_aows))[:5]}",
+            )
+        )
+    if missing_weapons:
+        issues.append(
+            ValidationIssue(
+                "error",
+                f"aow_weapon_overrides.csv references unknown weapon_id values: {sorted(set(missing_weapons))[:5]}",
+            )
+        )
+    if malformed_variants:
+        issues.append(
+            ValidationIssue(
+                "error",
+                f"aow_weapon_overrides.csv has malformed variant_weapon_type labels: {sorted(set(malformed_variants))[:5]}",
+            )
+        )
+    if missing_variants:
+        issues.append(
+            ValidationIssue(
+                "error",
+                f"aow_weapon_overrides.csv references missing (aow_id, variant_weapon_type) rows: "
+                f"{sorted(set(missing_variants))[:5]}",
+            )
+        )
+    return issues
+
+
 def validate_profile_snapshot(data_dir: Path, profile_id: str) -> list[ValidationIssue]:
     """Validate shared contracts and the selected profile's coverage requirements."""
     issues: list[ValidationIssue] = []
@@ -409,8 +540,8 @@ def validate_profile_snapshot(data_dir: Path, profile_id: str) -> list[Validatio
         name: read_csv(data_dir / f"{name}.csv")
         for name in (
             "weapons", "reinforce", "calc_correct", "aow", "aow_attack_data",
-            "native_skill_attack_data", "aow_route_assignments", "attack_element_correct",
-            "attack_element_correct_ext", "weapon_passives",
+            "native_skill_attack_data", "aow_route_assignments", "aow_weapon_overrides",
+            "attack_element_correct", "attack_element_correct_ext", "weapon_passives",
         )
     }
     weapons = tables["weapons"]
@@ -420,6 +551,7 @@ def validate_profile_snapshot(data_dir: Path, profile_id: str) -> list[Validatio
     aow_attack_data = tables["aow_attack_data"]
     native_skill_attack_data = tables["native_skill_attack_data"]
     aow_route_assignments = tables["aow_route_assignments"]
+    aow_weapon_overrides = tables["aow_weapon_overrides"]
     attack_element_correct = tables["attack_element_correct"]
     attack_element_correct_ext = tables["attack_element_correct_ext"]
     weapon_passives = tables["weapon_passives"]
@@ -640,6 +772,16 @@ def validate_profile_snapshot(data_dir: Path, profile_id: str) -> list[Validatio
                 "AoW routes are declared unsupported but route rows are present and could be consumed silently",
             )
         )
+    issues.extend(
+        validate_weapon_overrides(
+            aow_weapon_overrides,
+            aows,
+            weapons,
+            aow_attack_data,
+            aow_damage_supported=bool(manifest["capabilities"]["aowDamage"]),
+            override_headers=_read_csv_header(data_dir / "aow_weapon_overrides.csv"),
+        )
+    )
     if profile_id == "vanilla":
         issues.extend(_validate_vanilla_snapshot(data_dir, tables))
     elif manifest["capabilities"]["aowDamage"] or manifest["capabilities"]["aowRoutes"]:
@@ -837,8 +979,17 @@ def _validate_skill_animation_snapshot(
     if any(not row["reason"] for row in exclusions):
         issues.append(ValidationIssue("error", "skill_animation_exclusions.csv has a row without a reason"))
     weapon_types = {row["weapon_type_name"] for row in weapons}
+    override_variants_by_aow: dict[str, set[str]] = defaultdict(set)
+    for row in tables.get("aow_weapon_overrides", ()):
+        override_variants_by_aow[row["aow_id"]].add(row["variant_weapon_type"])
     unknown_variants = sorted(
-        {row["variant_weapon_type"] for row in attack_rows} - weapon_types - {""}
+        {
+            (row["aow_id"], row["variant_weapon_type"])
+            for row in attack_rows
+            if row["variant_weapon_type"] not in weapon_types
+            and row["variant_weapon_type"] != ""
+            and row["variant_weapon_type"] not in override_variants_by_aow.get(row["aow_id"], set())
+        }
     )
     if unknown_variants:
         issues.append(

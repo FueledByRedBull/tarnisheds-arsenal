@@ -1,8 +1,8 @@
 {
-  "schemaVersion": 6,
-  "datasetVersion": "convergence-3.0.3.0-r4",
+  "schemaVersion": 7,
+  "datasetVersion": "convergence-3.0.3.0-r5",
   "modelVersion": "aow-routes-effects-v9",
-  "id": "convergence-3.0.3.0-r4",
+  "id": "convergence-3.0.3.0-r5",
   "label": "The Convergence dataset - 3.0.3.0",
   "appVersion": "1.17.1",
   "source": "regulation.bin",
@@ -31,7 +31,7 @@
     "extendedScalingGrades": true,
     "statusBuildupScales": false
   },
-  "generatedAt": "2026-11-04",
+  "generatedAt": "2026-12-29",
   "extractorVersion": "phase1-python-v15-f32-shortest-floats",
   "provenance": "profile-bound regulation, names, skill animations, and numeric PARAM effect graph",
   "runtimeFiles": [
@@ -42,18 +42,23 @@
     },
     {
       "path": "aow_attack_data.csv",
-      "size": 632409,
-      "sha256": "f8a92857155db098dcc53d09a060e7dd919c8b2f2b1ff48cb75b95c821c013f8"
+      "size": 770357,
+      "sha256": "0d985850255986d2310d16ac9d40d51066f769a220637676687d1a53d1c54fa7"
     },
     {
       "path": "aow_effect_data.csv",
-      "size": 2662807,
-      "sha256": "b690155d3744984f99aeefc7acad69212dbfddbbfeaaa5b37d79a20d30270582"
+      "size": 2315592,
+      "sha256": "1f709994e0b1ead885d860f2b83fc9ecbd911fe068b8a487b2ac70e56a0844f8"
     },
     {
       "path": "aow_route_assignments.csv",
-      "size": 287274,
-      "sha256": "ccde1d5ba165608b017508dd663b022e53c547cc335c1be8ad3e62ec16d6adc6"
+      "size": 399407,
+      "sha256": "cdb7242c2a067c9c43d5badf574a2470fa0f1e6273956bb3c2f38de2c7fffa1f"
+    },
+    {
+      "path": "aow_weapon_overrides.csv",
+      "size": 30395,
+      "sha256": "84a0e2094cf358446d8c483b3a707290a96d03382260d12eabddf10c4e65bdfa"
     },
     {
       "path": "attack_element_correct.csv",
@@ -77,8 +82,8 @@
     },
     {
       "path": "native_skill_attack_data.csv",
-      "size": 1085020,
-      "sha256": "4e3b8493e8f8c0a9a14e4ef1d0c303dbe1415a691d6e59e826041a5fc833cfc7"
+      "size": 1016490,
+      "sha256": "657ddaec6b1e32a8bd6bdc5c8e47f3eecfd6fae51369655e2fac5eed2c732ddc"
     },
     {
       "path": "reinforce.csv",
@@ -104,28 +109,28 @@
   "diagnosticFiles": [
     {
       "path": "aow_damage_coverage.csv",
-      "size": 5883,
-      "sha256": "1c773298ac7610ad9837cffc77e5e713e0cebdde9e412564d5198e360f62843c"
+      "size": 5965,
+      "sha256": "ce6b7a22418ad55d70fc8185df242527b0678690ac4ff272974c7ecbe126d8b3"
     },
     {
       "path": "aow_effect_coverage.csv",
-      "size": 439777,
-      "sha256": "6896ab1c13d6a81b0afc596617dd85425752ba1428e4c4a12522b37389790875"
+      "size": 496079,
+      "sha256": "7c269ed3b10a5e8c7a247895bd5643d689ddb91b1163bcdf46d0d50c0a1dc656"
     },
     {
       "path": "aow_effect_exclusions.csv",
-      "size": 59359,
-      "sha256": "01dbeba54eaf698d74996a50d7c74b687af31ffca9f9290441aff80802a6a8b5"
+      "size": 5904,
+      "sha256": "f1e89be32f0c5a62e0f3e48af5b1248e8244b3786de8e829f452cc8777bcb739"
     },
     {
       "path": "aow_route_exclusions.csv",
-      "size": 116160,
-      "sha256": "c1f7e027b39993a9abda073275d5bcc381341541e90bdb1c5c673aaa937ccb67"
+      "size": 131383,
+      "sha256": "f114d8a8d66b92d9294ebece9460a2a38f78808fc726894fa2e9e92d57bb5bc4"
     },
     {
       "path": "native_skill_damage_coverage.csv",
-      "size": 202086,
-      "sha256": "14ea2e420c6e48f13c74d9034688bcba403d1e8d08052760782df2962e15cbbf"
+      "size": 202112,
+      "sha256": "035bbcc6cd5d0c661123c5929fee6c03cad28ebdf069f6a458645b3b936eebc7"
     },
     {
       "path": "passive_effect_coverage.csv",
@@ -134,8 +139,8 @@
     },
     {
       "path": "skill_animation_exclusions.csv",
-      "size": 50593,
-      "sha256": "10cdd6b8024aa452ef69bc0708925c33b03b47bffcf722308e1aea15205926b1"
+      "size": 4859,
+      "sha256": "58a4ae18e99d7873fdc30edbc6c01c32af163cad20a673a14fa90fd926606195"
     }
   ],
   "sources": [

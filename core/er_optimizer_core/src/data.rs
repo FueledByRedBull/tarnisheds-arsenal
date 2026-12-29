@@ -423,6 +423,7 @@ fn load_validated_game_data<'a>(
             (aow_effects, aows),
             (
                 aow_attack_rows,
+                aow_weapon_overrides,
                 native_skill_attack_rows,
                 aow_route_assignments,
                 weapon_passives,
@@ -453,6 +454,7 @@ fn load_validated_game_data<'a>(
                 || {
                     (
                         table("aow_attack_data.csv").and_then(load_aow_attack_rows),
+                        table("aow_weapon_overrides.csv").and_then(load_aow_weapon_overrides),
                         table("native_skill_attack_data.csv")
                             .and_then(load_native_skill_attack_rows),
                         table("aow_route_assignments.csv").and_then(load_aow_route_assignments),
@@ -478,6 +480,7 @@ fn load_validated_game_data<'a>(
     let aow_effects = aow_effects?;
     let aows = aows.expect("Ash rows are parsed once their effects load")?;
     let aow_attack_rows = aow_attack_rows?;
+    let (aow_weapon_overrides, aow_override_weapons) = aow_weapon_overrides?;
     let native_skill_attack_rows = native_skill_attack_rows?;
     let aow_route_assignments = aow_route_assignments?;
     let weapon_passives = weapon_passives?;
@@ -522,6 +525,8 @@ fn load_validated_game_data<'a>(
         attack_element_correct_ext,
         aows,
         aow_attack_rows,
+        aow_weapon_overrides,
+        aow_override_weapons,
         native_skill_attack_rows,
         aow_route_assignments,
         aow_effects,
@@ -663,6 +668,9 @@ fn validate_cross_table_references(data: &GameData) -> Result<(), String> {
             data.capabilities.aow_damage
         ));
     }
+    if !data.capabilities.aow_damage && !data.aow_weapon_overrides.is_empty() {
+        return Err("manifest aowDamage=false disagrees with aow_weapon_overrides.csv".to_string());
+    }
     if data.capabilities.aow_routes == data.aow_route_assignments.is_empty() {
         return Err(format!(
             "manifest aowRoutes={} disagrees with aow_route_assignments.csv",
@@ -684,6 +692,37 @@ fn validate_cross_table_references(data: &GameData) -> Result<(), String> {
     if let Some(aow_id) = first_unknown(data.aow_attack_rows.keys().copied(), known_ash) {
         return Err(format!(
             "aow_attack_data.csv references unknown aow_id {aow_id}"
+        ));
+    }
+    if let Some((aow_id, weapon_id)) =
+        first_unknown(data.aow_weapon_overrides.keys().copied(), |(aow_id, _)| {
+            known_ash(aow_id)
+        })
+    {
+        return Err(format!(
+            "aow_weapon_overrides.csv references unknown aow_id {aow_id} (weapon_id {weapon_id})"
+        ));
+    }
+    if let Some((aow_id, weapon_id)) = first_unknown(
+        data.aow_weapon_overrides.keys().copied(),
+        |(_, weapon_id)| known_weapon(weapon_id),
+    ) {
+        return Err(format!(
+            "aow_weapon_overrides.csv references unknown weapon_id {weapon_id} (aow_id {aow_id})"
+        ));
+    }
+    if let Some((aow_id, weapon_id)) = first_unknown(
+        data.aow_weapon_overrides.keys().copied(),
+        |(aow_id, weapon_id)| {
+            let variant = data.aow_weapon_overrides[&(aow_id, weapon_id)].as_str();
+            data.aow_attack_rows(aow_id)
+                .iter()
+                .any(|row| row.variant_weapon_type == variant)
+        },
+    ) {
+        let variant = &data.aow_weapon_overrides[&(aow_id, weapon_id)];
+        return Err(format!(
+            "aow_weapon_overrides.csv references unknown variant_weapon_type {variant:?} for aow_id {aow_id} weapon_id {weapon_id}"
         ));
     }
     if let Some((aow_id, sheet_row)) =
@@ -1616,6 +1655,33 @@ fn load_aow_attack_rows(table: CsvTable) -> Result<HashMap<u16, Vec<AowAttackRow
     Ok(out)
 }
 
+type AowWeaponOverrides = (HashMap<(u16, u32), String>, HashSet<u32>);
+
+fn load_aow_weapon_overrides(table: CsvTable) -> Result<AowWeaponOverrides, String> {
+    let [aow_id, weapon_id, variant_weapon_type] =
+        table.columns(["aow_id", "weapon_id", "variant_weapon_type"])?;
+    if table.headers.len() != 3 {
+        return Err(format!(
+            "aow_weapon_overrides.csv has unexpected extra columns (expected 3, found {})",
+            table.headers.len()
+        ));
+    }
+    let mut overrides = HashMap::with_capacity(table.rows.len());
+    let mut weapons = HashSet::new();
+    for row in &table.rows {
+        let aow_id = parse_u16(&row[aow_id], "aow_id")?;
+        let weapon_id = parse_u32(&row[weapon_id], "weapon_id")?;
+        let variant = row[variant_weapon_type].to_string();
+        if overrides.insert((aow_id, weapon_id), variant).is_some() {
+            return Err(format!(
+                "duplicate AoW weapon override entry aow_id={aow_id} weapon_id={weapon_id}"
+            ));
+        }
+        weapons.insert(weapon_id);
+    }
+    Ok((overrides, weapons))
+}
+
 fn load_native_skill_attack_rows(
     table: CsvTable,
 ) -> Result<HashMap<u32, Vec<AowAttackRow>>, String> {
@@ -1999,6 +2065,7 @@ mod tests {
                 "aow.csv" => load_aows(table, &HashMap::new()).map(drop),
                 "aow_effect_data.csv" => load_aow_effects(table).map(drop),
                 "aow_attack_data.csv" => load_aow_attack_rows(table).map(drop),
+                "aow_weapon_overrides.csv" => load_aow_weapon_overrides(table).map(drop),
                 "native_skill_attack_data.csv" => load_native_skill_attack_rows(table).map(drop),
                 "aow_route_assignments.csv" => load_aow_route_assignments(table).map(drop),
                 "weapon_passives.csv" => load_weapon_passives(table).map(drop),
@@ -2343,6 +2410,16 @@ mod tests {
                 format!(
                     "{:?}",
                     data.aow_attack_rows.iter().collect::<BTreeMap<_, _>>()
+                ),
+                format!(
+                    "{:?}",
+                    data.aow_weapon_overrides.iter().collect::<BTreeMap<_, _>>()
+                ),
+                format!(
+                    "{:?}",
+                    data.aow_override_weapons
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
                 ),
                 format!(
                     "{:?}",
@@ -2795,7 +2872,7 @@ mod tests {
         let data = load_embedded_game_profile(CONVERGENCE_PROFILE_ID)
             .expect("Convergence embedded snapshot loads");
         assert_eq!(data.profile_id, CONVERGENCE_PROFILE_ID);
-        assert_eq!(data.dataset_version, "convergence-3.0.3.0-r4");
+        assert_eq!(data.dataset_version, "convergence-3.0.3.0-r5");
         assert_eq!(data.rules.standard_max_upgrade, 15);
         assert_eq!(data.rules.somber_max_upgrade, 15);
         assert!(!data.rules.separate_upgrade_caps);
@@ -2907,6 +2984,55 @@ mod tests {
                     .aow_route_assignments(row.aow_id, row.sheet_row)
                     .is_empty()
         }));
+        // Schema 7 weapon overrides stay isolated to Convergence (Vanilla stays empty).
+        assert!(!data.aow_weapon_overrides.is_empty());
+        let (&(sample_aow_id, sample_weapon_id), sample_variant) = data
+            .aow_weapon_overrides
+            .iter()
+            .min_by_key(|(key, _)| *key)
+            .expect("Convergence has at least one AoW weapon override");
+        assert!(data.has_aow_weapon_override(sample_weapon_id));
+        assert_eq!(
+            data.aow_weapon_override(sample_aow_id, sample_weapon_id),
+            Some(sample_variant.as_str())
+        );
+        assert!(
+            data.aow_attack_rows(sample_aow_id)
+                .iter()
+                .any(|row| row.variant_weapon_type == *sample_variant),
+            "Convergence override ({sample_aow_id}, {sample_weapon_id}) -> {sample_variant:?} resolves to a real variant row"
+        );
+        let vanilla = load_embedded_game_profile(VANILLA_PROFILE_ID)
+            .expect("Vanilla embedded snapshot loads");
+        assert!(vanilla.aow_weapon_overrides.is_empty());
+        // Convergence transferable persistent weapon buffs resolve directly from the mod's roots.
+        for (aow_id, expected_action_id) in
+            [(201_u16, "slot_00"), (214, "slot_10"), (807, "slot_00")]
+        {
+            let aow = data
+                .aows
+                .iter()
+                .find(|entry| entry.aow_id == aow_id)
+                .unwrap_or_else(|| panic!("Convergence AoW {aow_id} exists"));
+            assert_eq!(
+                aow.buff_activation_action_id.as_deref(),
+                Some(expected_action_id),
+                "Convergence AoW {aow_id} buff activation action"
+            );
+            assert!(
+                aow.buff_attack_power.iter().any(|value| *value > 0.0),
+                "Convergence AoW {aow_id} carries persistent weapon buff AR"
+            );
+        }
+        // Homing phalanx routes keep their deterministic multi-hit contact counts.
+        assert!(
+            data.aow_route_assignments
+                .iter()
+                .filter(|((aow_id, _), _)| *aow_id == 200)
+                .flat_map(|(_, rows)| rows.iter())
+                .any(|row| row.hit_count == 4),
+            "Convergence Glintblade Phalanx retains 4-hit phalanx contact count"
+        );
     }
 
     #[test]
@@ -3054,5 +3180,279 @@ mod tests {
 
         let dup = CsvTable::from_content("dup.csv".into(), " a ,a\n1,2\n");
         assert!(dup.is_err());
+    }
+
+    fn synthetic_override_game_data() -> GameData {
+        use crate::model::{
+            Aow, AowAttackRow, AttackElementCorrect, COMBAT_STAT_COUNT, DAMAGE_TYPE_COUNT,
+            DataCapabilities, DataRules, DisplayPoiseDamage, PhysicalAttackAttribute,
+            ReinforceLevel, STANCE_MOVE_COUNT, StaminaCostMode, StatusCurveIds, Weapon,
+        };
+        use std::collections::{HashMap, HashSet};
+
+        let weapon = Weapon {
+            weapon_id: 1000,
+            name: "Test Sword".into(),
+            affinity: "Standard".into(),
+            native_skill_id: None,
+            native_skill_name: None,
+            weapon_type_id: 1,
+            weapon_type_name: "Straight Sword".into(),
+            weapon_type_keys: "straight_sword".into(),
+            weight: 1.0,
+            base_poise: 1.0,
+            critical_damage_percent: 100,
+            stamina_consumption_rate: 1.0,
+            move_count: 1,
+            one_handed_poise: DisplayPoiseDamage::default(),
+            two_handed_poise: DisplayPoiseDamage::default(),
+            one_handed_stance: [None; STANCE_MOVE_COUNT],
+            two_handed_stance: [None; STANCE_MOVE_COUNT],
+            physical_attributes: [
+                PhysicalAttackAttribute::Standard,
+                PhysicalAttackAttribute::Standard,
+            ],
+            base: [100.0, 0.0, 0.0, 0.0, 0.0],
+            scaling: [0.0; COMBAT_STAT_COUNT],
+            requirements: [0; COMBAT_STAT_COUNT],
+            reinforce_type: 0,
+            attack_element_correct_id: 0,
+            damage_curve_ids: [0; DAMAGE_TYPE_COUNT],
+            status_curve_ids: StatusCurveIds {
+                poison: 0,
+                blood: 0,
+                sleep: 0,
+                madness: 0,
+            },
+            can_change_aow: true,
+            is_somber: false,
+            disable_two_hand_bonus: false,
+        };
+        let row = |sheet_row: u16, variant: &str| AowAttackRow {
+            sheet_row,
+            aow_id: 200,
+            aow_name: "Test Skill".into(),
+            raw_name: "Test Skill".into(),
+            variant_weapon_type: variant.into(),
+            hit_order: 0,
+            is_lacking_fp: false,
+            atk_id: u32::from(sheet_row),
+            overwrite_attack_element_correct_id: None,
+            is_disable_both_hands_bonus: false,
+            is_add_base_atk: false,
+            is_arrow_attack: false,
+            is_bullet_attack: false,
+            is_throw_attack: false,
+            physical_attack_attribute: PhysicalAttackAttribute::Standard,
+            motion_values: [100.0, 0.0, 0.0, 0.0, 0.0],
+            attack_base: [0.0; DAMAGE_TYPE_COUNT],
+            status_mv: 0.0,
+            weapon_buff_mv: 0.0,
+            poise_mv: 0.0,
+            poise_base: 0.0,
+            stamina_cost: 0.0,
+            stamina_cost_mode: StaminaCostMode::WeaponScaled,
+        };
+        let aow = Aow {
+            aow_id: 200,
+            name: "Test Skill".into(),
+            bleed_buildup_add: 0.0,
+            frost_buildup_add: 0.0,
+            poison_buildup_add: 0.0,
+            scarlet_rot_buildup_add: 0.0,
+            valid_weapon_types: "straight_sword".into(),
+            valid_affinities: "Standard".into(),
+            buff_attack_power: [0.0; DAMAGE_TYPE_COUNT],
+            scaling_status_add: crate::model::StatusBuildup::default(),
+            scaling_status_flags: crate::model::StatusCorrectionFlags::default(),
+            persistent_weapon_status_add: crate::model::StatusBuildup::default(),
+            persistent_on_hit_status_add: crate::model::StatusBuildup::default(),
+            buff_activation_action_id: None,
+            buff_exact: std::sync::OnceLock::new(),
+        };
+        GameData {
+            dataset_version: "test".into(),
+            model_version: "test".into(),
+            profile_id: "test".into(),
+            profile_display_name: "Test".into(),
+            capabilities: DataCapabilities {
+                weapon_ar: true,
+                weapon_ar_for_ammunition: true,
+                class_budget: false,
+                status_buildup: false,
+                weapon_passives: false,
+                aow_compatibility: true,
+                aow_damage: true,
+                aow_routes: false,
+            },
+            rules: DataRules {
+                standard_max_upgrade: 25,
+                somber_max_upgrade: 10,
+                separate_upgrade_caps: true,
+                scadutree_scaling: false,
+                zero_attack_element_uses_weapon_scaling: false,
+                extended_scaling_grades: false,
+                status_buildup_scales: false,
+            },
+            weapons: vec![weapon],
+            reinforce: vec![vec![Some(ReinforceLevel {
+                damage_mult: [1.0; DAMAGE_TYPE_COUNT],
+                scaling_mult: [1.0; COMBAT_STAT_COUNT],
+                base_attack_mult: 1.0,
+            })]],
+            calc_correct: vec![Some(vec![Some(0.0); 149])],
+            calc_curve_meta: vec![None],
+            attack_element_correct: vec![(
+                0,
+                AttackElementCorrect {
+                    scales: [[false; DAMAGE_TYPE_COUNT]; COMBAT_STAT_COUNT],
+                },
+            )],
+            attack_element_correct_ext: HashMap::new(),
+            aows: vec![aow],
+            aow_attack_rows: HashMap::from([(200, vec![row(1, ""), row(2, "Greatsword")])]),
+            aow_weapon_overrides: HashMap::new(),
+            aow_override_weapons: HashSet::new(),
+            native_skill_attack_rows: HashMap::new(),
+            aow_route_assignments: HashMap::new(),
+            aow_effects: HashMap::new(),
+            weapon_passives: HashMap::new(),
+            weapon_passive_overlays: HashMap::new(),
+            starting_classes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn aow_weapon_overrides_loader_handles_valid_empty_and_duplicate_rows() {
+        let valid_csv = "aow_id,weapon_id,variant_weapon_type\n\
+                         200,1000,Greatsword\n\
+                         201,1001,\n";
+        let table = CsvTable::from_content("aow_weapon_overrides.csv".into(), valid_csv).unwrap();
+        let (overrides, weapons) = super::load_aow_weapon_overrides(table).unwrap();
+        assert_eq!(
+            overrides.get(&(200, 1000)).map(String::as_str),
+            Some("Greatsword")
+        );
+        assert_eq!(overrides.get(&(201, 1001)).map(String::as_str), Some(""));
+        assert_eq!(weapons.len(), 2);
+        assert!(weapons.contains(&1000));
+        assert!(weapons.contains(&1001));
+
+        let empty_valid = CsvTable::from_content(
+            "aow_weapon_overrides.csv".into(),
+            "aow_id,weapon_id,variant_weapon_type\n",
+        )
+        .unwrap();
+        let (empty_overrides, empty_weapons) =
+            super::load_aow_weapon_overrides(empty_valid).unwrap();
+        assert!(empty_overrides.is_empty());
+        assert!(empty_weapons.is_empty());
+
+        for (bad_header, missing) in [
+            ("aow_id,weapon_id\n", "variant_weapon_type"),
+            ("aow_id,weapon_id,variant_type\n", "variant_weapon_type"),
+            ("weapon_id,variant_weapon_type\n", "aow_id"),
+            (
+                "aow_id,weapon_id,variant_weapon_type,extra\n",
+                "unexpected extra columns",
+            ),
+        ] {
+            let table =
+                CsvTable::from_content("aow_weapon_overrides.csv".into(), bad_header).unwrap();
+            let err = super::load_aow_weapon_overrides(table).unwrap_err();
+            assert!(err.contains(missing), "{bad_header:?}: {err}");
+        }
+
+        for (bad_row, field) in [
+            (
+                "aow_id,weapon_id,variant_weapon_type\nabc,1000,\n",
+                "aow_id",
+            ),
+            (
+                "aow_id,weapon_id,variant_weapon_type\n200,not_a_num,\n",
+                "weapon_id",
+            ),
+        ] {
+            let table = CsvTable::from_content("aow_weapon_overrides.csv".into(), bad_row).unwrap();
+            let err = super::load_aow_weapon_overrides(table).unwrap_err();
+            assert!(err.contains(field), "{bad_row:?}: {err}");
+        }
+
+        let dup_csv = "aow_id,weapon_id,variant_weapon_type\n\
+                       200,1000,Greatsword\n\
+                       200,1000,\n";
+        let dup_table = CsvTable::from_content("aow_weapon_overrides.csv".into(), dup_csv).unwrap();
+        let dup_err = super::load_aow_weapon_overrides(dup_table).unwrap_err();
+        assert!(
+            dup_err.contains("duplicate AoW weapon override entry aow_id=200 weapon_id=1000"),
+            "{dup_err}"
+        );
+    }
+
+    #[test]
+    fn aow_weapon_overrides_cross_table_validation_fails_closed() {
+        let mut base = synthetic_override_game_data();
+        validate_cross_table_references(&base).expect("empty overrides valid");
+
+        base.aow_weapon_overrides
+            .insert((200, 1000), "Greatsword".into());
+        base.aow_override_weapons.insert(1000);
+        validate_cross_table_references(&base).expect("exact variant override valid");
+
+        let mut generic = synthetic_override_game_data();
+        generic
+            .aow_weapon_overrides
+            .insert((200, 1000), String::new());
+        generic.aow_override_weapons.insert(1000);
+        validate_cross_table_references(&generic).expect("explicit empty generic override valid");
+
+        let mut unknown_ash = synthetic_override_game_data();
+        unknown_ash
+            .aow_weapon_overrides
+            .insert((999, 1000), "Greatsword".into());
+        unknown_ash
+            .aow_weapon_overrides
+            .insert((998, 1000), "Greatsword".into());
+        unknown_ash.aow_override_weapons.insert(1000);
+        let err = validate_cross_table_references(&unknown_ash).unwrap_err();
+        assert!(
+            err.contains("aow_weapon_overrides.csv references unknown aow_id 998"),
+            "{err}"
+        );
+
+        let mut unknown_weapon = synthetic_override_game_data();
+        unknown_weapon
+            .aow_weapon_overrides
+            .insert((200, 9999), "Greatsword".into());
+        unknown_weapon.aow_override_weapons.insert(9999);
+        let err = validate_cross_table_references(&unknown_weapon).unwrap_err();
+        assert!(
+            err.contains("aow_weapon_overrides.csv references unknown weapon_id 9999"),
+            "{err}"
+        );
+
+        let mut unknown_variant = synthetic_override_game_data();
+        unknown_variant
+            .aow_weapon_overrides
+            .insert((200, 1000), "Katana".into());
+        unknown_variant.aow_override_weapons.insert(1000);
+        let err = validate_cross_table_references(&unknown_variant).unwrap_err();
+        assert!(
+            err.contains("unknown variant_weapon_type \"Katana\""),
+            "{err}"
+        );
+
+        let mut disabled_aow_damage = synthetic_override_game_data();
+        disabled_aow_damage.capabilities.aow_damage = false;
+        disabled_aow_damage.aow_attack_rows.clear();
+        disabled_aow_damage
+            .aow_weapon_overrides
+            .insert((200, 1000), "Greatsword".into());
+        disabled_aow_damage.aow_override_weapons.insert(1000);
+        let err = validate_cross_table_references(&disabled_aow_damage).unwrap_err();
+        assert!(
+            err.contains("manifest aowDamage=false disagrees with aow_weapon_overrides.csv"),
+            "{err}"
+        );
     }
 }

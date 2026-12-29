@@ -21,13 +21,16 @@ accept a partially promoted snapshot.
 
 ## Snapshot contract
 
-The current storage schema is **6**. It requires fixed attack stance damage in
-`aow_attack_data.csv.poise_base` and `native_skill_attack_data.csv.poise_base`,
-and positive integer contact counts in `aow_route_assignments.csv.hit_count`.
+The current storage schema is **7**. It adds `aow_weapon_overrides.csv` for exact
+per-weapon AoW variant selection (header-only in Vanilla, populated for Convergence
+weapons whose resolved skill hits differ from their weapon type's majority), requires
+fixed attack stance damage in `aow_attack_data.csv.poise_base` and
+`native_skill_attack_data.csv.poise_base`, and requires positive integer contact counts
+in `aow_route_assignments.csv.hit_count`.
 It retains explicit Ash mounting permission
 in `weapons.csv.can_change_aow` and compatible affinity/type lists in `aow.csv`.
 The extractor no longer emits `aow_weapon_compat.csv`; legality is derived from
-those compact fields. Runtime manifests list 12 shared tables. A profile other
+those compact fields. Runtime manifests list 13 shared tables. A profile other
 than Vanilla that declares class budgets also lists `classes.csv`, its
 character-creation class catalog; Vanilla's classes are built into the runtime.
 
@@ -46,7 +49,7 @@ dataset version gains a revision suffix (`-r2`, `-r3`, …); never relabel an ex
 snapshot instead.
 
 Regenerate older snapshots with this extractor. Both runtime and Python validation
-reject schema 5 before attempting to use its incompatible tables. Do not merely
+reject schema 6 and earlier before attempting to use their incompatible tables. Do not merely
 edit an old manifest's version number. Dataset/game versions do not change when
 only the storage contract changes; source hashes remain tied to the original inputs.
 
@@ -255,41 +258,57 @@ follows the chain the game uses:
 1. `SwordArtsParam.swordArtsTypeNew` selects TAE section `a(600 + type)` in the
    anibnd, which WitchyBND unpacks; the extractor reads the 64-bit TAE files itself.
 2. The hks `GetSwordArtsDiffCategory` and the right-hand request choose an animation
-   group, `40000 + 100 * group`, from the weapon's `wepmotionCategory` and
-   `wepmotionOneHandId`. The extractor ports that function and parses its
-   `SwordArtsCategory` table; it stops if the script loses a ported branch. Branches
-   keyed only on a weapon ID, such as Godwyn's Cragblades, apply in script order; an
-   index past the known groups is excluded as `unmapped_arts_index`.
-3. Each AttackBehavior (type 1) or BulletBehavior (type 2) event names a judge ID.
+   group, `40000 + 100 * group`, from the weapon's `wepmotionCategory`,
+   `wepmotionOneHandId`, and resident `SpEffect` overrides. The extractor ports that
+   function and parses its `SwordArtsCategory` table; it stops if the script loses a
+   ported branch. Branches keyed only on a weapon ID, such as Godwyn's Cragblades,
+   apply in script order; an index past the known groups is excluded as
+   `unmapped_arts_index`.
+3. Each AttackBehavior (type 1), BulletBehavior (type 2), or eligible PC behavior
+   event (type 307 attack sub-kinds) names a judge ID.
    Judge `J` reads `BehaviorParam_PC` row
    `max(J / 1000, 1) * 100000000 + variation * 1000 + J % 1000`, trying the weapon's
    `behaviorVariationId`, then its hundreds base, then `0`.
 4. That row's `refType` 0 names an `AtkParam_Pc` row; `refType` 1 names a bullet,
    whose `atkId_Bullet` adds a hit, as does each distinct attack along its
-   `HitBulletID` and `intervalCreateBulletId` successors.
+   `HitBulletID` and `intervalCreateBulletId` successors. Bullet effect joins stay
+   scoped to the specific bullet IDs each hit spawns so shared `atkId_Bullet` rows do
+   not pull in unrelated SpEffects.
 
-Slots 5-9 of each ten are Lacking FP versions. A TAE SpEffect `100052` or `100053`
-opens the hks combo request that plays slot 10 or 20, so routes follow those
-chains; every other full-FP animation with a payload is its own route. Each route
-counts every hit once.
+Slots 5-9 of each ten are Lacking FP versions. TAE SpEffect combo flags (`100050`
+through `100055`, `100287`, and charge cancels `100285`/`100286`) drive follow-up
+chains and R1/R2 exits, and hold/stance loops emit bounded one-loop routes; every
+other full-FP animation with a payload is its own route. Independent homing-phalanx
+bullets (multiple shoots, zero angle interval, follow mode, infinite life, positive
+homing angle, and no shared hit list) record `hit_count = numShoot`; every other hit
+counts once per animation.
 
-AoW rows can only vary by weapon type. The hits most mountable weapons resolve
-become the untyped rows, and a weapon type whose own majority differs gets rows
-named after it. Each weapon that still differs is listed in
-`skill_animation_exclusions.csv` as `weapon_unlike_its_type_rows`. A native skill gets per-weapon rows whenever the
-rows selected for that weapon would resolve differently. That file also lists every
-hit left out: behaviors with no row
-(bow skills resolve through the equipped arrow's variation), missing attack rows,
-and skills with no behavior events. Hold loops and the remaining hks branches keyed on
-SpEffects or combined conditions are not modeled.
+The hits most mountable weapons resolve become the untyped AoW rows, and a weapon type
+whose own majority differs gets rows named after it. Any mountable weapon whose hits
+still differ from its type's majority reuses an identical registered variant when one
+exists, or receives a deterministic `override:...` variant mapped in
+`aow_weapon_overrides.csv` rather than falling back to its type's rows. A native skill
+gets per-weapon rows only when no AoW or weapon-override entry already supplies its
+exact hits. `skill_animation_exclusions.csv` lists every hit left out: behaviors with
+no row (bow skills resolve through the equipped arrow's variation), missing attack
+rows, and skills with no behavior or SpEffect events.
+
+Transferable persistent weapon-buff roots for Convergence live in
+`aow_persistent_effect_roots_convergence.csv`, with `SpEffectParam.txt` supplying
+effect display names. Acyclic link chains whose root is either a timed HP-burn
+effect (`isHpBurnEffect` with positive duration and interval and no
+`replaceSpEffectId`) or a plain marker, and whose link children carry no HP change,
+direct damage, status buildup, `behaviorId`, or stat/damage/defense/guard/poise/resistance
+modifiers, classify as `visual_or_non_gameplay` instead of blocking skill ranking.
 
 Three kinds of hit come from outside the skill's own animations. Bullets spawned by
-`intervalCreateBulletId` count once, and a volley of one bullet attack counts once per
-animation, as the Vanilla workbook lists them. War Cry, Barbaric Roar and Shield Strike
-play moves from the weapon's own section `a(wepmotionCategory)`, which also supplies each
+`intervalCreateBulletId` count once, and an overlapping volley counts once per
+animation, as the Vanilla workbook lists them. War Cry, Barbaric Roar, Shield Strike,
+and weapon-buffed heavy skills play moves from the weapon's own section
+`a(wepmotionCategory)` (or `a852` for Golden Tempering), which also supplies each
 weapon's ten normal moves for the `weapons.csv` poise columns; `base_poise` is
-`saWeaponDamage`. Carian Retaliation's parry fires behavior 2140 from an SpEffect. A skill
-of type 255 ("No Skill") has no hits.
+`saWeaponDamage`. Carian Retaliation's parry fires behavior 2140 from an SpEffect. A
+skill of type 255 ("No Skill") has no hits.
 
 `compare_skill_animations.py` compares damaging attacks, route hit counts and normal-move
 poise with the Vanilla workbook, running the extractor on Vanilla's regulation through the
