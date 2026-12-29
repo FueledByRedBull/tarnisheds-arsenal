@@ -10,7 +10,9 @@ use num_bigint::{BigInt, BigUint};
 use num_integer::Integer;
 use num_traits::{One, Signed, Zero};
 
+#[cfg(test)]
 use crate::math::ScalarAowRoute;
+use crate::math::ScalarRouteRef;
 use crate::math::correction::{Correction, SkillTerm};
 use crate::math::exact::rational;
 use crate::math::exact_value::ExactRational;
@@ -622,10 +624,10 @@ fn compute_override_factor_q56(
 /// Returns `None` on overflow, negative/non-finite coefficients, or missing table entries,
 /// allowing callers to fall back to `exact_scalar_route_upper_bound`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn fast_scalar_route_box_bound(
+pub(crate) fn fast_scalar_route_box_bound<'r, 'd: 'r>(
     weapon: &Weapon,
     upgrade: u8,
-    route: &ScalarAowRoute<'_>,
+    route: impl Into<ScalarRouteRef<'r, 'd>>,
     data: &GameData,
     raw_mins: [u16; COMBAT_STAT_COUNT],
     raw_maxs: [u16; COMBAT_STAT_COUNT],
@@ -637,6 +639,7 @@ pub(crate) fn fast_scalar_route_box_bound(
     need_full: bool,
     cache: &mut FastRouteBoundCache,
 ) -> Option<ScaledRouteBound> {
+    let route = route.into();
     if !world_multiplier.is_finite() || world_multiplier < 0.0 {
         return None;
     }
@@ -676,7 +679,7 @@ pub(crate) fn fast_scalar_route_box_bound(
         }
     };
 
-    for hit in &route.hits {
+    for hit in route.iter_hits() {
         let mut hit_q48 = 0_u128;
         for damage_type in DamageType::ALL {
             let damage_idx = damage_type.as_index();
@@ -1246,8 +1249,8 @@ fn solve_uch_from_tables(
 ///
 /// Returns `None` on overflow, invalid coefficients/curves, or infeasible budget.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn uch_route_upper_bound(
-    route: &ScalarAowRoute<'_>,
+pub(crate) fn uch_route_upper_bound<'r, 'd: 'r>(
+    route: impl Into<ScalarRouteRef<'r, 'd>>,
     weapon: &Weapon,
     upgrade: u8,
     data: &GameData,
@@ -1260,6 +1263,7 @@ pub(crate) fn uch_route_upper_bound(
     first_hit: bool,
     world_multiplier: f32,
 ) -> Option<ScaledBound> {
+    let route = route.into();
     if !world_multiplier.is_finite() || world_multiplier < 0.0 || p_min > p_max {
         return None;
     }
@@ -1269,7 +1273,7 @@ pub(crate) fn uch_route_upper_bound(
             return None;
         }
     }
-    if route.hits.is_empty() || world_multiplier == 0.0 {
+    if route.is_empty() || world_multiplier == 0.0 {
         return Some(ScaledBound::ZERO);
     }
 
@@ -1286,7 +1290,7 @@ pub(crate) fn uch_route_upper_bound(
     let unscaled_q56 = if first_hit {
         let mut best_q56 = 0_i128;
         let mut any_seen = false;
-        for hit in &route.hits {
+        for hit in route.iter_hits() {
             let mut b0 = 0_i128;
             let mut y = [[0_i128; 100]; COMBAT_STAT_COUNT];
             let (can_be_pos, provably_pos) = accumulate_route_hit(
@@ -1321,7 +1325,7 @@ pub(crate) fn uch_route_upper_bound(
     } else {
         let mut b0 = 0_i128;
         let mut y = [[0_i128; 100]; COMBAT_STAT_COUNT];
-        for hit in &route.hits {
+        for hit in route.iter_hits() {
             accumulate_route_hit(
                 weapon,
                 hit.row,

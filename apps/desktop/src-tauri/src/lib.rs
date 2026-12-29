@@ -1042,6 +1042,7 @@ impl AppState {
                 scope.spawn(move || {
                     let (data, manifest) = load_profile(profile_id)?;
                     let catalog_index = commands::data::CatalogIndex::build(&data);
+                    data.warm_search_index();
                     let profile = Arc::new(ProfileData {
                         data: Arc::new(data),
                         catalog_index: Arc::new(catalog_index),

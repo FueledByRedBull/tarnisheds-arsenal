@@ -496,4 +496,655 @@ theorem inactive_completion_preserves_opt {N : Nat} (b : Bounds) (active : StatI
     right
     exact Or.inr ⟨hM, hlt⟩
 
+/-! ## 6. Closed-form inclusion-exclusion counting (`optimizer/counting.rs`) -/
+
+/-- Exact binomial coefficient `C(n, k)` (Pascal recurrence, `Init`-only). -/
+def binom : Nat → Nat → Nat
+  | _, 0 => 1
+  | 0, _ + 1 => 0
+  | n + 1, k + 1 => binom n k + binom n (k + 1)
+
+theorem binom_eq_zero_of_lt {n k : Nat} (h : n < k) : binom n k = 0 := by
+  induction n generalizing k with
+  | zero =>
+    cases k with
+    | zero => omega
+    | succ _ => rfl
+  | succ n ih =>
+    cases k with
+    | zero => omega
+    | succ k' =>
+      simp only [binom]
+      rw [ih (by omega), ih (by omega)]
+
+theorem binom_self (n : Nat) : binom n n = 1 := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    simp only [binom, ih, binom_eq_zero_of_lt (Nat.lt_succ_self n)]
+
+/-- Hockey-stick identity: `∑_{k=0}^{n} C(k + m, m) = C(n + m + 1, m + 1)`. -/
+theorem binomial_prefix_sum (n m : Nat) :
+    ((List.range (n + 1)).map (fun k => binom (k + m) m)).sum =
+      binom (n + m + 1) (m + 1) := by
+  induction n with
+  | zero =>
+    simp [binom_self]
+  | succ n ih =>
+    rw [List.range_succ, List.map_append, List.sum_append,
+      List.map_singleton, List.sum_singleton, ih]
+    have h1 : n + 1 + m + 1 = (n + m + 1) + 1 := by omega
+    have h2 : n + 1 + m = n + m + 1 := by omega
+    rw [h1, h2]
+    have hp : binom ((n + m + 1) + 1) (m + 1) =
+        binom (n + m + 1) m + binom (n + m + 1) (m + 1) := rfl
+    rw [hp]
+    omega
+
+/-- Signed binomial coefficient matching `counting.rs::binom_le5`: `0` when `n < k`. -/
+def binomInt (n : Int) (k : Nat) : Int :=
+  if n < (k : Int) then 0 else (binom n.toNat k : Int)
+
+/-- Number of tuples `x` with `0 ≤ x_i ≤ c_i` and `∑ x_i = p`. -/
+def exactCount : List Nat → Nat → Nat
+  | [], p => if p = 0 then 1 else 0
+  | c :: rest, p =>
+    ((List.range (min c p + 1)).map (fun x => exactCount rest (p - x))).sum
+
+/-- Cumulative count of tuples `x` with `0 ≤ x_i ≤ c_i` and `∑ x_i ≤ t`. -/
+def boundedCount : List Nat → Nat → Nat
+  | [], _ => 1
+  | c :: rest, t =>
+    ((List.range (min c t + 1)).map (fun x => boundedCount rest (t - x))).sum
+
+/-- Recursive alternating subset sum
+    `∑_{S ⊆ caps} (-1)^|S| * C(t - ∑_{i∈S}(c_i + 1) + k, k)`. -/
+def inclExclAux (k : Nat) : List Nat → Int → Int
+  | [], t => binomInt (t + (k : Int)) k
+  | c :: rest, t =>
+    inclExclAux k rest t - inclExclAux k rest (t - ((c + 1) : Int))
+
+/-- Closed-form inclusion-exclusion count for `caps` and upper bound `t`. -/
+def inclExclCount (caps : List Nat) (t : Nat) : Int :=
+  inclExclAux caps.length caps (t : Int)
+
+/-- Explicit bitmask alternating subset sum mirroring `counting.rs::cumulative`. -/
+def inclExclMaskAux (k : Nat) (caps : List Nat) (t : Int) : Int :=
+  ((List.range (2 ^ caps.length)).map (fun mask =>
+    let excess := ((List.range caps.length).map (fun i =>
+      if (mask / 2 ^ i) % 2 = 1 then caps.getD i 0 + 1 else 0)).sum
+    let ones := ((List.range caps.length).map (fun i =>
+      if (mask / 2 ^ i) % 2 = 1 then 1 else 0)).sum
+    (if ones % 2 = 0 then (1 : Int) else -1) *
+      binomInt (t - (excess : Int) + (k : Int)) k)).sum
+
+/-- Bitmask inclusion-exclusion count for `caps` and upper bound `t`. -/
+def inclExclMaskCount (caps : List Nat) (t : Nat) : Int :=
+  inclExclMaskAux caps.length caps (t : Int)
+
+private theorem listSumInt_sub (xs : List Nat) (f g : Nat → Int) :
+    (xs.map (fun x => f x - g x)).sum = (xs.map f).sum - (xs.map g).sum := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.map_cons, List.sum_cons, ih]
+    omega
+
+private theorem listSumNat_cast (xs : List Nat) (f : Nat → Nat) :
+    ((xs.map f).sum : Int) = (xs.map (fun x => (f x : Int))).sum := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.map_cons, List.sum_cons, Int.natCast_add, ih]
+
+private theorem listSumNat_eq_zero (xs : List Nat) (f : Nat → Nat)
+    (h : ∀ x ∈ xs, f x = 0) :
+    (xs.map f).sum = 0 := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.map_cons, List.sum_cons]
+    rw [h x (by simp), ih (fun y hy => h y (by simp [hy]))]
+
+private theorem listSumInt_eq_zero (xs : List Nat) (f : Nat → Int)
+    (h : ∀ x ∈ xs, f x = 0) :
+    (xs.map f).sum = 0 := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.map_cons, List.sum_cons]
+    rw [h x (by simp), ih (fun y hy => h y (by simp [hy]))]
+    simp
+
+private theorem listSumNat_range_reverse (n : Nat) (f : Nat → Nat) :
+    ((List.range (n + 1)).map (fun x => f (n - x))).sum =
+      ((List.range (n + 1)).map f).sum := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    have h1 :
+        ((List.range (n + 2)).map (fun x => f (n + 1 - x))).sum =
+        f (n + 1) + ((List.range (n + 1)).map (fun x => f (n - x))).sum := by
+      rw [List.range_succ_eq_map, List.map_cons, List.sum_cons]
+      simp only [Nat.sub_zero, List.map_map]
+      congr 1
+      congr 1
+      apply List.map_congr_left
+      intro x _
+      show f (n + 1 - (x + 1)) = f (n - x)
+      congr 1
+      omega
+    rw [h1, ih, List.range_succ (n := n + 1), List.map_append, List.sum_append,
+      List.map_singleton, List.sum_singleton]
+    omega
+
+private theorem listSumNat_range_split (n k : Nat) (h : k ≤ n) (f : Nat → Nat) :
+    ((List.range (n + 1)).map f).sum =
+      ((List.range (k + 1)).map f).sum +
+      ((List.range (n - k)).map (fun j => f (k + 1 + j))).sum := by
+  have hrange : List.range (n + 1) =
+      List.range (k + 1) ++ (List.range (n - k)).map (fun j => k + 1 + j) := by
+    have hlen : n + 1 = (k + 1) + (n - k) := by omega
+    rw [hlen, List.range_add]
+  rw [hrange, List.map_append, List.sum_append, List.map_map]
+  rfl
+
+private theorem listSumInt_range_shift_zero (t d : Nat) (f : Int → Int)
+    (hneg : ∀ z : Int, z < 0 → f z = 0) :
+    ((List.range (t + 1)).map (fun (u : Nat) => f ((u : Int) - (d : Int)))).sum =
+      if (t : Int) - (d : Int) < 0 then 0
+      else ((List.range (((t : Int) - (d : Int)).toNat + 1)).map (fun (v : Nat) => f (v : Int))).sum := by
+  split
+  · rename_i hlt
+    exact listSumInt_eq_zero (List.range (t + 1)) (fun (u : Nat) => f ((u : Int) - (d : Int)))
+      (fun u hu => hneg _ (by have := List.mem_range.mp hu; omega))
+  · rename_i hge
+    have hd_le : d ≤ t := by omega
+    have htoNat : ((t : Int) - (d : Int)).toNat = t - d := by omega
+    rw [htoNat]
+    have hrange : List.range (t + 1) =
+        List.range d ++ (List.range (t - d + 1)).map (fun v => d + v) := by
+      have hlen : t + 1 = d + (t - d + 1) := by omega
+      rw [hlen, List.range_add]
+    rw [hrange, List.map_append, List.sum_append, List.map_map]
+    have hzero : ((List.range d).map (fun (u : Nat) => f ((u : Int) - (d : Int)))).sum = 0 :=
+      listSumInt_eq_zero (List.range d) (fun (u : Nat) => f ((u : Int) - (d : Int)))
+        (fun u hu => hneg _ (by have := List.mem_range.mp hu; omega))
+    rw [hzero, Int.zero_add]
+    congr 1
+    apply List.map_congr_left
+    intro v _
+    show f (((d + v : Nat) : Int) - (d : Int)) = f (v : Int)
+    congr 1
+    omega
+
+theorem inclExclAux_eq_zero_of_neg (k : Nat) (caps : List Nat) {t : Int} (ht : t < 0) :
+    inclExclAux k caps t = 0 := by
+  induction caps generalizing t with
+  | nil =>
+    simp only [inclExclAux, binomInt]
+    split
+    · rfl
+    · omega
+  | cons c rest ih =>
+    simp only [inclExclAux]
+    rw [ih ht, ih (by omega)]
+    simp
+
+theorem inclExclAux_prefix_sum (k : Nat) (caps : List Nat) (t : Int) :
+    (if t < 0 then (0 : Int)
+     else ((List.range (t.toNat + 1)).map (fun (u : Nat) => inclExclAux k caps (u : Int))).sum) =
+      inclExclAux (k + 1) caps t := by
+  induction caps generalizing t with
+  | nil =>
+    split
+    · rename_i hlt
+      simp only [inclExclAux, binomInt]
+      split
+      · rfl
+      · omega
+    · rename_i hge
+      simp only [inclExclAux, binomInt]
+      have hmap :
+          ((List.range (t.toNat + 1)).map (fun (u : Nat) =>
+            if (u : Int) + (k : Int) < (k : Int) then (0 : Int)
+            else (binom ((u : Int) + (k : Int)).toNat k : Int))).sum =
+          (((List.range (t.toNat + 1)).map (fun (u : Nat) => binom (u + k) k)).sum : Int) := by
+        rw [listSumNat_cast]
+        congr 1
+        apply List.map_congr_left
+        intro u _
+        have hnotlt : ¬((u : Int) + (k : Int) < (k : Int)) := by omega
+        simp only [hnotlt, ↓reduceIte]
+        have heq : ((u : Int) + (k : Int)).toNat = u + k := by omega
+        rw [heq]
+      rw [hmap, binomial_prefix_sum t.toNat k]
+      have hnotlt2 : ¬(t + ((k + 1 : Nat) : Int) < ((k + 1 : Nat) : Int)) := by omega
+      simp only [hnotlt2, ↓reduceIte]
+      have heq2 : (t + ((k + 1 : Nat) : Int)).toNat = t.toNat + k + 1 := by omega
+      rw [heq2]
+  | cons c rest ih =>
+    by_cases ht : t < 0
+    · simp only [ht, ↓reduceIte]
+      exact (inclExclAux_eq_zero_of_neg (k + 1) (c :: rest) ht).symm
+    · simp only [ht, ↓reduceIte, inclExclAux]
+      rw [listSumInt_sub]
+      have h1 := ih t
+      simp only [ht, ↓reduceIte] at h1
+      rw [h1]
+      have h2 := listSumInt_range_shift_zero t.toNat (c + 1)
+        (fun z => inclExclAux k rest z)
+        (fun _ hz => inclExclAux_eq_zero_of_neg k rest hz)
+      have hshift_eq : (t.toNat : Int) - ((c + 1 : Nat) : Int) = t - ((c + 1 : Nat) : Int) := by
+        omega
+      rw [hshift_eq] at h2
+      have hc_eq : ((c : Int) + 1) = ((c + 1 : Nat) : Int) := by omega
+      have hsub_u :
+          ((List.range (t.toNat + 1)).map (fun (u : Nat) => inclExclAux k rest ((u : Int) - ((c : Int) + 1)))).sum =
+          ((List.range (t.toNat + 1)).map (fun (u : Nat) => inclExclAux k rest ((u : Int) - ((c + 1 : Nat) : Int)))).sum :=
+        rfl
+      rw [hsub_u, h2, hc_eq, ih (t - ((c + 1 : Nat) : Int))]
+
+private theorem listSumInt_range_double (m : Nat) (f : Nat → Int) :
+    ((List.range (2 * m)).map f).sum =
+      ((List.range m).map (fun q => f (2 * q) + f (2 * q + 1))).sum := by
+  induction m with
+  | zero => simp
+  | succ m ih =>
+    have hlen : 2 * (m + 1) = 2 * m + 1 + 1 := by omega
+    rw [hlen, List.range_succ, List.range_succ,
+      List.map_append, List.sum_append, List.map_append, List.sum_append,
+      List.map_singleton, List.sum_singleton, List.map_singleton, List.sum_singleton, ih,
+      List.range_succ, List.map_append, List.sum_append, List.map_singleton, List.sum_singleton]
+    omega
+
+private theorem listSumInt_range_add (xs : List Nat) (f g : Nat → Int) :
+    (xs.map (fun x => f x + g x)).sum = (xs.map f).sum + (xs.map g).sum := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.map_cons, List.sum_cons, ih]
+    omega
+
+private theorem listSumInt_range_neg (xs : List Nat) (f : Nat → Int) :
+    (xs.map (fun x => -f x)).sum = -(xs.map f).sum := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.map_cons, List.sum_cons, ih]
+    omega
+
+private theorem mask_even_excess (c : Nat) (rest : List Nat) (q : Nat) :
+    ((List.range (rest.length + 1)).map (fun i =>
+      if ((2 * q) / 2 ^ i) % 2 = 1 then (c :: rest).getD i 0 + 1 else 0)).sum =
+    ((List.range rest.length).map (fun i =>
+      if (q / 2 ^ i) % 2 = 1 then rest.getD i 0 + 1 else 0)).sum := by
+  rw [List.range_succ_eq_map, List.map_cons, List.sum_cons]
+  have h0 : ((2 * q) / 2 ^ 0) % 2 = 0 := by rw [Nat.pow_zero, Nat.div_one]; omega
+  rw [h0]
+  simp only [Nat.zero_ne_one, ↓reduceIte, Nat.zero_add, List.map_map]
+  congr 1
+  apply List.map_congr_left
+  intro i _
+  show (if (2 * q / 2 ^ (i + 1)) % 2 = 1 then (c :: rest).getD (i + 1) 0 + 1 else 0) =
+       (if (q / 2 ^ i) % 2 = 1 then rest.getD i 0 + 1 else 0)
+  have hdiv : 2 * q / 2 ^ (i + 1) = q / 2 ^ i := by
+    rw [Nat.pow_succ, Nat.mul_comm (2 ^ i) 2, Nat.mul_div_mul_left _ _ (by omega)]
+  rw [hdiv]; rfl
+
+private theorem mask_even_ones (rest : List Nat) (q : Nat) :
+    ((List.range (rest.length + 1)).map (fun i =>
+      if ((2 * q) / 2 ^ i) % 2 = 1 then 1 else 0)).sum =
+    ((List.range rest.length).map (fun i =>
+      if (q / 2 ^ i) % 2 = 1 then 1 else 0)).sum := by
+  rw [List.range_succ_eq_map, List.map_cons, List.sum_cons]
+  have h0 : ((2 * q) / 2 ^ 0) % 2 = 0 := by rw [Nat.pow_zero, Nat.div_one]; omega
+  rw [h0]
+  simp only [Nat.zero_ne_one, ↓reduceIte, Nat.zero_add, List.map_map]
+  congr 1
+  apply List.map_congr_left
+  intro i _
+  show (if (2 * q / 2 ^ (i + 1)) % 2 = 1 then 1 else 0) =
+       (if (q / 2 ^ i) % 2 = 1 then 1 else 0)
+  have hdiv : 2 * q / 2 ^ (i + 1) = q / 2 ^ i := by
+    rw [Nat.pow_succ, Nat.mul_comm (2 ^ i) 2, Nat.mul_div_mul_left _ _ (by omega)]
+  rw [hdiv]
+
+private theorem mask_odd_excess (c : Nat) (rest : List Nat) (q : Nat) :
+    ((List.range (rest.length + 1)).map (fun i =>
+      if ((2 * q + 1) / 2 ^ i) % 2 = 1 then (c :: rest).getD i 0 + 1 else 0)).sum =
+    (c + 1) + ((List.range rest.length).map (fun i =>
+      if (q / 2 ^ i) % 2 = 1 then rest.getD i 0 + 1 else 0)).sum := by
+  rw [List.range_succ_eq_map, List.map_cons, List.sum_cons]
+  have h0 : ((2 * q + 1) / 2 ^ 0) % 2 = 1 := by rw [Nat.pow_zero, Nat.div_one]; omega
+  rw [h0]
+  simp only [↓reduceIte, List.getD_cons_zero, List.map_map]
+  congr 1
+  congr 1
+  apply List.map_congr_left
+  intro i _
+  show (if ((2 * q + 1) / 2 ^ (i + 1)) % 2 = 1 then (c :: rest).getD (i + 1) 0 + 1 else 0) =
+       (if (q / 2 ^ i) % 2 = 1 then rest.getD i 0 + 1 else 0)
+  have hdiv : (2 * q + 1) / 2 ^ (i + 1) = q / 2 ^ i := by
+    rw [Nat.pow_succ, Nat.mul_comm (2 ^ i) 2, ← Nat.div_div_eq_div_mul]
+    congr 1
+    omega
+  rw [hdiv]; rfl
+
+private theorem mask_odd_ones (rest : List Nat) (q : Nat) :
+    ((List.range (rest.length + 1)).map (fun i =>
+      if ((2 * q + 1) / 2 ^ i) % 2 = 1 then 1 else 0)).sum =
+    1 + ((List.range rest.length).map (fun i =>
+      if (q / 2 ^ i) % 2 = 1 then 1 else 0)).sum := by
+  rw [List.range_succ_eq_map, List.map_cons, List.sum_cons]
+  have h0 : ((2 * q + 1) / 2 ^ 0) % 2 = 1 := by rw [Nat.pow_zero, Nat.div_one]; omega
+  rw [h0]
+  simp only [↓reduceIte, List.map_map]
+  congr 1
+  congr 1
+  apply List.map_congr_left
+  intro i _
+  show (if ((2 * q + 1) / 2 ^ (i + 1)) % 2 = 1 then 1 else 0) =
+       (if (q / 2 ^ i) % 2 = 1 then 1 else 0)
+  have hdiv : (2 * q + 1) / 2 ^ (i + 1) = q / 2 ^ i := by
+    rw [Nat.pow_succ, Nat.mul_comm (2 ^ i) 2, ← Nat.div_div_eq_div_mul]
+    congr 1
+    omega
+  rw [hdiv]
+
+private theorem sign_flip_mul (ones : Nat) (v : Int) :
+    (if (1 + ones) % 2 = 0 then (1 : Int) else -1) * v =
+      -((if ones % 2 = 0 then (1 : Int) else -1) * v) := by
+  by_cases hp : ones % 2 = 0
+  · have hp1 : (1 + ones) % 2 ≠ 0 := by omega
+    simp [hp, hp1]
+  · have hp1 : (1 + ones) % 2 = 0 := by omega
+    simp [hp, hp1]
+
+/-- The recursive alternating subset sum equals the explicit bitmask sum
+    used in `counting.rs::cumulative`. -/
+theorem inclExclAux_eq_maskAux (k : Nat) (caps : List Nat) (t : Int) :
+    inclExclAux k caps t = inclExclMaskAux k caps t := by
+  induction caps generalizing t with
+  | nil =>
+    simp [inclExclAux, inclExclMaskAux]
+  | cons c rest ih =>
+    simp only [inclExclAux, inclExclMaskAux, List.length_cons]
+    have hpow : 2 ^ (rest.length + 1) = 2 * 2 ^ rest.length := by
+      rw [Nat.pow_succ]; omega
+    rw [hpow, listSumInt_range_double, listSumInt_range_add]
+    have hmap1 :
+        ((List.range (2 ^ rest.length)).map (fun q =>
+          (if ((List.range (rest.length + 1)).map (fun i =>
+              if ((2 * q) / 2 ^ i) % 2 = 1 then 1 else 0)).sum % 2 = 0
+            then (1 : Int) else -1) *
+            binomInt (t - (((List.range (rest.length + 1)).map (fun i =>
+              if ((2 * q) / 2 ^ i) % 2 = 1 then (c :: rest).getD i 0 + 1 else 0)).sum : Int)
+              + (k : Int)) k)).sum =
+        ((List.range (2 ^ rest.length)).map (fun q =>
+          (if ((List.range rest.length).map (fun i =>
+              if (q / 2 ^ i) % 2 = 1 then 1 else 0)).sum % 2 = 0
+            then (1 : Int) else -1) *
+            binomInt (t - (((List.range rest.length).map (fun i =>
+              if (q / 2 ^ i) % 2 = 1 then rest.getD i 0 + 1 else 0)).sum : Int)
+              + (k : Int)) k)).sum := by
+      congr 1
+      apply List.map_congr_left
+      intro q _
+      rw [mask_even_excess c rest q, mask_even_ones rest q]
+    have hmap2 :
+        ((List.range (2 ^ rest.length)).map (fun q =>
+          (if ((List.range (rest.length + 1)).map (fun i =>
+              if ((2 * q + 1) / 2 ^ i) % 2 = 1 then 1 else 0)).sum % 2 = 0
+            then (1 : Int) else -1) *
+            binomInt (t - (((List.range (rest.length + 1)).map (fun i =>
+              if ((2 * q + 1) / 2 ^ i) % 2 = 1 then (c :: rest).getD i 0 + 1 else 0)).sum : Int)
+              + (k : Int)) k)).sum =
+        -((List.range (2 ^ rest.length)).map (fun q =>
+          (if ((List.range rest.length).map (fun i =>
+              if (q / 2 ^ i) % 2 = 1 then 1 else 0)).sum % 2 = 0
+            then (1 : Int) else -1) *
+            binomInt ((t - ((c + 1 : Nat) : Int)) - (((List.range rest.length).map (fun i =>
+              if (q / 2 ^ i) % 2 = 1 then rest.getD i 0 + 1 else 0)).sum : Int)
+              + (k : Int)) k)).sum := by
+      rw [← listSumInt_range_neg]
+      congr 1
+      apply List.map_congr_left
+      intro q _
+      rw [mask_odd_excess c rest q, mask_odd_ones rest q, sign_flip_mul]
+      congr 2
+      congr 1
+      omega
+    rw [hmap1, hmap2]
+    have ih1 := ih t
+    have ih2 := ih (t - ((c + 1 : Nat) : Int))
+    simp only [inclExclMaskAux] at ih1 ih2
+    have hsub : t - ((c : Int) + 1) = t - ((c + 1 : Nat) : Int) := by omega
+    rw [hsub, ih1, ih2]
+    omega
+
+theorem inclExclCount_eq_maskCount (caps : List Nat) (t : Nat) :
+    inclExclCount caps t = inclExclMaskCount caps t :=
+  inclExclAux_eq_maskAux caps.length caps (t : Int)
+
+/-- Main inclusion-exclusion theorem: the cumulative DP count equals the
+    closed-form alternating subset sum. -/
+theorem count_relevant_distributions_inclusion_exclusion (caps : List Nat) (t : Nat) :
+    (boundedCount caps t : Int) = inclExclCount caps t := by
+  induction caps generalizing t with
+  | nil =>
+    simp [boundedCount, inclExclCount, inclExclAux, binomInt, binom]
+  | cons c rest ih =>
+    simp only [boundedCount, inclExclCount, List.length_cons, inclExclAux]
+    have hsplit :
+        (((List.range (min c t + 1)).map (fun x => boundedCount rest (t - x))).sum : Int) =
+        (((List.range (t + 1)).map (fun x => boundedCount rest (t - x))).sum : Int) -
+        (if c + 1 ≤ t then
+          (((List.range (t - (c + 1) + 1)).map (fun j =>
+            boundedCount rest (t - (c + 1) - j))).sum : Int)
+         else 0) := by
+      by_cases hle : c + 1 ≤ t
+      · have hmin : min c t = c := by omega
+        rw [hmin]
+        simp only [hle, ↓reduceIte]
+        have hs := listSumNat_range_split t c (by omega) (fun x => boundedCount rest (t - x))
+        have htail :
+            ((List.range (t - c)).map (fun j => boundedCount rest (t - (c + 1 + j)))).sum =
+            ((List.range (t - (c + 1) + 1)).map (fun j =>
+              boundedCount rest (t - (c + 1) - j))).sum := by
+          have hlen : t - c = t - (c + 1) + 1 := by omega
+          rw [hlen]
+          congr 1
+          apply List.map_congr_left
+          intro j _
+          congr 1
+          omega
+        rw [htail] at hs
+        omega
+      · have hmin : min c t = t := by omega
+        rw [hmin]
+        simp [hle]
+    rw [hsplit]
+    have hrev1 :
+        ((List.range (t + 1)).map (fun x => boundedCount rest (t - x))).sum =
+        ((List.range (t + 1)).map (fun u => boundedCount rest u)).sum :=
+      listSumNat_range_reverse t (fun u => boundedCount rest u)
+    rw [hrev1, listSumNat_cast]
+    have hcast1 :
+        ((List.range (t + 1)).map (fun (u : Nat) => (boundedCount rest u : Int))).sum =
+        ((List.range (t + 1)).map (fun (u : Nat) => inclExclAux rest.length rest (u : Int))).sum := by
+      congr 1
+      apply List.map_congr_left
+      intro u _
+      exact ih u
+    rw [hcast1]
+    have hp1 := inclExclAux_prefix_sum rest.length rest (t : Int)
+    have ht_nonneg : ¬((t : Int) < 0) := by omega
+    simp only [ht_nonneg, ↓reduceIte] at hp1
+    rw [Int.toNat_natCast] at hp1
+    rw [hp1]
+    congr 1
+    by_cases hle : c + 1 ≤ t
+    · simp only [hle, ↓reduceIte]
+      have hrev2 :
+          ((List.range (t - (c + 1) + 1)).map (fun j =>
+            boundedCount rest (t - (c + 1) - j))).sum =
+          ((List.range (t - (c + 1) + 1)).map (fun u => boundedCount rest u)).sum :=
+        listSumNat_range_reverse (t - (c + 1)) (fun u => boundedCount rest u)
+      rw [hrev2, listSumNat_cast]
+      have hcast2 :
+          ((List.range (t - (c + 1) + 1)).map (fun (u : Nat) => (boundedCount rest u : Int))).sum =
+          ((List.range (t - (c + 1) + 1)).map (fun (u : Nat) =>
+            inclExclAux rest.length rest (u : Int))).sum := by
+        congr 1
+        apply List.map_congr_left
+        intro u _
+        exact ih u
+      rw [hcast2]
+      have hp2 := inclExclAux_prefix_sum rest.length rest ((t : Int) - ((c + 1 : Nat) : Int))
+      have hsub_nonneg : ¬((t : Int) - ((c + 1 : Nat) : Int) < 0) := by omega
+      have hsub_toNat : ((t : Int) - ((c + 1 : Nat) : Int)).toNat = t - (c + 1) := by omega
+      simp only [hsub_nonneg, ↓reduceIte] at hp2
+      rw [hsub_toNat] at hp2
+      have hsub_cast : (t : Int) - ((c : Int) + 1) = (t : Int) - ((c + 1 : Nat) : Int) := by omega
+      rw [hsub_cast]
+      exact hp2
+    · simp only [hle, ↓reduceIte]
+      exact (inclExclAux_eq_zero_of_neg (rest.length + 1) rest (by omega)).symm
+
+private theorem listSumNat_add (xs : List Nat) (a b : Nat → Nat) :
+    (xs.map (fun x => a x + b x)).sum = (xs.map a).sum + (xs.map b).sum := by
+  induction xs with
+  | nil => simp
+  | cons y ys ihy => simp only [List.map_cons, List.sum_cons, ihy]; omega
+
+private theorem listSumNat_swap_triangle (t c : Nat) (f : Nat → Nat → Nat) :
+    ((List.range (min c t + 1)).map (fun x =>
+      ((List.range (t - x + 1)).map (fun q => f x q)).sum)).sum =
+    ((List.range (t + 1)).map (fun p =>
+      ((List.range (min c p + 1)).map (fun x => f x (p - x))).sum)).sum := by
+  induction t with
+  | zero => simp
+  | succ t ih =>
+    have hsplit_rhs :
+        ((List.range (t + 2)).map (fun p =>
+          ((List.range (min c p + 1)).map (fun x => f x (p - x))).sum)).sum =
+        ((List.range (t + 1)).map (fun p =>
+          ((List.range (min c p + 1)).map (fun x => f x (p - x))).sum)).sum +
+        ((List.range (min c (t + 1) + 1)).map (fun x => f x (t + 1 - x))).sum := by
+      rw [List.range_succ, List.map_append, List.sum_append, List.map_singleton, List.sum_singleton]
+    rw [hsplit_rhs, ← ih]
+    by_cases hc : c ≤ t
+    · have hm1 : min c (t + 1) = c := by omega
+      have hm2 : min c t = c := by omega
+      rw [hm1, hm2]
+      have hstep : ∀ x ∈ List.range (c + 1),
+          ((List.range (t + 1 - x + 1)).map (fun q => f x q)).sum =
+          ((List.range (t - x + 1)).map (fun q => f x q)).sum + f x (t + 1 - x) := by
+        intro x hx
+        have hxl : x ≤ c := by have := List.mem_range.mp hx; omega
+        have hlen : t + 1 - x + 1 = (t - x + 1) + 1 := by omega
+        rw [hlen, List.range_succ, List.map_append, List.sum_append,
+          List.map_singleton, List.sum_singleton]
+        congr 2
+        omega
+      rw [← listSumNat_add]
+      congr 1
+      apply List.map_congr_left
+      exact hstep
+    · have hm1 : min c (t + 1) = t + 1 := by omega
+      have hm2 : min c t = t := by omega
+      rw [hm1, hm2]
+      rw [List.range_succ (n := t + 1), List.map_append, List.sum_append,
+        List.map_singleton, List.sum_singleton, List.map_append, List.sum_append,
+        List.map_singleton, List.sum_singleton]
+      have hlast : ((List.range (t + 1 - (t + 1) + 1)).map (fun q => f (t + 1) q)).sum =
+          f (t + 1) 0 := by simp
+      have hsub : t + 1 - (t + 1) = 0 := by omega
+      rw [hlast, hsub]
+      have hstep : ∀ x ∈ List.range (t + 1),
+          ((List.range (t + 1 - x + 1)).map (fun q => f x q)).sum =
+          ((List.range (t - x + 1)).map (fun q => f x q)).sum + f x (t + 1 - x) := by
+        intro x hx
+        have hxl : x ≤ t := by have := List.mem_range.mp hx; omega
+        have hlen : t + 1 - x + 1 = (t - x + 1) + 1 := by omega
+        rw [hlen, List.range_succ, List.map_append, List.sum_append,
+          List.map_singleton, List.sum_singleton]
+        congr 2
+        omega
+      have hprefix :
+          ((List.range (t + 1)).map (fun x =>
+            ((List.range (t + 1 - x + 1)).map (fun q => f x q)).sum)).sum =
+          ((List.range (t + 1)).map (fun x =>
+            ((List.range (t - x + 1)).map (fun q => f x q)).sum)).sum +
+          ((List.range (t + 1)).map (fun x => f x (t + 1 - x))).sum := by
+        rw [← listSumNat_add]
+        congr 1
+        apply List.map_congr_left
+        exact hstep
+      rw [hprefix]
+      omega
+
+theorem boundedCount_eq_sum_exactCount (caps : List Nat) (t : Nat) :
+    boundedCount caps t =
+      ((List.range (t + 1)).map (fun p => exactCount caps p)).sum := by
+  induction caps generalizing t with
+  | nil =>
+    simp only [boundedCount, exactCount]
+    rw [List.range_succ_eq_map, List.map_cons, List.sum_cons]
+    simp only [↓reduceIte, List.map_map]
+    have hzero : ((List.range t).map ((fun p => if p = 0 then 1 else 0) ∘ Nat.succ)).sum = 0 :=
+      listSumNat_eq_zero (List.range t) _ (fun _ _ => rfl)
+    rw [hzero]
+  | cons c rest ih =>
+    simp only [boundedCount, exactCount]
+    have hrewrite :
+        ((List.range (min c t + 1)).map (fun x => boundedCount rest (t - x))).sum =
+        ((List.range (min c t + 1)).map (fun x =>
+          ((List.range (t - x + 1)).map (fun q => exactCount rest q)).sum)).sum := by
+      congr 1
+      apply List.map_congr_left
+      intro x _
+      exact ih (t - x)
+    rw [hrewrite]
+    exact listSumNat_swap_triangle t c (fun _ q => exactCount rest q)
+
+/-- Interval counting theorem: summing `exactCount` across `[pMin, pMax]` equals
+    the difference of cumulative inclusion-exclusion counts. -/
+theorem count_relevant_distributions_interval (caps : List Nat) (pMin pMax : Nat)
+    (h : pMin ≤ pMax) :
+    (((List.range (pMax - pMin + 1)).map (fun d => exactCount caps (pMin + d))).sum : Int) =
+      inclExclCount caps pMax -
+        (if pMin = 0 then 0 else inclExclCount caps (pMin - 1)) := by
+  rw [← count_relevant_distributions_inclusion_exclusion caps pMax]
+  rw [boundedCount_eq_sum_exactCount caps pMax]
+  cases pMin with
+  | zero =>
+    simp
+  | succ k =>
+    simp only [Nat.add_one_ne_zero, ↓reduceIte, Nat.add_sub_cancel]
+    rw [← count_relevant_distributions_inclusion_exclusion caps k]
+    rw [boundedCount_eq_sum_exactCount caps k]
+    have hs := listSumNat_range_split pMax k (by omega) (fun p => exactCount caps p)
+    have htail :
+        ((List.range (pMax - k)).map (fun j => exactCount caps (k + 1 + j))).sum =
+        ((List.range (pMax - (k + 1) + 1)).map (fun d => exactCount caps (k + 1 + d))).sum := by
+      have hlen : pMax - k = pMax - (k + 1) + 1 := by omega
+      rw [hlen]
+    rw [htail] at hs
+    omega
+
+/-- Interval counting theorem directly for the bitmask form used in
+    `counting.rs::cumulative`. -/
+theorem count_relevant_distributions_interval_mask (caps : List Nat) (pMin pMax : Nat)
+    (h : pMin ≤ pMax) :
+    (((List.range (pMax - pMin + 1)).map (fun d => exactCount caps (pMin + d))).sum : Int) =
+      inclExclMaskCount caps pMax -
+        (if pMin = 0 then 0 else inclExclMaskCount caps (pMin - 1)) := by
+  rw [count_relevant_distributions_interval caps pMin pMax h,
+    inclExclCount_eq_maskCount caps pMax]
+  split
+  · rfl
+  · rw [inclExclCount_eq_maskCount caps (pMin - 1)]
+
 end EldenRingOpt

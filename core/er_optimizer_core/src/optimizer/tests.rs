@@ -256,12 +256,11 @@ fn fixed_native_skill_falls_back_to_generic_rows_by_skill_id() {
     assert!(data.native_skill_attack_rows(weapon.weapon_id).is_empty());
 
     let choice = native_skill_choice_for_weapon(weapon, &data).expect("native skill choice");
+    let rows = data.search_index().row_set_rows(choice.row_set_id, &data);
     assert_eq!(choice.skill_name, Some("Carian Grandeur"));
-    assert!(!choice.attack_rows.is_empty());
+    assert!(!rows.is_empty());
     assert!(
-        choice
-            .attack_rows
-            .iter()
+        rows.iter()
             .all(|row| Some(row.aow_id) == weapon.native_skill_id)
     );
 }
@@ -275,12 +274,11 @@ fn unnamed_native_skill_preserves_id_without_inventing_a_name() {
         .find(|weapon| weapon.name == "Velvet Sword of St. Trina")
         .unwrap();
     let choice = native_skill_choice_for_weapon(weapon, &data).unwrap();
+    let rows = data.search_index().row_set_rows(choice.row_set_id, &data);
     assert_eq!(choice.skill_id, weapon.native_skill_id);
     assert!(choice.skill_name.is_none());
     assert!(
-        choice
-            .attack_rows
-            .iter()
+        rows.iter()
             .all(|row| Some(row.aow_id) == weapon.native_skill_id && row.aow_name.is_empty())
     );
 
@@ -613,9 +611,10 @@ fn exact_route_order_uses_exact_primary_and_secondary_metrics() {
         let plan = prepare_search(&request, &data).expect("exact route choice plan");
         let group = plan.groups.first().expect("exact route choice group");
         let prepared = &plan.weapons[group.prepared_idx];
-        let aow_idx = group.aow_indices[0];
+        let aow_idx = plan.group_aow_indices(group)[0];
         let choice = &prepared.aow_choices[aow_idx];
-        let routes = prepare_scalar_aow_routes(&choice.attack_rows, &data)
+        let rows = data.search_index().row_set_rows(choice.row_set_id, &data);
+        let routes = prepare_scalar_aow_routes(&rows, &data)
             .expect("compile exact routes")
             .expect("routes supported");
         let stats = stats_with_combat(request.current_stats, group.search.mins);
@@ -628,7 +627,7 @@ fn exact_route_order_uses_exact_primary_and_secondary_metrics() {
                     prepared,
                     choice,
                     prepared.upgrades[0],
-                    Some(route),
+                    Some(route.into()),
                     &data,
                 )
                 .expect("exact route allocation")
@@ -1016,10 +1015,11 @@ fn shared_primary_frontiers_match_independent_dp_including_all_ties() {
                         let prepared = &plan.weapons[group.prepared_idx];
                         for upgrade in [0, request.standard_max_upgrade] {
                             let mut shared = HashMap::new();
-                            for &index in &group.aow_indices {
+                            for &index in plan.group_aow_indices(group) {
                                 let choice = &prepared.aow_choices[index];
-                                let Some(routes) =
-                                    prepare_scalar_aow_routes(&choice.attack_rows, &data).unwrap()
+                                let rows =
+                                    data.search_index().row_set_rows(choice.row_set_id, &data);
+                                let Some(routes) = prepare_scalar_aow_routes(&rows, &data).unwrap()
                                 else {
                                     continue;
                                 };
@@ -1035,12 +1035,14 @@ fn shared_primary_frontiers_match_independent_dp_including_all_ties() {
                                         &data,
                                         &mut progress,
                                         0,
-                                        0,
+                                        key,
                                         None,
                                     )
                                     .unwrap()
                                 });
-                                for route in std::iter::once(None).chain(routes.iter().map(Some)) {
+                                for route in std::iter::once(None)
+                                    .chain(routes.iter().map(|r| Some(r.into())))
+                                {
                                     let original = best_objective_allocation(
                                         &group.search,
                                         &group.search,
@@ -1118,7 +1120,7 @@ fn grouped_shared_primary_pruning_matches_independent_search() {
             .expect("expected a grouped unit with multiple AoWs");
         let group = &plan.groups[unit.group_idx];
         assert_eq!(result_group_mode(&request), ResultGroupMode::WeaponOnly);
-        assert!(unit.aow_end <= group.aow_indices.len());
+        assert!(unit.aow_end <= plan.group_aow_indices(group).len());
 
         let mut dynamic_progress =
             SerialSearchProgress::new(unit.candidate_count, 0, |_| {}, || true);
@@ -1702,14 +1704,13 @@ fn independent_all_five_oracle_checks_relevance_and_exact_winners() {
                         )
                     });
                     let prepared = &plan.weapons[group.prepared_idx];
-                    let choice = &prepared.aow_choices[group.aow_indices[0]];
-                    let routes = prepare_scalar_aow_routes(&choice.attack_rows, &data)
-                        .unwrap()
-                        .unwrap();
+                    let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0]];
+                    let rows = data.search_index().row_set_rows(choice.row_set_id, &data);
+                    let routes = prepare_scalar_aow_routes(&rows, &data).unwrap().unwrap();
                     let routes: Vec<_> = if routes.is_empty() {
                         vec![None]
                     } else {
-                        routes.iter().map(Some).collect()
+                        routes.iter().map(|r| Some(r.into())).collect()
                     };
                     let search = &group.search;
                     let upgrade = prepared.upgrades[0];
@@ -1747,7 +1748,7 @@ fn independent_all_five_oracle_checks_relevance_and_exact_winners() {
                         let context = format!(
                             "{} {weapon}/{affinity} {objective:?} STR={strength} route={:?}",
                             data.profile_id,
-                            route.map(|r| &r.route_id)
+                            route.map(|r: ScalarRouteRef<'_, '_>| r.route_id())
                         );
                         assert_eq!(
                             pruned.combat, reference.combat,
@@ -1819,7 +1820,7 @@ fn exact_dp_matches_exhaustive_on_the_former_f32_counterexample() {
     let plan = prepare_search(&request, &data).unwrap();
     let group = &plan.groups[0];
     let prepared = &plan.weapons[group.prepared_idx];
-    let choice = &prepared.aow_choices[group.aow_indices[0]];
+    let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0]];
     let evaluate = |combat| {
         evaluate_objective_allocation(combat, &request, prepared, choice, 15, None, &data).unwrap()
     };
@@ -2014,10 +2015,9 @@ fn compiled_routes_preserve_first_hit_and_per_hit_separability() {
             .first()
             .unwrap_or_else(|| panic!("no routes for {weapon}/{aow}"));
         let prepared = &plan.weapons[group.prepared_idx];
-        let choice = &prepared.aow_choices[group.aow_indices[0]];
-        let routes = prepare_scalar_aow_routes(&choice.attack_rows, &data)
-            .unwrap()
-            .unwrap();
+        let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0]];
+        let rows = data.search_index().row_set_rows(choice.row_set_id, &data);
+        let routes = prepare_scalar_aow_routes(&rows, &data).unwrap().unwrap();
         assert!(!routes.is_empty(), "{weapon}/{aow}");
         for upgrade in [0, prepared.upgrades[0]] {
             for two_handing in [false, true] {
@@ -2026,7 +2026,7 @@ fn compiled_routes_preserve_first_hit_and_per_hit_separability() {
                     let stats = stats_with_combat(request.current_stats, combat);
                     calculate_aow_routes(
                         prepared.weapon,
-                        &choice.attack_rows,
+                        &rows,
                         upgrade,
                         &stats,
                         effective_str_for_weapon(&request, prepared.weapon, stats.str),
@@ -2151,25 +2151,17 @@ fn compiled_first_hit_skips_zero_damage_activation() {
     let plan = prepare_search(&request, &data).unwrap();
     let group = &plan.groups[0];
     let prepared = &plan.weapons[group.prepared_idx];
-    let choice = &prepared.aow_choices[group.aow_indices[0]];
-    let routes = prepare_scalar_aow_routes(&choice.attack_rows, &data)
-        .unwrap()
-        .unwrap();
+    let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0]];
+    let rows = data.search_index().row_set_rows(choice.row_set_id, &data);
+    let routes = prepare_scalar_aow_routes(&rows, &data).unwrap().unwrap();
     assert!(!routes.is_empty());
     let mut samples = all_five_allocations(group.search.mins, [99; COMBAT_STAT_COUNT], 2);
     samples.extend([group.search.mins, [99; COMBAT_STAT_COUNT]]);
     for combat in samples {
         let stats = stats_with_combat(request.current_stats, combat);
         let strength = effective_str_for_weapon(&request, prepared.weapon, stats.str);
-        let displayed = calculate_aow_routes(
-            prepared.weapon,
-            &choice.attack_rows,
-            25,
-            &stats,
-            strength,
-            &data,
-        )
-        .unwrap();
+        let displayed =
+            calculate_aow_routes(prepared.weapon, &rows, 25, &stats, strength, &data).unwrap();
         for route in &routes {
             let displayed = displayed
                 .iter()
@@ -2217,8 +2209,9 @@ fn sole_scaling_aow_shortcut_respects_plateaus_and_nonmonotonic_curves() {
         let plan = prepare_search(&request, &data).expect("sole-scaling AoW plan");
         let group = plan.groups.first().expect("sole-scaling AoW group");
         let prepared = &plan.weapons[group.prepared_idx];
-        let choice = &prepared.aow_choices[group.aow_indices[0]];
-        let routes = prepare_scalar_aow_routes(&choice.attack_rows, &data)
+        let choice = &prepared.aow_choices[plan.group_aow_indices(group)[0]];
+        let rows = data.search_index().row_set_rows(choice.row_set_id, &data);
+        let routes = prepare_scalar_aow_routes(&rows, &data)
             .expect("compile sole-scaling AoW routes")
             .expect("sole-scaling AoW routes are supported");
         assert!(!routes.is_empty());
@@ -2252,7 +2245,7 @@ fn sole_scaling_aow_shortcut_respects_plateaus_and_nonmonotonic_curves() {
                     prepared,
                     choice,
                     prepared.upgrades[0],
-                    Some(route),
+                    Some(route.into()),
                     &data,
                 )
                 .expect("evaluate exhaustive sole-scaling AoW allocation")
@@ -2274,7 +2267,7 @@ fn sole_scaling_aow_shortcut_respects_plateaus_and_nonmonotonic_curves() {
                 prepared,
                 choice,
                 prepared.upgrades[0],
-                Some(route),
+                Some(route.into()),
                 &data,
                 &mut progress,
                 None,
@@ -2639,10 +2632,13 @@ fn lower_level_plans_match_plans_built_for_that_level() {
             let derived =
                 level_plan_from(&max_plan, &level_request, constraints, &mut || true).unwrap();
             dropped |= built.groups.len() < max_plan.groups.len();
-            assert_eq!(
-                format!("{:?}", derived.groups),
-                format!("{:?}", built.groups)
-            );
+            let semantic_groups = |plan: &PreparedSearchPlan<'_>| {
+                plan.groups
+                    .iter()
+                    .map(|g| (g.prepared_idx, g.search, plan.group_aow_indices(g).to_vec()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(semantic_groups(&derived), semantic_groups(&built));
             assert_eq!(
                 format!("{:?}", derived.fine_work_units),
                 format!("{:?}", built.fine_work_units)
@@ -2724,10 +2720,10 @@ fn cached_primary_preparation_remains_cancellable() {
     let plan = prepare_search(&request, &data).unwrap();
     let reuse = DpReuse::from_plan(&plan);
     optimize_prepared(&plan, 1, &|| true, |_| {}, Some(&reuse)).unwrap();
-    assert!(!locked(&reuse.primary).unwrap().is_empty());
+    assert!(!locked(&reuse.primary_prep).unwrap().is_empty());
     let group = &plan.groups[0];
     let prepared = &plan.weapons[group.prepared_idx];
-    let aow_idx = group.aow_indices[0];
+    let aow_idx = plan.group_aow_indices(group)[0];
     // Enter the populated cache, then cancel at the first winner/tie scan poll.
     let polls = Cell::new(0);
     let mut progress = SerialSearchProgress::new(
@@ -2749,7 +2745,7 @@ fn cached_primary_preparation_remains_cancellable() {
         &data,
         &mut progress,
         group.prepared_idx,
-        aow_idx,
+        primary_effect_key(&prepared.aow_choices[aow_idx]),
         Some(&reuse),
     )
     .unwrap_err();
@@ -3296,14 +3292,19 @@ fn coupled_route_allocation_matches_enumerating_every_stat() {
                 for group in &plan.groups {
                     let prepared = &plan.weapons[group.prepared_idx];
                     let search = &group.search;
-                    for &aow_idx in &group.aow_indices {
+                    let index = data.search_index();
+                    for &aow_idx in plan.group_aow_indices(group) {
                         let choice = &prepared.aow_choices[aow_idx];
                         let two_handed = weapon_uses_two_handing(&request, prepared.weapon);
-                        let routes = scalar_route_set(choice, &data, two_handed)
+                        let routes = handled_route_set(choice, index, &data, two_handed)
                             .unwrap()
                             .unwrap();
-                        for route in routes.iter().filter(|route| !route.is_additive(&data)) {
-                            let coupled = route.coupled_stats(&data, search.active);
+                        for route in routes
+                            .iter()
+                            .filter(|route| !route.is_additive(routes.source_rows, &data))
+                        {
+                            let route_ref = routes.view(route);
+                            let coupled = route_ref.coupled_stats(&data, search.active);
                             saw_coupled_and_separable |= coupled.iter().filter(|&&c| c).count() > 1
                                 && (0..COMBAT_STAT_COUNT).any(|s| search.active[s] && !coupled[s]);
                             for &upgrade in &prepared.upgrades {
@@ -3314,7 +3315,7 @@ fn coupled_route_allocation_matches_enumerating_every_stat() {
                                     prepared,
                                     choice,
                                     upgrade,
-                                    route,
+                                    route_ref,
                                     &data,
                                     &mut progress,
                                 )
@@ -3328,7 +3329,7 @@ fn coupled_route_allocation_matches_enumerating_every_stat() {
                                         prepared,
                                         choice,
                                         upgrade,
-                                        Some(route),
+                                        Some(route_ref),
                                         &data,
                                     )
                                     .unwrap();
@@ -3390,16 +3391,19 @@ fn arc_frontier_reuse_preserves_non_additive_fallback_and_cancellation() {
     request.weapon_name = Some("Caestus".into());
     request.aow_name = Some("Lifesteal Fist".into());
     let evaluator = prepare_loadout_evaluator_with_cancel(&request, &data, || true).unwrap();
+    let index = data.search_index();
+    let routes = handled_route_set(
+        &evaluator.weapons[0].aow_choices[0],
+        index,
+        &data,
+        weapon_uses_two_handing(&request, evaluator.weapons[0].weapon),
+    )
+    .unwrap()
+    .unwrap();
     assert!(
-        scalar_route_set(
-            &evaluator.weapons[0].aow_choices[0],
-            &data,
-            weapon_uses_two_handing(&request, evaluator.weapons[0].weapon),
-        )
-        .unwrap()
-        .unwrap()
-        .iter()
-        .any(|r| !r.is_additive(&data))
+        routes
+            .iter()
+            .any(|r| !r.is_additive(routes.source_rows, &data))
     );
     assert!(
         ar_bleed_candidates_with_reuse(&evaluator, &request, &mut || true)
@@ -3806,7 +3810,12 @@ fn relevant_search_counts_and_visits_the_full_feasible_spend_range() {
         active: [bool; COMBAT_STAT_COUNT],
         remaining_free: u16,
     ) -> Vec<[u8; COMBAT_STAT_COUNT]> {
-        let candidate_count = count_relevant_distributions(&mins, &maxs, &active, remaining_free);
+        let candidate_count = crate::optimizer::counting::count_relevant_distributions(
+            &mins,
+            &maxs,
+            &active,
+            remaining_free,
+        );
         let search = RelevantStatSearch {
             mins,
             maxs,
@@ -4257,20 +4266,19 @@ fn explicit_result_grouping_overrides_automatic_mode() {
 }
 
 #[test]
-fn ash_template_preparation_polls_cancellation_between_phases() {
+fn prepare_weapons_polls_cancellation_before_each_chunk() {
     let game_data = load_data();
     let request = base_request();
     let mut polls = 0;
-    let completed = ash_templates(game_data.weapons.iter(), &request, &game_data, &mut || {
+    let completed = prepare_weapons_with_cancel(&request, &game_data, None, &mut || {
         polls += 1;
         true
     });
     assert!(completed.is_ok());
-    // One poll per chunk and at least one per phase: compatibility, then rows and routes.
-    assert!(polls >= 2, "template preparation polled {polls} times");
+    assert!(polls >= 1, "weapon preparation polled {polls} times");
     for stop_at in [1, polls] {
         let mut seen = 0;
-        let stopped = ash_templates(game_data.weapons.iter(), &request, &game_data, &mut || {
+        let stopped = prepare_weapons_with_cancel(&request, &game_data, None, &mut || {
             seen += 1;
             seen < stop_at
         });
@@ -4307,10 +4315,12 @@ fn unmodeled_attack_power_drops_ash_choices_for_every_objective() {
         let before = resolve_aow_choices(&blood, &base_request(), &game_data)
             .unwrap()
             .expect("open Ashes");
+        let index = game_data.search_index();
         let (target, key) = before
             .iter()
             .find_map(|choice| {
-                let row = choice.attack_rows.iter().find(|row| !row.is_lacking_fp)?;
+                let rows = index.row_set_rows(choice.row_set_id, &game_data);
+                let row = rows.iter().find(|row| !row.is_lacking_fp)?;
                 Some((choice.skill_name?.to_string(), (row.aow_id, row.sheet_row)))
             })
             .expect("an Ash with attack rows");
@@ -4336,6 +4346,7 @@ fn unmodeled_attack_power_drops_ash_choices_for_every_objective() {
             status_buildup: Default::default(),
             uses_status_correction: false,
         });
+    game_data.search_index = Default::default();
     let weapon = weapon(&game_data);
     for objective in OptimizeObjective::ALL {
         let mut request = base_request();
@@ -4655,7 +4666,9 @@ fn prepared_plan_groups_aows_that_share_one_stat_search() {
 
     let plan = prepare_search(&request, &game_data).expect("prepare failed");
     assert!(
-        plan.groups.iter().any(|group| group.aow_indices.len() > 1),
+        plan.groups
+            .iter()
+            .any(|group| plan.group_aow_indices(group).len() > 1),
         "expected compatible AoWs with the same relevant-stat search to share a group"
     );
     let grouped = build_search_work_units(&plan, false, &mut || true).expect("grouped work units");
@@ -4849,10 +4862,10 @@ fn ordered_materialization_matches_ranked_insertion_for_ties_groups_and_limits()
                 .map(|skill_id| AowChoice {
                     no_applied_ash: true,
                     aow: None,
+                    aow_ord: NO_AOW_ORD,
                     skill_id,
                     skill_name: skill_id.map(|_| "Tie Skill"),
-                    attack_rows: Arc::from([]),
-                    scalar_routes: None,
+                    row_set_id: NO_ROW_SET,
                 })
                 .collect(),
             upgrades: UpgradeList::from_vec(vec![0, 25]),
@@ -4961,8 +4974,9 @@ fn ordered_materialization_preserves_serial_and_populated_reuse_fingerprints() {
         for pass in 0..3 {
             if pass == 2 {
                 assert!(
-                    !locked(&reuse.primary).unwrap().is_empty()
-                        || !locked(&reuse.solved).unwrap().is_empty()
+                    !locked(&reuse.primary_prep).unwrap().is_empty()
+                        || !locked(&reuse.solved_primary).unwrap().is_empty()
+                        || !locked(&reuse.solved_route).unwrap().is_empty()
                 );
             }
             let mut progress = SerialSearchProgress::new(total, 0, |_| {}, || true);
@@ -5209,9 +5223,10 @@ fn selected_route_materialization_preserves_complete_payloads_and_optimizer_resu
             let stats = stats_with_combat(request.current_stats, combat);
             request.two_handing = two_handing;
             let strength = effective_str_for_weapon(&request, prepared.weapon, stats.str);
+            let rows = data.search_index().row_set_rows(choice.row_set_id, &data);
             let all = calculate_aow_routes_scaled_with_cancel(
                 prepared.weapon,
-                &choice.attack_rows,
+                &rows,
                 upgrade,
                 &stats,
                 strength,
@@ -5225,7 +5240,7 @@ fn selected_route_materialization_preserves_complete_payloads_and_optimizer_resu
             for route in &all {
                 let selected = calculate_aow_routes_scaled_with_cancel(
                     prepared.weapon,
-                    &choice.attack_rows,
+                    &rows,
                     upgrade,
                     &stats,
                     strength,
@@ -5270,9 +5285,10 @@ fn selected_route_materialization_preserves_complete_payloads_and_optimizer_resu
             &mut || true,
         )
         .unwrap();
+        let rows = data.search_index().row_set_rows(choice.row_set_id, &data);
         let all = calculate_aow_routes_scaled_with_cancel(
             prepared.weapon,
-            &choice.attack_rows,
+            &rows,
             candidate.upgrade,
             &candidate.stats,
             effective_str_for_weapon(&plan.request, prepared.weapon, candidate.stats.str),
@@ -5405,10 +5421,13 @@ fn materialization_cancellation_inside_complex_routes_and_last_upgrade() {
     let plan = prepare_search(&request, &game_data).unwrap();
     let prepared = &plan.weapons[0];
     let choice = &prepared.aow_choices[0];
+    let rows = game_data
+        .search_index()
+        .row_set_rows(choice.row_set_id, &game_data);
     let mut route_polls = 0;
     let routes = calculate_aow_routes_scaled_with_cancel(
         prepared.weapon,
-        &choice.attack_rows,
+        &rows,
         25,
         &stats,
         effective_str_for_weapon(&request, prepared.weapon, stats.str),
@@ -5431,12 +5450,12 @@ fn materialization_cancellation_inside_complex_routes_and_last_upgrade() {
     );
     // Exercise every interruption point, including row expansion, assignments,
     // action/hit reduction and the final check after route sorting.
-    assert!(route_polls > choice.attack_rows.len());
+    assert!(route_polls > rows.len());
     for stop_at in 1..=route_polls {
         let mut polls = 0;
         let result = calculate_aow_routes_scaled_with_cancel(
             prepared.weapon,
-            &choice.attack_rows,
+            &rows,
             25,
             &stats,
             effective_str_for_weapon(&request, prepared.weapon, stats.str),
@@ -5456,7 +5475,7 @@ fn materialization_cancellation_inside_complex_routes_and_last_upgrade() {
         let mut selected_polls = 0;
         let selected = calculate_aow_routes_scaled_with_cancel(
             prepared.weapon,
-            &choice.attack_rows,
+            &rows,
             25,
             &stats,
             effective_str_for_weapon(&request, prepared.weapon, stats.str),
@@ -5470,12 +5489,12 @@ fn materialization_cancellation_inside_complex_routes_and_last_upgrade() {
         )
         .unwrap();
         assert_eq!(format!("{selected:?}"), format!("{:?}", [route]));
-        assert!(selected_polls > choice.attack_rows.len());
+        assert!(selected_polls > rows.len());
         for stop_at in 1..=selected_polls {
             let mut polls = 0;
             let result = calculate_aow_routes_scaled_with_cancel(
                 prepared.weapon,
-                &choice.attack_rows,
+                &rows,
                 25,
                 &stats,
                 effective_str_for_weapon(&request, prepared.weapon, stats.str),
@@ -5493,7 +5512,7 @@ fn materialization_cancellation_inside_complex_routes_and_last_upgrade() {
     }
     let missing = calculate_aow_routes_scaled_with_cancel(
         prepared.weapon,
-        &choice.attack_rows,
+        &rows,
         25,
         &stats,
         effective_str_for_weapon(&request, prepared.weapon, stats.str),
@@ -5895,20 +5914,13 @@ fn bleed_relevance_prunes_non_bleed_status_distributions() {
 
     let active = active_stats_for_choice(prepared, aow_choice, &game_data);
     assert!(!active[STAT_ARC]);
-    let mut counts = HashMap::new();
-    let narrowed = RelevantStatSearch::new(&request, constraints, prepared, active, &mut counts)
+    let narrowed = RelevantStatSearch::new(&request, constraints, prepared, active)
         .expect("expected narrowed search");
 
     let mut previous_active = active;
     previous_active[STAT_ARC] = true;
-    let previous = RelevantStatSearch::new(
-        &request,
-        constraints,
-        prepared,
-        previous_active,
-        &mut counts,
-    )
-    .expect("expected previous search");
+    let previous = RelevantStatSearch::new(&request, constraints, prepared, previous_active)
+        .expect("expected previous search");
 
     assert!(narrowed.candidate_count < previous.candidate_count);
 }
@@ -6667,14 +6679,12 @@ fn wasted_points_on_zero_scaling_stats_are_filtered() {
         .iter()
         .find(|prepared| prepared.weapon.weapon_id == weapon.weapon_id)
         .expect("missing prepared weapon");
-    let mut distribution_counts = HashMap::new();
     let search = relevant_stat_search(
         &request,
         &game_data,
         constraints,
         prepared,
         &prepared.aow_choices[0],
-        &mut distribution_counts,
     )
     .expect("expected relevant stat search");
     assert!(!search.active[STAT_FAI]);
@@ -7311,7 +7321,10 @@ fn lion_claw_resolves_aow_choice_for_claymore() {
     assert_eq!(choices.len(), 1);
     assert_eq!(choices[0].skill_name, Some("Lion's Claw"));
     assert!(
-        !choices[0].attack_rows.is_empty(),
+        !game_data
+            .search_index()
+            .row_set_rows(choices[0].row_set_id, &game_data)
+            .is_empty(),
         "expected Lion's Claw attack rows for Claymore"
     );
 
@@ -7574,7 +7587,13 @@ fn fully_modeled_aows_remain_eligible_for_damage_objectives() {
             .expect("fully modeled AoW must remain eligible");
         assert_eq!(choices.len(), 1);
         assert_eq!(choices[0].skill_name, Some("Sacred Blade"));
-        assert!(choices[0].attack_rows.iter().any(|row| !row.is_lacking_fp));
+        assert!(
+            game_data
+                .search_index()
+                .row_set_rows(choices[0].row_set_id, &game_data)
+                .iter()
+                .any(|row| !row.is_lacking_fp)
+        );
     }
 }
 
@@ -7611,5 +7630,130 @@ fn unsupported_effects_on_missing_fp_rows_do_not_exclude_damage_objectives() {
         .expect("resolve AoW")
         .expect("unsupported missing-FP effects must be ignored");
     assert_eq!(choices.len(), 1);
-    assert!(choices[0].attack_rows.iter().any(|row| row.is_lacking_fp));
+    assert!(
+        game_data
+            .search_index()
+            .row_set_rows(choices[0].row_set_id, &game_data)
+            .iter()
+            .any(|row| row.is_lacking_fp)
+    );
+}
+
+#[test]
+fn canonical_primary_dp_cache_key_shares_across_aow_choices_with_same_effect() {
+    let data = load_data();
+    let mut request = base_request();
+    request.character_level = 60;
+    request.weapon_name = Some("Uchigatana".to_string());
+    request.affinity = Some("Blood".to_string());
+    request.aow_name = None;
+    request.exact_upgrade = true;
+    request.objective = OptimizeObjective::MaxAr;
+    request.top_k = 5;
+
+    let plan = prepare_search(&request, &data).expect("prepare plan");
+    let group = plan
+        .groups
+        .iter()
+        .find(|group| plan.group_aow_indices(group).len() >= 2)
+        .expect("Blood Uchigatana has multiple Ashes sharing a stat group");
+    let prepared = &plan.weapons[group.prepared_idx];
+    let aow_indices = plan.group_aow_indices(group);
+    let effect = primary_effect_key(&prepared.aow_choices[aow_indices[0]]);
+    let matching: Vec<usize> = aow_indices
+        .iter()
+        .copied()
+        .filter(|&idx| primary_effect_key(&prepared.aow_choices[idx]) == effect)
+        .collect();
+    assert!(
+        matching.len() >= 2,
+        "expected at least two distinct Ash choices sharing primary_effect_key"
+    );
+
+    let reuse = DpReuse::from_plan(&plan);
+    let mut progress = SerialSearchProgress::new(0, 0, |_| {}, || true);
+    let first = prepare_primary_allocations(
+        &group.search,
+        &group.search,
+        &request,
+        prepared,
+        &prepared.aow_choices[matching[0]],
+        prepared.upgrades[0],
+        &data,
+        &mut progress,
+        group.prepared_idx,
+        effect,
+        Some(&reuse),
+    )
+    .expect("first primary");
+    let second = prepare_primary_allocations(
+        &group.search,
+        &group.search,
+        &request,
+        prepared,
+        &prepared.aow_choices[matching[1]],
+        prepared.upgrades[0],
+        &data,
+        &mut progress,
+        group.prepared_idx,
+        effect,
+        Some(&reuse),
+    )
+    .expect("second primary");
+
+    assert_eq!(locked(&reuse.primary_prep).unwrap().len(), 1);
+    assert_eq!(locked(&reuse.solved_primary).unwrap().len(), 1);
+    assert_eq!(first.base.combat, second.base.combat);
+    assert_eq!(first.base.key, second.base.key);
+    assert!(Arc::ptr_eq(&first.additions, &second.additions));
+    assert!(Arc::ptr_eq(&first.values, &second.values));
+}
+
+#[test]
+fn emitted_native_skill_respects_aow_none_filter_exclusion() {
+    let data = load_data();
+    let index = data.search_index();
+    let (weapon_ord, weapon) = data
+        .weapons
+        .iter()
+        .enumerate()
+        .find(|(_, w)| {
+            w.name == "Uchigatana"
+                && w.affinity == "Standard"
+                && w.native_skill_name.as_deref() == Some("Unsheathe")
+        })
+        .expect("Standard Uchigatana with native Unsheathe");
+    assert!(weapon.can_change_aow);
+
+    let mut exclude_none = base_request();
+    exclude_none.aow_name = Some("Unsheathe".to_string());
+    exclude_none.filters = vec![StableFilter {
+        dimension: FilterDimension::Aow,
+        id: "aow:none".to_string(),
+        mode: FilterMode::Exclude,
+    }];
+    let excluded = resolve_aow_choices_indexed(weapon_ord, weapon, &exclude_none, &data, index)
+        .expect("resolve")
+        .expect("applied Unsheathe must survive when aow:none is excluded");
+    assert_eq!(excluded.len(), 1);
+    assert!(!excluded[0].no_applied_ash);
+    assert_eq!(excluded[0].skill_name, Some("Unsheathe"));
+
+    let mut include_none = exclude_none.clone();
+    include_none.filters[0].mode = FilterMode::Include;
+    let included = resolve_aow_choices_indexed(weapon_ord, weapon, &include_none, &data, index)
+        .expect("resolve")
+        .expect("native Unsheathe must survive when aow:none is included");
+    assert_eq!(included.len(), 1);
+    assert!(included[0].no_applied_ash);
+    assert_eq!(included[0].skill_name, Some("Unsheathe"));
+
+    let mut unfiltered = exclude_none;
+    unfiltered.filters.clear();
+    let both = resolve_aow_choices_indexed(weapon_ord, weapon, &unfiltered, &data, index)
+        .expect("resolve")
+        .expect("only native Unsheathe should be emitted unfiltered");
+    assert_eq!(both.len(), 1);
+    assert!(both[0].no_applied_ash);
+    assert_eq!(both[0].skill_name, Some("Unsheathe"));
 }

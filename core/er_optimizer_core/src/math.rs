@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use num_traits::Zero;
 
@@ -217,6 +218,7 @@ struct PendingRoute {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct ScalarAowRoute<'a> {
     pub route_id: String,
     pub route_priority: u16,
@@ -243,6 +245,7 @@ impl ScalarAowRoute<'_> {
     /// Whether every influence-corrected component has positive influence on each stat it
     /// scales with. Each contribution then stays above -1, so `1 + bonus` stays positive.
     /// Additive routes qualify (their influence is 1).
+    #[cfg(test)]
     pub(crate) fn has_positive_corrections(&self, data: &GameData) -> bool {
         self.overrides(data).all(correction::has_positive_influence)
     }
@@ -272,12 +275,250 @@ impl ScalarAowRoute<'_> {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct ScalarAowHit<'a> {
-    row: &'a AowAttackRow,
-    action_order: u16,
-    hit_order: u16,
-    buff_active: bool,
-    buff_attack_power: [f32; DAMAGE_TYPE_COUNT],
+pub(crate) struct ScalarAowHit<'a> {
+    pub(crate) row: &'a AowAttackRow,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) action_order: u16,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) hit_order: u16,
+    pub(crate) buff_active: bool,
+    pub(crate) buff_attack_power: [f32; DAMAGE_TYPE_COUNT],
+}
+
+#[cfg(test)]
+impl<'a> ScalarAowRoute<'a> {
+    pub(crate) fn test_hits(
+        &self,
+    ) -> Vec<(&'a AowAttackRow, u16, u16, bool, [f32; DAMAGE_TYPE_COUNT])> {
+        self.hits
+            .iter()
+            .map(|hit| {
+                (
+                    hit.row,
+                    hit.action_order,
+                    hit.hit_order,
+                    hit.buff_active,
+                    hit.buff_attack_power,
+                )
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RouteHandling {
+    Any,
+    OneHanded,
+    TwoHanded,
+}
+
+impl RouteHandling {
+    pub(crate) fn from_route_id(route_id: &str) -> Self {
+        match route_id.split('_').next() {
+            Some("1h") => Self::OneHanded,
+            Some("2h") => Self::TwoHanded,
+            _ => Self::Any,
+        }
+    }
+
+    pub(crate) fn matches(self, two_handing: bool) -> bool {
+        match self {
+            Self::Any => true,
+            Self::OneHanded => !two_handing,
+            Self::TwoHanded => two_handing,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CompiledScalarHit {
+    pub(crate) row_idx: u16,
+    pub(crate) action_order: u16,
+    pub(crate) hit_order: u16,
+    pub(crate) buff_active: bool,
+    pub(crate) buff_attack_power: [f32; DAMAGE_TYPE_COUNT],
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CompiledScalarRoute {
+    pub(crate) route_id: Arc<str>,
+    pub(crate) route_priority: u16,
+    pub(crate) handling: RouteHandling,
+    pub(crate) hits: Box<[CompiledScalarHit]>,
+}
+
+impl CompiledScalarRoute {
+    fn overrides<'d>(
+        &self,
+        source_rows: &[AowAttackRow],
+        data: &'d GameData,
+    ) -> impl Iterator<Item = &'d AttackElementCorrectExt> {
+        self.hits.iter().filter_map(|hit| {
+            source_rows[usize::from(hit.row_idx)]
+                .overwrite_attack_element_correct_id
+                .and_then(|id| data.attack_element_ext(id))
+        })
+    }
+
+    pub(crate) fn is_additive(&self, source_rows: &[AowAttackRow], data: &GameData) -> bool {
+        self.overrides(source_rows, data)
+            .all(correction::is_additive)
+    }
+
+    pub(crate) fn has_positive_corrections(
+        &self,
+        source_rows: &[AowAttackRow],
+        data: &GameData,
+    ) -> bool {
+        self.overrides(source_rows, data)
+            .all(correction::has_positive_influence)
+    }
+
+    pub(crate) fn coupled_stats(
+        &self,
+        source_rows: &[AowAttackRow],
+        data: &GameData,
+        active: [bool; COMBAT_STAT_COUNT],
+    ) -> [bool; COMBAT_STAT_COUNT] {
+        let mut coupled = [false; COMBAT_STAT_COUNT];
+        for ext in self.overrides(source_rows, data) {
+            let record = Record::Ext(ext);
+            for damage in 0..DAMAGE_TYPE_COUNT {
+                let shared: [bool; COMBAT_STAT_COUNT] =
+                    std::array::from_fn(|stat| active[stat] && record.scales(stat, damage));
+                if shared.iter().filter(|&&stat| stat).count() > 1 && !record.is_additive(damage) {
+                    for (coupled, shared) in coupled.iter_mut().zip(shared) {
+                        *coupled |= shared;
+                    }
+                }
+            }
+        }
+        coupled
+    }
+
+    #[inline]
+    pub(crate) fn view<'r, 'd>(
+        &'r self,
+        source_rows: &'d [AowAttackRow],
+    ) -> ScalarRouteRef<'r, 'd> {
+        ScalarRouteRef::Compiled {
+            route: self,
+            source_rows,
+        }
+    }
+}
+
+/// Borrowed zero-allocation view over either a `ScalarAowRoute` or a `CompiledScalarRoute`
+/// paired with its backing `source_rows` slice.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ScalarRouteRef<'r, 'd> {
+    Legacy(&'r ScalarAowRoute<'d>),
+    Compiled {
+        route: &'r CompiledScalarRoute,
+        source_rows: &'d [AowAttackRow],
+    },
+}
+
+impl<'r, 'd> From<&'r ScalarAowRoute<'d>> for ScalarRouteRef<'r, 'd> {
+    #[inline]
+    fn from(route: &'r ScalarAowRoute<'d>) -> Self {
+        Self::Legacy(route)
+    }
+}
+
+impl<'r, 'd> ScalarRouteRef<'r, 'd> {
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn route_id(self) -> &'r str {
+        match self {
+            Self::Legacy(route) => route.route_id.as_str(),
+            Self::Compiled { route, .. } => &route.route_id,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn route_id_arc(self) -> Arc<str> {
+        match self {
+            Self::Legacy(route) => Arc::from(route.route_id.as_str()),
+            Self::Compiled { route, .. } => Arc::clone(&route.route_id),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Legacy(route) => route.hits.len(),
+            Self::Compiled { route, .. } => route.hits.len(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    pub(crate) fn iter_hits(self) -> ScalarHitIter<'r, 'd> {
+        match self {
+            Self::Legacy(route) => ScalarHitIter::Legacy(route.hits.iter()),
+            Self::Compiled { route, source_rows } => ScalarHitIter::Compiled {
+                hits: route.hits.iter(),
+                source_rows,
+            },
+        }
+    }
+
+    pub(crate) fn is_additive(self, data: &GameData) -> bool {
+        match self {
+            Self::Legacy(route) => route.is_additive(data),
+            Self::Compiled { route, source_rows } => route.is_additive(source_rows, data),
+        }
+    }
+
+    pub(crate) fn coupled_stats(
+        self,
+        data: &GameData,
+        active: [bool; COMBAT_STAT_COUNT],
+    ) -> [bool; COMBAT_STAT_COUNT] {
+        match self {
+            Self::Legacy(route) => route.coupled_stats(data, active),
+            Self::Compiled { route, source_rows } => route.coupled_stats(source_rows, data, active),
+        }
+    }
+}
+
+pub(crate) enum ScalarHitIter<'r, 'd> {
+    Legacy(std::slice::Iter<'r, ScalarAowHit<'d>>),
+    Compiled {
+        hits: std::slice::Iter<'r, CompiledScalarHit>,
+        source_rows: &'d [AowAttackRow],
+    },
+}
+
+impl<'d> Iterator for ScalarHitIter<'_, 'd> {
+    type Item = ScalarAowHit<'d>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Legacy(iter) => iter.next().copied(),
+            Self::Compiled { hits, source_rows } => hits.next().map(|hit| ScalarAowHit {
+                row: &source_rows[usize::from(hit.row_idx)],
+                action_order: hit.action_order,
+                hit_order: hit.hit_order,
+                buff_active: hit.buff_active,
+                buff_attack_power: hit.buff_attack_power,
+            }),
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Legacy(iter) => iter.size_hint(),
+            Self::Compiled { hits, .. } => hits.size_hint(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -380,6 +621,7 @@ pub(crate) fn has_unmodeled_attack_power(row: &AowAttackRow, data: &GameData) ->
         })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn prepare_scalar_aow_routes<'a>(
     attack_rows: &[&'a AowAttackRow],
     data: &'a GameData,
@@ -434,6 +676,76 @@ pub(crate) fn prepare_scalar_aow_routes<'a>(
             .then_with(|| left.route_id.cmp(&right.route_id))
     });
     Ok(Some(routes))
+}
+
+/// Compiles scalar routes using compact `u16` indices into the caller's source row slice.
+/// Produces the exact same route ordering, handling classification, hit ordering, and buff
+/// activation state as `prepare_scalar_aow_routes`.
+pub(crate) fn compile_scalar_aow_routes(
+    data: &GameData,
+    rows: &[&AowAttackRow],
+    row_indices: &[u16],
+) -> Result<Option<Box<[CompiledScalarRoute]>>, SearchError> {
+    assert_eq!(rows.len(), row_indices.len());
+    let aows_by_id = aows_by_id(rows, data);
+    let activation_orders = buff_activation_orders(rows, data, &aows_by_id, &mut || true)?;
+
+    let mut routes = HashMap::<String, (u16, Vec<(CompiledScalarHit, u16)>)>::new();
+    for (&row, &row_idx) in rows.iter().zip(row_indices.iter()) {
+        if row.is_lacking_fp {
+            continue;
+        }
+        if has_unmodeled_attack_power(row, data) {
+            return Ok(None);
+        }
+        let effects = data.aow_effects(row.aow_id, row.sheet_row);
+        let assignments = route_assignments(row, effects, data)?;
+        if assignments.is_empty() || !row.is_damaging() {
+            continue;
+        }
+        let buff_attack_power = aows_by_id
+            .get(&row.aow_id)
+            .map_or([0.0; DAMAGE_TYPE_COUNT], |aow| aow.buff_attack_power);
+        for assignment in assignments.iter().flat_map(|assignment| {
+            std::iter::repeat_n(assignment, usize::from(assignment.hit_count))
+        }) {
+            let buff_active = buff_active(&activation_orders, row, assignment);
+            routes
+                .entry(assignment.route_id.clone())
+                .or_insert_with(|| (assignment.route_priority, Vec::new()))
+                .1
+                .push((
+                    CompiledScalarHit {
+                        row_idx,
+                        action_order: assignment.action_order,
+                        hit_order: assignment.hit_order,
+                        buff_active,
+                        buff_attack_power,
+                    },
+                    row.sheet_row,
+                ));
+        }
+    }
+
+    let mut compiled: Vec<CompiledScalarRoute> = routes
+        .into_iter()
+        .map(|(route_id, (route_priority, mut hits))| {
+            hits.sort_by_key(|&(hit, sheet_row)| (hit.action_order, hit.hit_order, sheet_row));
+            let handling = RouteHandling::from_route_id(&route_id);
+            CompiledScalarRoute {
+                route_id: Arc::from(route_id),
+                route_priority,
+                handling,
+                hits: hits.into_iter().map(|(hit, _)| hit).collect(),
+            }
+        })
+        .collect();
+    compiled.sort_by(|left, right| {
+        left.route_priority
+            .cmp(&right.route_priority)
+            .then_with(|| left.route_id.cmp(&right.route_id))
+    });
+    Ok(Some(compiled.into_boxed_slice()))
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ mod error;
 pub mod math;
 pub mod model;
 pub mod optimizer;
+pub(crate) mod search_index;
 mod snapshot;
 
 /// Include the compiled scoring contract in persisted result/cache identities.
