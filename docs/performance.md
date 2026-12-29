@@ -717,6 +717,270 @@ open Ash, all 22 affinities, 1 warmup, 5 repeats):
 | AoW first hit | 132.6 ms (128.1-135.1) | 30.2 ms (28.4-33.7) | `3e0eda996264` |
 | AoW full sequence | 388.4 ms (367.5-415.6) | 57.9 ms (55.3-63.0) | `5e3107bdf3d8` |
 
+### Search index, presorted UCH hulls, and exact preparation (v0.27.0 to f6308c1, 2026-12-29)
+
+Compared clean release builds of `v0.27.0` (`34d728d`) and `main` (`f6308c1`,
+combining PRs #151, #152, and #153) using pre-built binaries in separate
+`CARGO_TARGET_DIR` folders, run sequentially (`v0.27.0` before `f6308c1`, plus a
+reversed-order Vanilla 1-thread check) without competing builds or tests.
+Host: AMD Ryzen 7 7800X3D (8 cores, 16 logical CPUs), 30.9 GiB RAM, Windows
+(`Windows-11-10.0.26300-SP0`), `rustc 1.97.0 (2d8144b78 2026-07-07)`,
+`--release --locked` (`lto = "thin"`, `codegen-units = 1`, matching compiler variant
+fingerprint `e4d7b7c9157c...`).
+
+Both profiles kept identical runtime CSVs and scoring contracts across builds:
+Vanilla `vanilla-1.17.2-r2` and Convergence `convergence-3.0.3.0-r5`, both under
+`aow-routes-effects-v9/exact-v3`.
+
+Parity checks passed on every compared workload:
+
+- `benchmark_optimizer_phases`: 25/25 Vanilla cases and 22/22 Convergence cases
+  matched complete ordered result fingerprints at 1, 2, and 16 threads (2 warmups,
+  7 repeats), plus 25/25 on the reversed-order Vanilla 1-thread check.
+- `benchmark_range_fingerprint` (Uchigatana, open Ash, 50 levels): 24/24 SHA-256
+  fingerprints matched across both profiles, all 4 objectives, and 1, 2, and 16
+  threads (1 warmup, 5 repeats).
+- `benchmark_level_range` (`h=10, 50, 200`): 9/9 horizon and thread combinations
+  matched result fingerprints across both builds (1 warmup, 5 repeats).
+- Chromium WASM worker A/B check: 12/12 search cases (8 Vanilla + 1 Convergence
+  matched against native Rust, plus 3 Convergence custom-stat cases matched across
+  both WASM builds) matched exact rows, and 4/4 Vanilla 50-level Affinity Watch
+  workloads matched complete `lines` payload SHA-256 digests and metric summaries
+  (`3776d7dcccba`, `15780a00d703`, `2104a4ebc509`, `3595c4d63813`).
+
+#### Vanilla phase benchmark (1, 2, and 16 threads)
+
+2 warmups, 7 repeats (`vanilla-1.17.2-r2`, `aow-routes-effects-v9/exact-v3`).
+
+##### 1 thread
+
+| Case | Total before / after (ms) | Before / after range (ms) | Speedup | Prep before / after (share after) | Scoring before / after (speedup) | Mat before / after (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| open-ranking-max-ar | 40.41 / 11.58 | 39.88-47.43 / 10.87-13.28 | 3.49x | 35.13 / 6.36 (54.9%) | 5.27 / 5.19 (1.02x) | 0.04 / 0.04 |
+| open-ranking-max-ar-high-level | 37.98 / 10.92 | 36.44-41.19 / 9.80-11.64 | 3.48x | 32.14 / 5.55 (50.8%) | 5.80 / 5.25 (1.11x) | 0.04 / 0.04 |
+| all-upgrades-max-ar-high-level | 49.25 / 16.73 | 46.05-60.82 / 14.38-22.29 | 2.94x | 39.09 / 7.17 (42.9%) | 9.88 / 9.43 (1.05x) | 0.14 / 0.16 |
+| open-ranking-max-ar-export-500 | 78.26 / 51.92 | 77.20-86.20 / 47.87-54.42 | 1.51x | 34.58 / 6.47 (12.5%) | 40.26 / 41.37 (0.97x) | 3.79 / 4.10 |
+| open-bleed-level-93-25 | 54.67 / 19.89 | 52.95-57.67 / 19.19-24.54 | 2.75x | 37.06 / 7.61 (38.2%) | 18.11 / 12.09 (1.50x) | 0.03 / 0.03 |
+| all-upgrades-bleed-level-93-25 | 62.17 / 24.96 | 57.01-67.95 / 22.92-27.37 | 2.49x | 42.40 / 8.12 (32.6%) | 19.30 / 16.56 (1.17x) | 0.03 / 0.03 |
+| open-aow-first-hit-high-level | 78.05 / 39.03 | 75.16-81.85 / 37.60-42.02 | 2.00x | 40.12 / 5.16 (13.2%) | 36.48 / 33.56 (1.09x) | 0.03 / 0.03 |
+| open-aow-full-sequence-high-level | 82.61 / 43.68 | 81.30-86.46 / 41.47-46.51 | 1.89x | 41.10 / 5.44 (12.4%) | 41.00 / 37.92 (1.08x) | 0.14 / 0.14 |
+| weapon-open-aow-full-sequence | 3.31 / 2.10 | 3.26-3.74 / 2.06-2.16 | 1.58x | 0.74 / 0.06 (3.0%) | 2.42 / 1.86 (1.30x) | 0.17 / 0.17 |
+| locked-lifesteal-fist-solve | 0.69 / 0.37 | 0.62-0.87 / 0.37-0.40 | 1.86x | 0.27 / 0.00 (1.3%) | 0.39 / 0.35 (1.12x) | 0.02 / 0.01 |
+
+##### 2 threads
+
+| Case | Total before / after (ms) | Before / after range (ms) | Speedup | Prep before / after (share after) | Scoring before / after (speedup) | Mat before / after (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| open-ranking-max-ar | 33.97 / 10.80 | 31.48-36.19 / 9.41-11.51 | 3.14x | 29.41 / 5.58 (51.7%) | 5.23 / 4.93 (1.06x) | 0.05 / 0.04 |
+| open-ranking-max-ar-high-level | 33.90 / 10.75 | 31.61-35.13 / 9.92-11.40 | 3.15x | 28.25 / 5.48 (51.0%) | 5.59 / 5.19 (1.08x) | 0.05 / 0.04 |
+| all-upgrades-max-ar-high-level | 42.29 / 14.84 | 41.07-45.81 / 14.09-16.24 | 2.85x | 31.79 / 5.22 (35.2%) | 10.45 / 9.51 (1.10x) | 0.15 / 0.15 |
+| open-ranking-max-ar-export-500 | 73.79 / 50.19 | 69.01-77.72 / 48.50-51.69 | 1.47x | 28.08 / 5.11 (10.2%) | 42.49 / 41.97 (1.01x) | 3.38 / 3.19 |
+| open-bleed-level-93-25 | 46.48 / 18.95 | 42.88-47.81 / 16.73-19.38 | 2.45x | 28.43 / 6.77 (35.7%) | 17.74 / 11.99 (1.48x) | 0.04 / 0.04 |
+| all-upgrades-bleed-level-93-25 | 51.74 / 23.08 | 46.91-53.21 / 21.49-23.87 | 2.24x | 31.13 / 6.21 (26.9%) | 20.42 / 16.83 (1.21x) | 0.04 / 0.04 |
+| open-aow-first-hit-high-level | 76.04 / 44.52 | 66.99-77.57 / 34.84-48.13 | 1.71x | 32.79 / 5.71 (12.8%) | 43.21 / 38.76 (1.11x) | 0.03 / 0.04 |
+| open-aow-full-sequence-high-level | 80.76 / 48.31 | 76.25-82.25 / 35.35-52.17 | 1.67x | 33.25 / 5.18 (10.7%) | 47.71 / 43.37 (1.10x) | 0.17 / 0.15 |
+| weapon-open-aow-full-sequence | 4.19 / 2.70 | 4.05-4.40 / 2.52-2.92 | 1.55x | 0.80 / 0.08 (3.1%) | 3.23 / 2.36 (1.37x) | 0.18 / 0.19 |
+| locked-lifesteal-fist-solve | 0.72 / 0.40 | 0.66-0.81 / 0.40-0.43 | 1.78x | 0.30 / 0.01 (1.3%) | 0.38 / 0.38 (1.00x) | 0.02 / 0.02 |
+
+##### 16 threads
+
+| Case | Total before / after (ms) | Before / after range (ms) | Speedup | Prep before / after (share after) | Scoring before / after (speedup) | Mat before / after (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| open-ranking-max-ar | 10.31 / 5.05 | 9.63-10.68 / 4.90-5.11 | 2.04x | 8.94 / 3.72 (73.7%) | 1.28 / 1.30 (0.98x) | 0.04 / 0.05 |
+| open-ranking-max-ar-high-level | 9.04 / 3.83 | 8.80-9.60 / 3.57-4.05 | 2.36x | 7.67 / 2.35 (61.5%) | 1.31 / 1.36 (0.96x) | 0.05 / 0.05 |
+| all-upgrades-max-ar-high-level | 10.97 / 4.95 | 10.59-11.53 / 4.69-6.34 | 2.22x | 8.09 / 2.21 (44.7%) | 2.68 / 2.68 (1.00x) | 0.09 / 0.09 |
+| open-ranking-max-ar-export-500 | 28.85 / 23.21 | 27.42-30.70 / 21.15-26.67 | 1.24x | 8.52 / 3.05 (13.2%) | 20.90 / 19.51 (1.07x) | 0.60 / 0.62 |
+| open-bleed-level-93-25 | 16.58 / 6.34 | 14.72-17.52 / 5.88-6.79 | 2.62x | 8.48 / 2.64 (41.6%) | 7.33 / 3.76 (1.95x) | 0.09 / 0.07 |
+| all-upgrades-bleed-level-93-25 | 17.62 / 9.61 | 16.60-18.71 / 8.59-10.56 | 1.83x | 9.39 / 2.65 (27.6%) | 8.48 / 6.85 (1.24x) | 0.11 / 0.06 |
+| open-aow-first-hit-high-level | 16.34 / 9.75 | 15.75-18.16 / 9.37-10.40 | 1.67x | 9.51 / 2.65 (27.2%) | 6.64 / 7.07 (0.94x) | 0.04 / 0.04 |
+| open-aow-full-sequence-high-level | 17.34 / 10.13 | 16.31-18.08 / 9.65-10.40 | 1.71x | 9.24 / 2.60 (25.7%) | 7.70 / 7.38 (1.04x) | 0.16 / 0.15 |
+| weapon-open-aow-full-sequence | 1.67 / 0.92 | 1.53-1.92 / 0.82-1.14 | 1.82x | 0.68 / 0.11 (11.8%) | 0.85 / 0.58 (1.46x) | 0.19 / 0.19 |
+| locked-lifesteal-fist-solve | 0.91 / 0.38 | 0.73-1.27 / 0.37-0.60 | 2.36x | 0.34 / 0.01 (1.4%) | 0.53 / 0.36 (1.45x) | 0.03 / 0.02 |
+
+Preparation dropped from 32.1-42.4 ms to 5.2-8.1 ms across the tabulated open
+Vanilla workloads at 1 thread (and from 7.7-9.5 ms to 2.2-3.7 ms at 16 threads).
+Running `f6308c1` before `v0.27.0` on Vanilla 1 thread produced matching ratios
+(for example `open-ranking-max-ar-high-level` 40.00 to 11.51 ms, 3.48x;
+`all-upgrades-max-ar-high-level` 51.37 to 16.05 ms, 3.20x;
+`open-aow-first-hit-high-level` 76.18 to 36.99 ms, 2.06x).
+
+Of the remaining 15 Vanilla cases, the other open Max AR and katana cases sped
+up 2.13x-5.30x at 1 thread, 1.93x-4.72x at 2 threads, and 1.19x-3.46x at 16
+threads, `locked-wild-strikes-25` sped up 1.37x-1.58x across 1-16 threads, and
+fixed AoW plus `locked-flame-skewer-control` dropped below 0.06 ms
+(3.61x-29.54x faster). Two top-500 locked-Ash export cases showed small sub-1 ms
+slowdowns of 4.8%-8.8%: `locked-wild-strikes-export-500` moved from 10.92 to
+11.88 ms at 1 thread (0.92x) and 7.42 to 7.83 ms at 16 threads (0.95x), and
+`locked-war-cry-export-500` moved from 10.02 to 10.80 ms at 1 thread (0.93x) and
+5.38 to 5.64 ms at 16 threads (0.95x).
+
+#### Convergence phase benchmark (1, 2, and 16 threads)
+
+2 warmups, 7 repeats (`convergence-3.0.3.0-r5`, `aow-routes-effects-v9/exact-v3`).
+
+##### 1 thread
+
+| Case | Total before / after (ms) | Before / after range (ms) | Speedup | Prep before / after (share after) | Scoring before / after (speedup) | Mat before / after (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| open-ranking-max-ar | 68.17 / 12.40 | 65.91-76.20 / 12.07-12.54 | 5.50x | 63.68 / 7.93 (63.9%) | 4.39 / 4.31 (1.02x) | 0.11 / 0.10 |
+| open-ranking-max-ar-high-level | 69.68 / 13.88 | 67.42-77.19 / 12.24-14.27 | 5.02x | 63.03 / 7.32 (52.7%) | 7.10 / 6.22 (1.14x) | 0.11 / 0.10 |
+| all-upgrades-max-ar-high-level | 78.03 / 20.10 | 73.62-80.95 / 18.92-21.19 | 3.88x | 64.98 / 8.00 (39.8%) | 12.75 / 12.48 (1.02x) | 0.27 / 0.27 |
+| open-ranking-max-ar-export-500 | 108.50 / 49.44 | 107.08-120.15 / 47.30-53.24 | 2.19x | 62.74 / 7.01 (14.2%) | 38.48 / 36.37 (1.06x) | 7.16 / 6.72 |
+| open-bleed-level-93-25 | 80.50 / 22.80 | 79.26-84.77 / 21.33-23.62 | 3.53x | 62.60 / 8.88 (38.9%) | 17.22 / 13.77 (1.25x) | 0.01 / 0.01 |
+| all-upgrades-bleed-level-93-25 | 85.06 / 25.57 | 83.19-87.07 / 23.91-31.65 | 3.33x | 65.48 / 9.14 (35.8%) | 19.19 / 16.42 (1.17x) | 0.01 / 0.01 |
+| open-aow-first-hit-high-level | 185.85 / 110.61 | 183.18-194.87 / 107.40-113.94 | 1.68x | 77.63 / 5.98 (5.4%) | 107.07 / 104.15 (1.03x) | 0.05 / 0.06 |
+| open-aow-full-sequence-high-level | 195.51 / 108.07 | 190.69-199.37 / 102.74-111.14 | 1.81x | 76.05 / 6.20 (5.7%) | 115.67 / 101.70 (1.14x) | 0.15 / 0.15 |
+| weapon-open-aow-full-sequence | 7.45 / 3.13 | 6.92-9.17 / 3.11-3.16 | 2.38x | 1.60 / 0.08 (2.4%) | 5.78 / 2.99 (1.93x) | 0.07 / 0.06 |
+| custom-stats-open-ranking-25 | 64.35 / 9.48 | 61.97-80.76 / 9.38-10.69 | 6.79x | 58.87 / 4.97 (52.4%) | 4.93 / 4.28 (1.15x) | 0.36 / 0.32 |
+
+##### 2 threads and 16 threads (total median ms and speedup)
+
+| Case | 2T before / after (ms) | 2T speedup | 16T before / after (ms) | 16T speedup | 16T prep before / after (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| open-ranking-max-ar | 58.35 / 10.50 | 5.56x | 18.04 / 4.72 | 3.82x | 16.84 / 3.65 |
+| open-ranking-max-ar-high-level | 60.49 / 12.11 | 5.00x | 18.64 / 4.10 | 4.55x | 16.51 / 2.06 |
+| all-upgrades-max-ar-high-level | 66.07 / 18.57 | 3.56x | 20.01 / 5.06 | 3.96x | 15.96 / 2.03 |
+| open-ranking-max-ar-export-500 | 97.03 / 45.72 | 2.12x | 32.23 / 18.75 | 1.72x | 15.83 / 2.74 |
+| open-bleed-level-93-25 | 68.68 / 19.23 | 3.57x | 19.56 / 5.88 | 3.33x | 15.27 / 2.27 |
+| all-upgrades-bleed-level-93-25 | 73.44 / 20.82 | 3.53x | 22.64 / 5.98 | 3.78x | 15.59 / 2.28 |
+| open-aow-first-hit-high-level | 203.11 / 128.40 | 1.58x | 39.13 / 23.30 | 1.68x | 19.50 / 3.26 |
+| open-aow-full-sequence-high-level | 205.95 / 119.31 | 1.73x | 39.77 / 21.85 | 1.82x | 19.12 / 3.37 |
+| weapon-open-aow-full-sequence | 7.02 / 3.14 | 2.23x | 2.95 / 1.41 | 2.09x | 0.90 / 0.13 |
+| custom-stats-open-ranking-25 | 55.33 / 9.04 | 6.12x | 15.75 / 3.21 | 4.91x | 14.42 / 1.95 |
+
+The remaining 12 Convergence cases sped up 1.03x-11.76x at 1 thread (with
+`open-ranking-max-ar-level-9` dropping from 43.11 to 3.67 ms), 0.99x-9.75x at 2
+threads, and 0.96x-9.02x at 16 threads (`locked-war-cry-export-500` moved from
+6.06 to 6.33 ms at 16 threads, 0.96x).
+
+#### 50-level range fingerprints (Vanilla and Convergence, 1, 2, and 16 threads)
+
+`benchmark_range_fingerprint`, Uchigatana, open Ash, 50 levels (13 Vanilla
+affinities, 22 Convergence affinities; 1 warmup, 5 repeats). All 24/24 SHA-256
+digests matched across `v0.27.0` and `f6308c1`:
+
+| Profile | Objective | Threads | Before / after (ms) | Before / after range (ms) | Speedup (change) | SHA-256 prefix |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Vanilla | Max AR | 1 | 81.0 / 20.6 | 80.6-81.2 / 20.2-21.7 | 3.93x (-74.6%) | `154cc9e3f7fd` |
+| Vanilla | Bleed | 1 | 78.3 / 19.6 | 77.8-78.5 / 19.4-19.8 | 3.99x (-75.0%) | `3921481f8543` |
+| Vanilla | AoW first hit | 1 | 33.3 / 18.5 | 32.4-34.1 / 18.4-18.8 | 1.80x (-44.4%) | `b51cd84eb440` |
+| Vanilla | AoW full sequence | 1 | 131.7 / 78.6 | 130.5-135.0 / 78.1-78.8 | 1.68x (-40.3%) | `dba8bcd12ef5` |
+| Vanilla | Max AR | 2 | 69.7 / 24.5 | 57.5-70.5 / 24.3-24.7 | 2.84x (-64.8%) | `154cc9e3f7fd` |
+| Vanilla | Bleed | 2 | 68.4 / 24.5 | 59.4-69.2 / 15.4-25.8 | 2.79x (-64.2%) | `3921481f8543` |
+| Vanilla | AoW first hit | 2 | 28.5 / 16.2 | 23.6-29.4 / 15.8-17.2 | 1.76x (-43.2%) | `b51cd84eb440` |
+| Vanilla | AoW full sequence | 2 | 109.0 / 66.1 | 109.0-109.5 / 60.4-67.0 | 1.65x (-39.4%) | `dba8bcd12ef5` |
+| Vanilla | Max AR | 16 | 12.7 / 4.7 | 12.0-13.1 / 4.5-5.4 | 2.70x (-63.0%) | `154cc9e3f7fd` |
+| Vanilla | Bleed | 16 | 12.3 / 5.5 | 11.5-12.8 / 5.2-5.7 | 2.24x (-55.3%) | `3921481f8543` |
+| Vanilla | AoW first hit | 16 | 6.6 / 4.9 | 6.5-7.3 / 4.5-5.0 | 1.35x (-25.8%) | `b51cd84eb440` |
+| Vanilla | AoW full sequence | 16 | 19.9 / 12.9 | 19.1-21.6 / 12.3-13.4 | 1.54x (-35.2%) | `dba8bcd12ef5` |
+| Convergence | Max AR | 1 | 297.0 / 50.1 | 297.0-299.6 / 49.8-50.5 | 5.93x (-83.1%) | `2d07720ec115` |
+| Convergence | Bleed | 1 | 243.6 / 14.5 | 243.2-243.8 / 14.4-19.9 | 16.80x (-94.0%) | `adcb14d9326f` |
+| Convergence | AoW first hit | 1 | 124.3 / 88.3 | 123.8-130.4 / 86.1-94.7 | 1.41x (-29.0%) | `3e0eda996264` |
+| Convergence | AoW full sequence | 1 | 370.0 / 159.5 | 367.3-388.0 / 157.8-161.1 | 2.32x (-56.9%) | `5e3107bdf3d8` |
+| Convergence | Max AR | 2 | 254.8 / 103.4 | 236.2-255.2 / 102.2-104.2 | 2.46x (-59.4%) | `2d07720ec115` |
+| Convergence | Bleed | 2 | 223.7 / 85.1 | 222.9-224.0 / 85.0-85.2 | 2.63x (-62.0%) | `adcb14d9326f` |
+| Convergence | AoW first hit | 2 | 106.9 / 77.6 | 78.8-114.5 / 48.2-83.7 | 1.38x (-27.4%) | `3e0eda996264` |
+| Convergence | AoW full sequence | 2 | 310.7 / 137.7 | 227.4-317.6 / 112.1-138.4 | 2.26x (-55.7%) | `5e3107bdf3d8` |
+| Convergence | Max AR | 16 | 45.7 / 23.5 | 45.0-47.2 / 21.5-26.7 | 1.94x (-48.6%) | `2d07720ec115` |
+| Convergence | Bleed | 16 | 41.6 / 19.6 | 39.0-45.8 / 17.7-19.9 | 2.12x (-52.9%) | `adcb14d9326f` |
+| Convergence | AoW first hit | 16 | 30.2 / 26.8 | 27.3-33.3 / 23.8-31.6 | 1.13x (-11.3%) | `3e0eda996264` |
+| Convergence | AoW full sequence | 16 | 57.2 / 31.1 | 53.1-57.6 / 26.2-35.8 | 1.84x (-45.6%) | `5e3107bdf3d8` |
+
+The 50-level Max AR and Bleed regressions introduced in `v0.27.0` are gone:
+Vanilla 50-level Max AR and Bleed now run 3.93x and 3.99x faster than `v0.27.0`
+at 1 thread (and over 3.2x faster than `v0.26.0`), and Convergence Bleed dropped
+from 243.6 ms to 14.5 ms (16.80x) at 1 thread. On 50-level Max AR and Bleed,
+2 threads is slower than 1 thread (for example Convergence Bleed 14.5 ms at 1T vs
+85.1 ms at 2T) because parallel workers keep thread-local score cutoffs and
+DP caches instead of sharing serial pruning state immediately; at 16 threads,
+wall time drops back below 1 thread on Vanilla and beats `v0.27.0` by 1.94x-2.12x
+on Convergence.
+
+#### Shared level range, startup, peak memory, and browser WASM
+
+`benchmark_level_range` (`--repeats=5 --horizons=10,50,200`, 3 Uchigatana
+affinities, 1 warmup, 5 repeats; identical result fingerprints across builds):
+
+| Threads | Horizon | Independent v0.27.0 / after (ms) | Shared v0.27.0 / after (ms) | Shared-vs-indep before / after |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 10 | 11.36 / 0.91 (12.46x) | 1.10 / 0.19 (5.66x) | 10.34x / 4.69x |
+| 1 | 50 | 57.49 / 6.20 (9.27x) | 1.68 / 0.73 (2.31x) | 34.16x / 8.50x |
+| 1 | 200 | 247.58 / 44.48 (5.57x) | 4.78 / 2.79 (1.71x) | 51.85x / 15.96x |
+| 2 | 10 | 13.42 / 0.95 (14.15x) | 1.45 / 0.39 (3.75x) | 9.26x / 2.46x |
+| 2 | 50 | 64.49 / 6.69 (9.64x) | 2.54 / 1.56 (1.62x) | 25.44x / 4.28x |
+| 2 | 200 | 284.21 / 45.15 (6.30x) | 6.43 / 5.28 (1.22x) | 44.20x / 8.55x |
+| 16 | 10 | 13.85 / 1.04 (13.34x) | 1.67 / 0.54 (3.08x) | 8.28x / 1.91x |
+| 16 | 50 | 67.78 / 6.63 (10.23x) | 2.00 / 0.99 (2.02x) | 33.90x / 6.69x |
+| 16 | 200 | 294.29 / 44.37 (6.63x) | 3.26 / 1.94 (1.68x) | 90.15x / 22.82x |
+
+Startup (`benchmark_profile_load 15`) stayed unchanged within noise because
+`SearchIndex` initializes lazily on first search (and on desktop after startup):
+
+- 1 thread: sequential 78.1 ms (min 74.1) vs 77.9 ms (min 70.6); side by side
+  71.3 ms (min 59.7) vs 70.5 ms (min 63.2).
+- 16 threads: sequential 54.3 ms (min 47.1) vs 54.7 ms (min 50.0); side by side
+  32.4 ms (min 29.1) vs 33.5 ms (min 27.5).
+
+OS peak memory (`GetProcessMemoryInfo`, `--warmups=0 --repeats=1` for phases,
+`repeats=1` for 50-level ranges):
+
+| Workload | Profile | 1T WS before / after (MiB, delta) | 16T WS before / after (MiB, delta) | 16T PF delta (MiB) |
+| --- | --- | ---: | ---: | ---: |
+| open-ranking-max-ar-high-level | Vanilla | 26.25 / 25.42 (-0.83) | 31.98 / 29.50 (-2.48) | -2.84 |
+| all-upgrades-max-ar-high-level | Vanilla | 26.86 / 25.57 (-1.29) | 32.90 / 31.81 (-1.09) | -1.10 |
+| open-ranking-max-ar-export-500 | Vanilla | 29.03 / 28.67 (-0.36) | 35.73 / 36.84 (+1.11) | +1.30 |
+| open-aow-first-hit-high-level | Vanilla | 27.23 / 25.42 (-1.81) | 31.24 / 28.60 (-2.64) | -2.78 |
+| open-aow-full-sequence-high-level | Vanilla | 27.14 / 25.56 (-1.58) | 31.40 / 30.48 (-0.92) | -1.44 |
+| open-bleed-level-93-25 | Vanilla | 26.36 / 25.56 (-0.80) | 34.60 / 32.65 (-1.95) | -2.03 |
+| all-upgrades-bleed-level-93-25 | Vanilla | 26.79 / 25.48 (-1.31) | 33.29 / 33.24 (-0.05) | -0.10 |
+| open-ranking-max-ar-high-level | Convergence | 37.97 / 32.09 (-5.88) | 44.68 / 39.97 (-4.71) | -5.25 |
+| all-upgrades-max-ar-high-level | Convergence | 38.19 / 32.14 (-6.05) | 45.07 / 40.16 (-4.91) | -5.18 |
+| open-aow-first-hit-high-level | Convergence | 40.90 / 31.61 (-9.29) | 45.84 / 39.43 (-6.41) | -6.71 |
+| open-aow-full-sequence-high-level | Convergence | 40.66 / 31.70 (-8.96) | 44.86 / 39.85 (-5.01) | -5.78 |
+| open-bleed-level-93-25 | Convergence | 37.96 / 32.18 (-5.78) | 47.26 / 39.98 (-7.28) | -7.59 |
+| all-upgrades-bleed-level-93-25 | Convergence | 38.15 / 32.09 (-6.06) | 46.09 / 39.83 (-6.26) | -7.01 |
+| 50L range Max AR | Vanilla | 29.36 / 29.54 (+0.18) | 34.99 / 36.49 (+1.50) | +1.02 |
+| 50L range Bleed | Vanilla | 25.62 / 25.58 (-0.04) | 32.35 / 32.13 (-0.22) | -0.34 |
+| 50L range AoW first hit | Vanilla | 25.62 / 25.46 (-0.16) | 29.45 / 29.78 (+0.33) | +0.01 |
+| 50L range AoW full sequence | Vanilla | 43.58 / 44.14 (+0.56) | 49.95 / 52.03 (+2.08) | +2.12 |
+| 50L range Max AR | Convergence | 49.30 / 49.78 (+0.48) | 58.41 / 58.18 (-0.23) | -0.07 |
+| 50L range Bleed | Convergence | 28.13 / 28.41 (+0.28) | 48.10 / 41.66 (-6.44) | -5.94 |
+| 50L range AoW first hit | Convergence | 36.32 / 37.24 (+0.92) | 43.78 / 47.63 (+3.85) | +4.35 |
+| 50L range AoW full sequence | Convergence | 47.47 / 48.55 (+1.08) | 55.96 / 59.36 (+3.40) | +3.96 |
+
+Eliminating per-request heap allocations cut peak working set by 0.05-2.64 MiB
+across Vanilla open and all-upgrades searches (0.36-2.64 MiB on `open-*`,
+0.05-1.31 MiB on `all-upgrades-*`, aside from `export-500` at 16T, +1.11 MiB)
+and 4.71-9.29 MiB on Convergence open searches. Retaining presorted range hulls
+added at most 2.08 MiB on Vanilla 50-level ranges and 3.85 MiB on Convergence
+50-level ranges (all under 60 MiB peak working set).
+
+Browser WASM worker A/B timings in headless Chromium (`wasm32-unknown-unknown`
+release builds; `.wasm` asset 3,666.91 kB / 1,379.16 kB gzip level 9 in `v0.27.0`
+vs 3,799.25 kB / 1,437.14 kB gzip level 9 in `f6308c1`; cold ready 240.3 vs
+226.0 ms, WASM compile 15.3 vs 16.1 ms, lazy Convergence catalog load 103.0 vs
+107.7 ms; 1 warmup + 5 repeats for searches, 1 warmup + 3 repeats for 50-level
+Affinity Watch):
+
+| Workload | Profile | v0.27.0 median ms (range) | After median ms (range) | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| open-ranking-max-ar-high-level | Vanilla | 44.3 (44.2-50.6) | 16.7 (16.3-21.7) | 2.65x |
+| all-upgrades-max-ar-high-level | Vanilla | 59.3 (58.6-63.7) | 26.8 (24.6-32.5) | 2.21x |
+| open-bleed-level-93-25 | Vanilla | 59.0 (58.1-63.4) | 25.2 (24.0-28.6) | 2.34x |
+| all-upgrades-bleed-level-93-25 | Vanilla | 86.6 (86.4-87.2) | 49.0 (46.4-54.3) | 1.77x |
+| open-aow-first-hit-high-level | Vanilla | 111.4 (109.4-117.7) | 68.4 (67.1-72.1) | 1.63x |
+| open-aow-full-sequence-high-level | Vanilla | 127.7 (124.9-129.3) | 77.9 (77.0-87.4) | 1.64x |
+| open-ranking-max-ar-export-500 | Vanilla | 132.2 (130.7-135.9) | 102.0 (100.5-107.2) | 1.30x |
+| locked-lifesteal-fist-solve | Vanilla | 1.2 (1.1-1.4) | 1.1 (1.0-1.3) | 1.09x |
+| custom-stats-open-ranking-25 | Convergence | 71.9 (70.4-73.0) | 15.0 (14.9-15.7) | 4.79x |
+| custom-all-upgrades-max-ar | Convergence | 69.1 (68.5-71.5) | 12.3 (12.3-12.8) | 5.62x |
+| custom-aow-first-hit | Convergence | 235.5 (233.2-237.7) | 155.1 (152.6-161.9) | 1.52x |
+| custom-aow-full-sequence | Convergence | 234.2 (233.1-241.1) | 155.2 (154.0-158.4) | 1.51x |
+| 50L Affinity Watch Max AR | Vanilla | 12.3 (10.2-12.4) | 9.1 (7.1-10.2) | 1.35x |
+| 50L Affinity Watch Bleed | Vanilla | 6.3 (6.1-6.4) | 3.6 (3.5-3.9) | 1.75x |
+| 50L Affinity Watch AoW first hit | Vanilla | 14.2 (13.3-14.8) | 8.2 (7.0-8.3) | 1.73x |
+| 50L Affinity Watch AoW full sequence | Vanilla | 97.6 (97.5-97.8) | 72.2 (71.5-72.5) | 1.35x |
+
 ## Independent versus shared level-range evaluation
 
 The range command above starts at level 80 and measures independent optimization
