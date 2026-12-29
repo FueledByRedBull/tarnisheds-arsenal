@@ -12,7 +12,7 @@ build into comparisons and level-by-level progression plans.
 
 [**Open in browser**](https://tarnisheds-arsenal.pages.dev)
 · [**Download desktop app**](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/latest)
-· [What's new in v0.26.0](docs/release-notes/v0.26.0.md)
+· [What's new in v0.27.0](docs/release-notes/v0.27.0.md)
 
 [![CI](https://img.shields.io/github/actions/workflow/status/FueledByRedBull/tarnisheds-arsenal/ci.yml?branch=main&style=flat-square&label=CI&labelColor=101315&logo=githubactions&logoColor=white)](https://github.com/FueledByRedBull/tarnisheds-arsenal/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/FueledByRedBull/tarnisheds-arsenal?style=flat-square&label=release&labelColor=101315&color=c9a45c)](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/latest)
@@ -53,7 +53,7 @@ in the multi-threaded desktop app.
 
 Choose an asset from the
 [latest published release](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/latest).
-The [v0.26.0 release notes](docs/release-notes/v0.26.0.md) list versioned downloads,
+The [v0.27.0 release notes](docs/release-notes/v0.27.0.md) list versioned downloads,
 calculation changes, and verification limits.
 
 | Choose | Best for |
@@ -227,7 +227,7 @@ See [Convergence coverage](docs/model-reference.md#convergence).
 
 | I want to... | Read |
 | --- | --- |
-| See what changed in the current release | [v0.26.0 notes](docs/release-notes/v0.26.0.md) · [All versions](docs/release-notes/README.md) |
+| See what changed in the current release | [v0.27.0 notes](docs/release-notes/v0.27.0.md) · [All versions](docs/release-notes/README.md) |
 | Understand supported mechanics and limitations | [Model reference](docs/model-reference.md) |
 | Find components and trace a calculation | [Optimizer overview](docs/design/optimizer-overview.md) |
 | Inspect the exact ranking contract and proof | [Optimizer mathematics](docs/design/optimizer-math.md) |
@@ -292,12 +292,19 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-The standalone WebAssembly browser build is isolated from the desktop build and CI:
-desktop checks do not require `wasm-pkg` or WebAssembly tooling. To build the static
-browser bundle separately, compile `core/er_optimizer_wasm` for
-`wasm32-unknown-unknown` with `wasm-bindgen` into `apps/desktop/src/wasm-pkg`, then build
-`dist-web` with `VITE_WASM_BACKEND=1` and run `node scripts/prepare-web-dist.mjs` to
-write the isolation headers and `robots.txt`.
+Desktop checks do not require prebuilt `wasm-pkg` bindings, while CI still verifies
+`core/er_optimizer_wasm` formatting, Clippy, and `wasm32-unknown-unknown` compilation.
+To build and smoke-test the standalone browser bundle locally (with
+`wasm32-unknown-unknown` and the pinned `wasm-bindgen` CLI installed):
+
+```powershell
+cd apps/desktop
+npm run build:web
+npm run test:web
+```
+
+`npm run build:web` writes `apps/desktop/dist-web` together with the isolation headers
+and `robots.txt` from `scripts/prepare-web-dist.mjs`.
 
 The full checks and setup live in [CI](.github/workflows/ci.yml). The core is in
 `core/er_optimizer_core`, the optional WASM wrapper in `core/er_optimizer_wasm`, and the
