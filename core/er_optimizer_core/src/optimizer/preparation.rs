@@ -94,13 +94,12 @@ pub(super) fn prepare_weapons<'a>(
     prepare_weapons_with_cancel(request, data, Some(constraints), &mut || true)
 }
 
-// Weapons each Rayon thread prepares between cancellation checks. Scaling the chunk with the
-// pool keeps one chunk to a few milliseconds of wall time on any thread count, far inside the
-// 250 ms cancellation target, while large pools still get enough work per barrier.
+// Weapons each Rayon thread prepares between cancellation checks. Scaling by thread count
+// keeps outer fork/join barriers rare while staying far inside the 250 ms cancellation target.
 pub(super) const PREPARE_WEAPONS_PER_THREAD: usize = 64;
 
 pub(super) fn prepare_weapon_chunk() -> usize {
-    PREPARE_WEAPONS_PER_THREAD * rayon::current_num_threads()
+    PREPARE_WEAPONS_PER_THREAD * rayon::current_num_threads().max(1)
 }
 
 pub(super) fn prepare_weapons_with_cancel<'a>(
@@ -125,8 +124,16 @@ pub(super) fn prepare_weapons_with_cancel<'a>(
         }
         let prepared: Vec<Result<Vec<PreparedWeapon<'a>>, String>> = chunk
             .par_iter()
-            .map(|&(weapon_ord, weapon)| {
-                prepare_matching_weapon(weapon_ord, weapon, request, data, index, constraints)
+            .map_init(Vec::new, |scratch, &(weapon_ord, weapon)| {
+                prepare_matching_weapon(
+                    weapon_ord,
+                    weapon,
+                    request,
+                    data,
+                    index,
+                    constraints,
+                    scratch,
+                )
             })
             .collect();
         for weapon in prepared {
@@ -143,8 +150,9 @@ fn prepare_matching_weapon<'a>(
     weapon: &'a Weapon,
     request: &OptimizeRequest,
     data: &'a GameData,
-    index: &SearchIndex,
+    index: &'a SearchIndex,
     constraints: Option<CombatConstraints>,
+    aow_scratch: &mut Vec<AowChoice<'a>>,
 ) -> Result<Vec<PreparedWeapon<'a>>, String> {
     if !data.weapon_ar_supported(weapon) {
         return Ok(Vec::new());
@@ -158,15 +166,32 @@ fn prepare_matching_weapon<'a>(
     let Some(upgrades) = available_upgrades(weapon, request, data) else {
         return Ok(Vec::new());
     };
-    let Some(aow_choices) = resolve_aow_choices_indexed(weapon_ord, weapon, request, data, index)?
+    let Some(aow_choices) =
+        resolve_aow_choices_indexed_scratch(weapon_ord, weapon, request, data, index, aow_scratch)?
     else {
         return Ok(Vec::new());
     };
     let Some(min_bleed) = request.requirements.min_bleed_buildup else {
-        return Ok(vec![prepared_entry(weapon, aow_choices, upgrades, 0, data)]);
+        return Ok(vec![prepared_entry(
+            weapon_ord,
+            weapon,
+            aow_choices,
+            upgrades,
+            0,
+            index,
+            data,
+        )]);
     };
-    let mut entries =
-        split_by_bleed_floor(weapon, request, data, aow_choices, upgrades, min_bleed)?;
+    let mut entries = split_by_bleed_floor(
+        weapon_ord,
+        weapon,
+        request,
+        index,
+        data,
+        aow_choices,
+        upgrades,
+        min_bleed,
+    )?;
     if let Some(constraints) = constraints {
         entries.retain(|entry| {
             weapon_requirements_can_fit(request, constraints, weapon, entry.arc_floor)
@@ -175,18 +200,53 @@ fn prepare_matching_weapon<'a>(
     Ok(entries)
 }
 
+pub(super) fn build_dominated_flags(
+    weapon_ord: usize,
+    weapon: &Weapon,
+    upgrades: &[u8],
+    index: &SearchIndex,
+    data: &GameData,
+) -> DominatedFlags {
+    if upgrades.len() <= 1 {
+        return DominatedFlags::Bits(0);
+    }
+    let pair_count = upgrades.len() - 1;
+    let is_dom = |pair: &[u8]| {
+        if pair[1] == pair[0].saturating_add(1) {
+            index.adjacent_upgrade_inputs_dominated(weapon_ord, pair[0])
+        } else {
+            None
+        }
+        .unwrap_or_else(|| {
+            crate::math::exact::upgrade_inputs_dominated(weapon, pair[0], pair[1], data)
+        })
+    };
+    if pair_count <= 64 {
+        let mut bits = 0_u64;
+        for (idx, pair) in upgrades.windows(2).enumerate() {
+            if is_dom(pair) {
+                bits |= 1_u64 << idx;
+            }
+        }
+        DominatedFlags::Bits(bits)
+    } else {
+        DominatedFlags::Heap(upgrades.windows(2).map(is_dom).collect())
+    }
+}
+
 fn prepared_entry<'a>(
+    weapon_ord: usize,
     weapon: &'a Weapon,
     aow_choices: Vec<AowChoice<'a>>,
     upgrades: UpgradeList,
     arc_floor: u8,
+    index: &SearchIndex,
     data: &GameData,
 ) -> PreparedWeapon<'a> {
-    let inputs_dominated_by_next = upgrades
-        .windows(2)
-        .map(|pair| crate::math::exact::upgrade_inputs_dominated(weapon, pair[0], pair[1], data))
-        .collect();
+    let inputs_dominated_by_next =
+        build_dominated_flags(weapon_ord, weapon, &upgrades, index, data);
     PreparedWeapon {
+        weapon_ord,
         weapon,
         aow_choices,
         upgrades,
@@ -199,9 +259,12 @@ fn prepared_entry<'a>(
 /// `min_bleed`, dropping pairs that cannot reach it. Bleed reads an Ash only through its
 /// bleed effect fields, so choices sharing them share every floor; choices keep table
 /// order inside an entry, and entries follow first appearance.
+#[allow(clippy::too_many_arguments)]
 fn split_by_bleed_floor<'a>(
+    weapon_ord: usize,
     weapon: &'a Weapon,
     request: &OptimizeRequest,
+    index: &SearchIndex,
     data: &GameData,
     aow_choices: Vec<AowChoice<'a>>,
     upgrades: UpgradeList,
@@ -248,10 +311,12 @@ fn split_by_bleed_floor<'a>(
                     .collect(),
             );
             entries.push(prepared_entry(
+                weapon_ord,
                 weapon,
                 choices.clone(),
                 entry_upgrades,
                 floor,
+                index,
                 data,
             ));
         }
@@ -459,9 +524,36 @@ pub(super) fn weapon_type_matches(weapon: &Weapon, type_key: &str) -> bool {
             .any(|key| key.eq_ignore_ascii_case(type_key))
 }
 
+const UPGRADE_LEVELS: [u8; 256] = {
+    let mut arr = [0_u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        arr[i] = i as u8;
+        i += 1;
+    }
+    arr
+};
+
+#[derive(Clone, Debug)]
+pub(super) enum DominatedFlags {
+    Bits(u64),
+    Heap(Vec<bool>),
+}
+
+impl DominatedFlags {
+    #[inline]
+    pub(super) fn get(&self, idx: usize) -> Option<bool> {
+        match self {
+            Self::Bits(mask) => (idx < 64).then(|| ((*mask >> idx) & 1) != 0),
+            Self::Heap(vec) => vec.get(idx).copied(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum UpgradeList {
     Single([u8; 1]),
+    Range { start: u8, len: u8 },
     Many(Vec<u8>),
 }
 
@@ -470,12 +562,31 @@ impl UpgradeList {
         Self::Single([level])
     }
 
+    pub(super) fn range(start: u8, len: u8) -> Self {
+        debug_assert!(usize::from(start) + usize::from(len) <= UPGRADE_LEVELS.len());
+        if len == 1 {
+            Self::Single([start])
+        } else {
+            Self::Range { start, len }
+        }
+    }
+
     pub(super) fn from_vec(levels: Vec<u8>) -> Self {
         if levels.len() == 1 {
-            Self::Single([levels[0]])
-        } else {
-            Self::Many(levels)
+            return Self::Single([levels[0]]);
         }
+        if !levels.is_empty()
+            && levels.len() <= usize::from(u8::MAX)
+            && levels
+                .windows(2)
+                .all(|pair| pair[1] == pair[0].saturating_add(1) && pair[1] > pair[0])
+        {
+            return Self::Range {
+                start: levels[0],
+                len: levels.len() as u8,
+            };
+        }
+        Self::Many(levels)
     }
 }
 
@@ -485,6 +596,10 @@ impl std::ops::Deref for UpgradeList {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Single(level) => level.as_slice(),
+            Self::Range { start, len } => {
+                let s = usize::from(*start);
+                &UPGRADE_LEVELS[s..s + usize::from(*len)]
+            }
             Self::Many(levels) => levels.as_slice(),
         }
     }
@@ -531,12 +646,33 @@ pub(super) fn available_upgrades(
             .then(|| UpgradeList::single(fixed));
     }
 
+    let limit = usize::from(cap).min(levels.len().saturating_sub(1));
+    let mut first: Option<u8> = None;
+    let mut count = 0_usize;
+    let mut contiguous = true;
+    for (level, value) in levels.iter().enumerate().take(limit + 1) {
+        if value.is_some() {
+            if let Some(start) = first {
+                if level != usize::from(start) + count {
+                    contiguous = false;
+                    break;
+                }
+            } else {
+                first = Some(level as u8);
+            }
+            count += 1;
+        }
+    }
+    let start = first?;
+    if contiguous && count <= usize::from(u8::MAX) {
+        return Some(UpgradeList::range(start, count as u8));
+    }
+
     let out: Vec<u8> = levels
         .iter()
         .enumerate()
-        .filter_map(|(level, value)| {
-            (value.is_some() && level <= usize::from(cap)).then_some(level as u8)
-        })
+        .take(limit + 1)
+        .filter_map(|(level, value)| value.is_some().then_some(level as u8))
         .collect();
     (!out.is_empty()).then(|| UpgradeList::from_vec(out))
 }
@@ -567,6 +703,7 @@ pub(super) fn resolve_aow_choices<'a>(
 fn native_skill_choice_indexed<'a>(
     weapon: &'a Weapon,
     meta: &WeaponIndexMeta,
+    prep_meta: &'a crate::search_index::WeaponPrepMeta,
     data: &'a GameData,
 ) -> Option<AowChoice<'a>> {
     if !meta.native_compatible {
@@ -575,16 +712,11 @@ fn native_skill_choice_indexed<'a>(
     let native_skill_id = meta.native_skill_id?;
     let aow =
         (meta.native_aow_ord != NO_AOW_ORD).then(|| &data.aows[usize::from(meta.native_aow_ord)]);
-    let source_rows = if meta.native_has_exact_rows {
-        data.native_skill_attack_rows(weapon.weapon_id)
-    } else {
-        data.aow_attack_rows(native_skill_id)
-    };
     let skill_name = weapon
         .native_skill_name
         .as_deref()
         .or_else(|| aow.map(|aow| aow.name.as_str()))
-        .or_else(|| source_rows.first().map(|row| row.aow_name.as_str()))
+        .or(prep_meta.native_skill_fallback_name.as_deref())
         .filter(|name| !name.is_empty());
     Some(AowChoice {
         no_applied_ash: weapon.affinity.eq_ignore_ascii_case(STANDARD_AFFINITY),
@@ -596,22 +728,39 @@ fn native_skill_choice_indexed<'a>(
     })
 }
 
+#[cfg(test)]
 pub(super) fn resolve_aow_choices_indexed<'a>(
     weapon_ord: usize,
     weapon: &'a Weapon,
     request: &OptimizeRequest,
     data: &'a GameData,
-    index: &SearchIndex,
+    index: &'a SearchIndex,
+) -> Result<Option<Vec<AowChoice<'a>>>, String> {
+    let mut scratch = Vec::new();
+    resolve_aow_choices_indexed_scratch(weapon_ord, weapon, request, data, index, &mut scratch)
+}
+
+pub(super) fn resolve_aow_choices_indexed_scratch<'a>(
+    weapon_ord: usize,
+    weapon: &'a Weapon,
+    request: &OptimizeRequest,
+    data: &'a GameData,
+    index: &'a SearchIndex,
+    choices: &mut Vec<AowChoice<'a>>,
 ) -> Result<Option<Vec<AowChoice<'a>>>, String> {
     let meta = index.weapon_meta(weapon_ord);
-    let native = native_skill_choice_indexed(weapon, meta, data);
+    let prep_meta = index.weapon_prep_meta(weapon_ord);
+    let native = native_skill_choice_indexed(weapon, meta, prep_meta, data);
     let native_skill_id = native.and_then(|choice| choice.skill_id);
-    let compat = index.compat_class_aows(meta.compat_class);
+    let compat_entries = index.compat_entries_for_weapon(weapon_ord);
+    let scores_skill = request.objective.scores_skill();
+    let has_override = prep_meta.has_aow_override();
 
     // Every objective's fixed-stat evaluation scores the chosen Ash's route, and no route
     // with per-hit attack power can be scored yet, so those choices are skipped for every
     // objective instead of failing the whole search.
-    let mut choices = Vec::with_capacity(compat.len() + 1);
+    choices.clear();
+    choices.reserve(compat_entries.len().saturating_add(1));
     if let Some(choice) = native
         && !meta.native_unmodeled
     {
@@ -627,9 +776,8 @@ pub(super) fn resolve_aow_choices_indexed<'a>(
             row_set_id: NO_ROW_SET,
         });
     }
-    for &aow_ord in compat {
-        let aow = &data.aows[usize::from(aow_ord)];
-        if let Some(choice) = native.filter(|choice| choice.skill_id == Some(aow.aow_id)) {
+    for &entry in compat_entries {
+        if let Some(choice) = native.filter(|choice| choice.skill_id == Some(entry.aow_id)) {
             if choice.no_applied_ash && !meta.native_unmodeled {
                 let mut applied = choice;
                 applied.no_applied_ash = false;
@@ -637,20 +785,39 @@ pub(super) fn resolve_aow_choices_indexed<'a>(
             }
             continue;
         }
-        let row_set_id = index.row_set_for_weapon_aow(weapon.weapon_id, meta, aow.aow_id);
-        let unmodeled = index
-            .row_set_entry(row_set_id)
-            .is_some_and(|entry| entry.has_unmodeled_attack_power);
-        if !unmodeled {
-            choices.push(AowChoice {
-                no_applied_ash: false,
-                aow: Some(aow),
-                aow_ord,
-                skill_id: Some(aow.aow_id),
-                skill_name: Some(aow.name.as_str()),
-                row_set_id,
-            });
-        }
+        let row_set_id = if !has_override {
+            if entry.has_unmodeled_attack_power() {
+                continue;
+            }
+            if scores_skill && (entry.default_row_set == NO_ROW_SET || entry.is_unsupported()) {
+                continue;
+            }
+            entry.default_row_set
+        } else {
+            let rs_id = index.row_set_for_weapon_aow_ord(
+                weapon.weapon_id,
+                meta,
+                entry.aow_ord,
+                entry.aow_id,
+            );
+            let rs_entry = index.row_set_entry(rs_id);
+            if rs_entry.is_some_and(|e| e.has_unmodeled_attack_power) {
+                continue;
+            }
+            if scores_skill && rs_entry.is_none_or(|e| e.has_unsupported_effect) {
+                continue;
+            }
+            rs_id
+        };
+        let aow = &data.aows[usize::from(entry.aow_ord)];
+        choices.push(AowChoice {
+            no_applied_ash: false,
+            aow: Some(aow),
+            aow_ord: entry.aow_ord,
+            skill_id: Some(entry.aow_id),
+            skill_name: Some(aow.name.as_str()),
+            row_set_id,
+        });
     }
     if let Some(name) = request.aow_name.as_deref() {
         choices.retain(|choice| {
@@ -675,7 +842,6 @@ pub(super) fn resolve_aow_choices_indexed<'a>(
             }
         }
     }
-    let scores_skill = request.objective.scores_skill();
     let has_filters = !request.filters.is_empty();
     // Validated profiles guarantee unique `aow_id` in `data.aows`, so the only possible
     // duplicate skill is the weapon's own `native_skill_id` (native vs applied Ash).
@@ -711,7 +877,12 @@ pub(super) fn resolve_aow_choices_indexed<'a>(
         }
         true
     });
-    Ok((!choices.is_empty()).then_some(choices))
+    if choices.is_empty() {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(choices.len());
+    out.extend_from_slice(choices);
+    Ok(Some(out))
 }
 
 #[cfg(test)]
@@ -721,7 +892,12 @@ pub(super) fn native_skill_choice_for_weapon<'a>(
 ) -> Option<AowChoice<'a>> {
     let index = data.search_index();
     let weapon_ord = find_weapon_ord(weapon, data);
-    native_skill_choice_indexed(weapon, index.weapon_meta(weapon_ord), data)
+    native_skill_choice_indexed(
+        weapon,
+        index.weapon_meta(weapon_ord),
+        index.weapon_prep_meta(weapon_ord),
+        data,
+    )
 }
 
 pub(super) fn select_aow_attack_rows<'a>(
@@ -1061,8 +1237,12 @@ pub(super) fn active_stats_for_choice_indexed(
     data: &GameData,
     index: &SearchIndex,
 ) -> [bool; COMBAT_STAT_COUNT] {
-    let weapon_desc = WeaponRecordDesc::from_weapon(prepared.weapon, data);
-    let weapon_bleed = weapon_can_scale_bleed(prepared, data);
+    let weapon_desc = index
+        .weapon_prep_meta(prepared.weapon_ord)
+        .weapon_record_desc;
+    let weapon_bleed = index
+        .weapon_can_scale_bleed_fast(prepared.weapon_ord, &prepared.upgrades)
+        .unwrap_or_else(|| weapon_can_scale_bleed(prepared, data));
     let base_mask = weapon_desc.ar_active_mask | if weapon_bleed { 1_u8 << STAT_ARC } else { 0 };
     let active_mask = index.active_mask_for_choice(
         &weapon_desc,
@@ -1535,14 +1715,27 @@ mod tests {
         );
 
         let index = data.search_index();
-        let default_choice =
-            native_skill_choice_indexed(&weapon_default, index.weapon_meta(0), &data)
-                .expect("default native choice");
-        let gs_choice = native_skill_choice_indexed(&weapon_gs, index.weapon_meta(1), &data)
-            .expect("gs native choice");
-        let generic_choice =
-            native_skill_choice_indexed(&weapon_generic, index.weapon_meta(2), &data)
-                .expect("generic native choice");
+        let default_choice = native_skill_choice_indexed(
+            &weapon_default,
+            index.weapon_meta(0),
+            index.weapon_prep_meta(0),
+            &data,
+        )
+        .expect("default native choice");
+        let gs_choice = native_skill_choice_indexed(
+            &weapon_gs,
+            index.weapon_meta(1),
+            index.weapon_prep_meta(1),
+            &data,
+        )
+        .expect("gs native choice");
+        let generic_choice = native_skill_choice_indexed(
+            &weapon_generic,
+            index.weapon_meta(2),
+            index.weapon_prep_meta(2),
+            &data,
+        )
+        .expect("generic native choice");
 
         assert_eq!(
             index
@@ -1635,8 +1828,13 @@ mod tests {
 
         let request = base_request();
         let index = data.search_index();
-        let native_choice = native_skill_choice_indexed(&weapon, index.weapon_meta(0), &data)
-            .expect("native choice");
+        let native_choice = native_skill_choice_indexed(
+            &weapon,
+            index.weapon_meta(0),
+            index.weapon_prep_meta(0),
+            &data,
+        )
+        .expect("native choice");
         assert_eq!(
             index
                 .row_set_rows(native_choice.row_set_id, &data)
@@ -1686,5 +1884,12 @@ mod tests {
             (&many).into_iter().copied().collect::<Vec<_>>(),
             vec![0, 3, 6]
         );
+
+        let range = UpgradeList::from_vec((0..=25).collect());
+        assert!(matches!(range, UpgradeList::Range { start: 0, len: 26 }));
+        assert_eq!(range.len(), 26);
+        assert_eq!(range[0], 0);
+        assert_eq!(range[25], 25);
+        assert_eq!(range, (0..=25).collect::<Vec<_>>());
     }
 }

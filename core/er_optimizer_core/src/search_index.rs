@@ -14,6 +14,108 @@ use crate::model::{
 pub(crate) const NO_ROW_SET: u32 = u32::MAX;
 pub(crate) const NO_AOW_ORD: u16 = u16::MAX;
 pub(crate) const NO_COMPAT_CLASS: u16 = u16::MAX;
+pub(crate) const NO_AEC_IDX: u32 = u32::MAX;
+pub(crate) const NO_REINFORCE_ORD: u16 = u16::MAX;
+
+pub(crate) const COMPAT_AOW_FLAG_UNMODELED: u8 = 1 << 0;
+pub(crate) const COMPAT_AOW_FLAG_UNSUPPORTED: u8 = 1 << 1;
+pub(crate) const COMPAT_AOW_FLAG_BLEED_SCALES: u8 = 1 << 2;
+
+pub(crate) const PREP_FLAG_HAS_AOW_OVERRIDE: u8 = 1 << 0;
+pub(crate) const PREP_FLAG_HAS_PASSIVE_OVERLAY: u8 = 1 << 1;
+pub(crate) const PREP_FLAG_BASE_BLEED_NONNEG: u8 = 1 << 2;
+pub(crate) const PREP_FLAG_BASE_BLEED_SCALES: u8 = 1 << 3;
+
+/// Packed compatibility entry for a single Ash of War within a weapon compatibility class
+/// (keyed including `wtype_ord`). Allows non-overridden weapons to iterate compatible Ashes
+/// with zero hash lookups and zero random reads into `data.aows` or `row_sets`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CompatAowEntry {
+    pub(crate) aow_ord: u16,
+    pub(crate) aow_id: u16,
+    pub(crate) default_row_set: u32,
+    pub(crate) flags: u8,
+}
+
+impl CompatAowEntry {
+    #[inline]
+    pub(crate) fn has_unmodeled_attack_power(self) -> bool {
+        (self.flags & COMPAT_AOW_FLAG_UNMODELED) != 0
+    }
+
+    #[inline]
+    pub(crate) fn is_unsupported(self) -> bool {
+        (self.flags & COMPAT_AOW_FLAG_UNSUPPORTED) != 0
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn bleed_scales(self) -> bool {
+        (self.flags & COMPAT_AOW_FLAG_BLEED_SCALES) != 0
+    }
+}
+
+/// Precomputed row-order scheduling estimate terms for a `RowSetEntry`, matching the
+/// per-row `mv_sum` and `fixed_sum` formulas in `optimizer::build_search_work_units_with_estimates`.
+///
+/// For `AowFullSequence`, `best_ar * full_mv_sum + full_fixed_sum` approximates row-by-row
+/// summation (scheduling heuristic only; may differ by a few ULPs from row-by-row `f32`
+/// accumulation). For `AowFirstHit`, `best_ar * first_hit_mv_max + first_hit_fixed_max`
+/// upper-bounds `max_i(best_ar * mv_i + fixed_i)` (exact when one row attains both maxima).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RowSetEstimateTerms {
+    pub(crate) full_mv_sum: f32,
+    pub(crate) full_fixed_sum: f32,
+    pub(crate) first_hit_mv_max: f32,
+    pub(crate) first_hit_fixed_max: f32,
+}
+
+/// Per-weapon preparation metadata precomputed once per `GameData`.
+#[derive(Clone, Debug)]
+pub(crate) struct WeaponPrepMeta {
+    pub(crate) weapon_record_desc: WeaponRecordDesc,
+    pub(crate) aec_idx: u32,
+    pub(crate) has_aec_ext: bool,
+    pub(crate) reinforce_type_ord: u16,
+    #[allow(dead_code)]
+    pub(crate) compat_class: u16,
+    #[allow(dead_code)]
+    pub(crate) wtype_ord: u16,
+    pub(crate) flags: u8,
+    /// Bit `lvl` (`0..64`) is 1 iff bleed buildup scales with ARC at upgrade `lvl`.
+    pub(crate) bleed_scales_mask: u64,
+    /// Bit `lvl` (`0..63`) is 1 iff passive/overlay bleed at `lvl` is dominated by `lvl + 1`
+    /// per `math::exact::upgrade_inputs_dominated`.
+    pub(crate) passive_adj_dom_mask: u64,
+    /// Fallback native skill name read from `source_rows.first()` only when
+    /// `native_compatible && weapon.native_skill_name.is_none() && native_aow_ord == NO_AOW_ORD`.
+    pub(crate) native_skill_fallback_name: Option<Box<str>>,
+}
+
+impl WeaponPrepMeta {
+    #[inline]
+    pub(crate) fn has_aow_override(&self) -> bool {
+        (self.flags & PREP_FLAG_HAS_AOW_OVERRIDE) != 0
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn has_passive_overlay(&self) -> bool {
+        (self.flags & PREP_FLAG_HAS_PASSIVE_OVERLAY) != 0
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn base_bleed_nonneg(&self) -> bool {
+        (self.flags & PREP_FLAG_BASE_BLEED_NONNEG) != 0
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn base_bleed_scales(&self) -> bool {
+        (self.flags & PREP_FLAG_BASE_BLEED_SCALES) != 0
+    }
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct SearchIndexSlot(pub(crate) OnceLock<SearchIndex>);
@@ -69,7 +171,9 @@ pub(crate) struct RowSetEntry {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WeaponIndexMeta {
+    #[allow(dead_code)]
     pub(crate) compat_class: u16,
+    #[allow(dead_code)]
     pub(crate) wtype_ord: u16,
     pub(crate) has_overrides: bool,
     pub(crate) native_compatible: bool,
@@ -150,6 +254,10 @@ pub(crate) type CompiledRoutesWithSource<'r, 'd> = (&'r [CompiledScalarRoute], &
 
 #[derive(Debug)]
 pub(crate) struct SearchIndex {
+    /// Number of entries in `data.aows` (first axis of dense `default_row_set`).
+    aow_count: usize,
+    /// Number of distinct normalized weapon types (second axis of dense `default_row_set`).
+    wtype_count: usize,
     /// First-occurrence `aow_id -> ord` into `data.aows`.
     #[cfg_attr(not(test), allow(dead_code))]
     aow_ord_by_id: HashMap<u16, u16>,
@@ -157,18 +265,32 @@ pub(crate) struct SearchIndex {
     aow_bleed_scales: Box<[bool]>,
     /// Per `weapon_ord` (`0..data.weapons.len()`), precomputed compatibility and native metadata.
     weapon_ord_meta: Box<[WeaponIndexMeta]>,
-    /// Deduplicated compatibility classes: slices of `aow_ord` in `data.aows` table order.
+    /// Per `weapon_ord` (`0..data.weapons.len()`), precomputed preparation/dominance metadata.
+    weapon_prep_meta: Box<[WeaponPrepMeta]>,
+    /// Deduplicated compatibility classes (keyed including `wtype_ord`): slices of `aow_ord` in
+    /// `data.aows` table order.
+    #[cfg_attr(not(test), allow(dead_code))]
     compat_classes: Box<[Box<[u16]>]>,
+    /// Flat pool of packed `CompatAowEntry` values across all compatibility classes.
+    compat_entries_pool: Box<[CompatAowEntry]>,
+    /// `(start, len)` slice into `compat_entries_pool` for each compatibility class.
+    compat_class_ranges: Box<[(u32, u16)]>,
+    /// Per `reinforce_type_ord`, bit `lvl` (`0..63`) is 1 iff reinforce row `lvl` is dominated
+    /// by `lvl + 1` per `math::exact::upgrade_inputs_dominated`.
+    reinforce_adj_dominated: Box<[u64]>,
     /// Flat deduplicated pool of row indices into `RowSource` slices.
     row_idx_pool: Box<[u16]>,
     /// Metadata for every non-empty row set.
     row_sets: Box<[RowSetEntry]>,
+    /// Precomputed scheduling estimate terms aligned 1-to-1 with `row_sets`.
+    row_set_estimate_terms: Box<[RowSetEstimateTerms]>,
     /// Lazy compiled scalar routes, aligned 1-to-1 with `row_sets`.
     lazy_routes: Box<[LazyCompiledRoutes]>,
     /// Slow override terms `(ext_id, stat_idx, dmg_idx | fixed_flag)` referenced by `RowSetActiveDesc`.
     slow_ovr_entries: Box<[(usize, u8, u8)]>,
-    /// Default row set for `(aow_id, wtype_ord)`. Absent entries mean empty (`NO_ROW_SET`).
-    default_row_set: HashMap<(u16, u16), u32>,
+    /// Dense L1/L2-resident table of length `aow_count * wtype_count`, indexed by
+    /// `usize::from(aow_ord) * wtype_count + usize::from(wtype_ord)`. Absent entries are `NO_ROW_SET`.
+    default_row_set: Box<[u32]>,
     /// Sparse per-weapon overrides: `weapon_id -> sorted Vec<(aow_id, row_set_id)>`.
     weapon_overrides: HashMap<u32, Box<[(u16, u32)]>>,
     /// Exact native skill row set for `weapon_id` when `native_skill_attack_rows` is non-empty.
@@ -184,6 +306,7 @@ struct RowSetBuilder<'a> {
     row_idx_pool: Vec<u16>,
     pool_dedup: HashMap<Vec<u16>, u32>,
     row_sets: Vec<RowSetEntry>,
+    row_set_estimate_terms: Vec<RowSetEstimateTerms>,
     row_set_dedup: HashMap<(RowSource, u32, u16), u32>,
     slow_ovr_entries: Vec<(usize, u8, u8)>,
 }
@@ -195,6 +318,7 @@ impl<'a> RowSetBuilder<'a> {
             row_idx_pool: Vec::new(),
             pool_dedup: HashMap::new(),
             row_sets: Vec::new(),
+            row_set_estimate_terms: Vec::new(),
             row_set_dedup: HashMap::new(),
             slow_ovr_entries: Vec::new(),
         }
@@ -227,11 +351,22 @@ impl<'a> RowSetBuilder<'a> {
             &self.row_idx_pool[pool_start as usize..pool_start as usize + pool_len as usize];
         let mut unmodeled = false;
         let mut unsupported = false;
+        let mut est_terms = RowSetEstimateTerms::default();
         for &row_idx in slice {
             let row = &source_rows[usize::from(row_idx)];
             if row.is_lacking_fp {
                 continue;
             }
+            let mv_sum: f32 = row.motion_values.iter().sum::<f32>() / 100.0;
+            let fixed_sum: f32 = if row.uses_fixed_attack_base() {
+                row.attack_base.iter().sum()
+            } else {
+                0.0
+            };
+            est_terms.full_mv_sum += mv_sum;
+            est_terms.full_fixed_sum += fixed_sum;
+            est_terms.first_hit_mv_max = est_terms.first_hit_mv_max.max(mv_sum);
+            est_terms.first_hit_fixed_max = est_terms.first_hit_fixed_max.max(fixed_sum);
             if !unmodeled && has_unmodeled_attack_power(row, self.data) {
                 unmodeled = true;
             }
@@ -245,9 +380,6 @@ impl<'a> RowSetBuilder<'a> {
             {
                 unsupported = true;
             }
-            if unmodeled && unsupported {
-                break;
-            }
         }
         let active_desc =
             build_active_desc(source_rows, slice, self.data, &mut self.slow_ovr_entries);
@@ -260,6 +392,7 @@ impl<'a> RowSetBuilder<'a> {
             has_unsupported_effect: unsupported,
             active_desc,
         });
+        self.row_set_estimate_terms.push(est_terms);
         self.row_set_dedup.insert(key, id);
         id
     }
@@ -458,19 +591,22 @@ impl SearchIndex {
             weapon_wtype_ords.push(ord);
         }
 
-        // Deduplicate compatibility classes `(can_change_aow, affinity, weapon_type_keys)`.
-        let mut compat_class_map: HashMap<(bool, &str, &str), u16> = HashMap::new();
+        // Deduplicate compatibility classes `(can_change_aow, affinity, weapon_type_keys, wtype_ord)`.
+        let mut compat_class_map: HashMap<(bool, &str, &str, u16), u16> = HashMap::new();
         let mut compat_classes: Vec<Box<[u16]>> = Vec::new();
+        let mut compat_class_wtypes: Vec<u16> = Vec::new();
         let mut weapon_compat_classes: Vec<u16> = Vec::with_capacity(data.weapons.len());
-        for weapon in &data.weapons {
+        for (weapon_ord, weapon) in data.weapons.iter().enumerate() {
             if !weapon.can_change_aow {
                 weapon_compat_classes.push(NO_COMPAT_CLASS);
                 continue;
             }
+            let wtype_ord = weapon_wtype_ords[weapon_ord];
             let key = (
                 weapon.can_change_aow,
                 weapon.affinity.as_str(),
                 weapon.weapon_type_keys.as_str(),
+                wtype_ord,
             );
             let class_id = if let Some(&existing) = compat_class_map.get(&key) {
                 existing
@@ -500,18 +636,26 @@ impl SearchIndex {
                 let id = u16::try_from(compat_classes.len())
                     .expect("compatibility class count fits in u16");
                 compat_classes.push(aows.into_boxed_slice());
+                compat_class_wtypes.push(wtype_ord);
                 compat_class_map.insert(key, id);
                 id
             };
             weapon_compat_classes.push(class_id);
         }
 
+        let aow_count = data.aows.len();
+        let wtype_count = wtype_ord_by_token.len();
+        let dense_len = aow_count
+            .checked_mul(wtype_count)
+            .expect("dense default_row_set length overflows usize");
+        let mut default_row_set = vec![NO_ROW_SET; dense_len].into_boxed_slice();
+        let mut tmp_default_by_id: HashMap<(u16, u16), u32> = HashMap::new();
+
         let mut builder = RowSetBuilder::new(data);
-        let mut default_row_set: HashMap<(u16, u16), u32> = HashMap::new();
         let mut override_row_set: HashMap<(u16, &str), u32> = HashMap::new();
         let mut native_exact_row_set: HashMap<u32, u32> = HashMap::new();
 
-        // Precompute default row sets for every `(aow_id, wtype_ord)` used by any compatible
+        // Precompute default row sets for every `(aow_ord, wtype_ord)` used by any compatible
         // weapon or non-exact native skill.
         for (weapon_ord, weapon) in data.weapons.iter().enumerate() {
             let wtype_ord = weapon_wtype_ords[weapon_ord];
@@ -519,24 +663,40 @@ impl SearchIndex {
             let class_id = weapon_compat_classes[weapon_ord];
             if class_id != NO_COMPAT_CLASS {
                 for &aow_ord in &compat_classes[usize::from(class_id)] {
-                    let aow_id = data.aows[usize::from(aow_ord)].aow_id;
-                    let key = (aow_id, wtype_ord);
-                    default_row_set.entry(key).or_insert_with(|| {
-                        let rows = data.aow_attack_rows(aow_id);
-                        let indices = select_row_indices(rows, &norm_wtype);
-                        builder.intern(RowSource::Aow(aow_id), indices)
-                    });
+                    let slot = usize::from(aow_ord) * wtype_count + usize::from(wtype_ord);
+                    if default_row_set[slot] == NO_ROW_SET {
+                        let aow_id = data.aows[usize::from(aow_ord)].aow_id;
+                        let rs =
+                            *tmp_default_by_id
+                                .entry((aow_id, wtype_ord))
+                                .or_insert_with(|| {
+                                    let rows = data.aow_attack_rows(aow_id);
+                                    let indices = select_row_indices(rows, &norm_wtype);
+                                    builder.intern(RowSource::Aow(aow_id), indices)
+                                });
+                        default_row_set[slot] = rs;
+                        if let Some(&canonical_ord) = aow_ord_by_id.get(&aow_id) {
+                            default_row_set[usize::from(canonical_ord) * wtype_count
+                                + usize::from(wtype_ord)] = rs;
+                        }
+                    }
                 }
             }
             if let Some(skill_id) = weapon.native_skill_id {
                 let exact_rows = data.native_skill_attack_rows(weapon.weapon_id);
                 if exact_rows.is_empty() {
-                    let key = (skill_id, wtype_ord);
-                    default_row_set.entry(key).or_insert_with(|| {
-                        let rows = data.aow_attack_rows(skill_id);
-                        let indices = select_row_indices(rows, &norm_wtype);
-                        builder.intern(RowSource::Aow(skill_id), indices)
-                    });
+                    let rs = *tmp_default_by_id
+                        .entry((skill_id, wtype_ord))
+                        .or_insert_with(|| {
+                            let rows = data.aow_attack_rows(skill_id);
+                            let indices = select_row_indices(rows, &norm_wtype);
+                            builder.intern(RowSource::Aow(skill_id), indices)
+                        });
+                    if let Some(&canonical_ord) = aow_ord_by_id.get(&skill_id) {
+                        default_row_set
+                            [usize::from(canonical_ord) * wtype_count + usize::from(wtype_ord)] =
+                            rs;
+                    }
                 } else {
                     native_exact_row_set
                         .entry(weapon.weapon_id)
@@ -546,6 +706,41 @@ impl SearchIndex {
                         });
                 }
             }
+        }
+
+        // Build flat pool of packed `CompatAowEntry` per compatibility class.
+        let mut compat_entries_pool: Vec<CompatAowEntry> = Vec::new();
+        let mut compat_class_ranges: Vec<(u32, u16)> = Vec::with_capacity(compat_classes.len());
+        for (class_idx, aows) in compat_classes.iter().enumerate() {
+            let start = u32::try_from(compat_entries_pool.len())
+                .expect("compat_entries_pool length fits in u32");
+            let len = u16::try_from(aows.len()).expect("compat class entry count fits in u16");
+            let wtype_ord = compat_class_wtypes[class_idx];
+            for &aow_ord in aows.iter() {
+                let aow_id = data.aows[usize::from(aow_ord)].aow_id;
+                let default_rs =
+                    default_row_set[usize::from(aow_ord) * wtype_count + usize::from(wtype_ord)];
+                let mut flags = 0_u8;
+                if default_rs != NO_ROW_SET {
+                    let rs_entry = &builder.row_sets[default_rs as usize];
+                    if rs_entry.has_unmodeled_attack_power {
+                        flags |= COMPAT_AOW_FLAG_UNMODELED;
+                    }
+                    if rs_entry.has_unsupported_effect {
+                        flags |= COMPAT_AOW_FLAG_UNSUPPORTED;
+                    }
+                }
+                if aow_bleed_scales[usize::from(aow_ord)] {
+                    flags |= COMPAT_AOW_FLAG_BLEED_SCALES;
+                }
+                compat_entries_pool.push(CompatAowEntry {
+                    aow_ord,
+                    aow_id,
+                    default_row_set: default_rs,
+                    flags,
+                });
+            }
+            compat_class_ranges.push((start, len));
         }
 
         // Build sparse sorted per-weapon overrides.
@@ -576,8 +771,43 @@ impl SearchIndex {
             })
             .collect();
 
-        // Build per-weapon metadata.
+        // Precompute adjacent reinforce dominance bitmasks (bit `lvl` for `lvl in 0..63`).
+        let reinforce_cap = data.reinforce.len().min(usize::from(NO_REINFORCE_ORD));
+        let multiplier_dominated =
+            |low: f32, high: f32| (0.0..=high).contains(&low) && (low == 0.0) == (high == 0.0);
+        let mut reinforce_adj_dominated = Vec::with_capacity(reinforce_cap);
+        for rt in 0..reinforce_cap {
+            let levels = &data.reinforce[rt];
+            let mut mask = 0_u64;
+            for lvl in 0..63_usize {
+                let (Some(Some(lower_row)), Some(Some(upper_row))) =
+                    (levels.get(lvl), levels.get(lvl + 1))
+                else {
+                    continue;
+                };
+                let dominated = lower_row
+                    .damage_mult
+                    .iter()
+                    .chain(&lower_row.scaling_mult)
+                    .chain([&lower_row.base_attack_mult])
+                    .zip(
+                        upper_row
+                            .damage_mult
+                            .iter()
+                            .chain(&upper_row.scaling_mult)
+                            .chain([&upper_row.base_attack_mult]),
+                    )
+                    .all(|(&low, &high)| multiplier_dominated(low, high));
+                if dominated {
+                    mask |= 1_u64 << lvl;
+                }
+            }
+            reinforce_adj_dominated.push(mask);
+        }
+
+        // Build per-weapon metadata and prep metadata.
         let mut weapon_ord_meta = Vec::with_capacity(data.weapons.len());
+        let mut weapon_prep_meta = Vec::with_capacity(data.weapons.len());
         for (weapon_ord, weapon) in data.weapons.iter().enumerate() {
             let compat_class = weapon_compat_classes[weapon_ord];
             let wtype_ord = weapon_wtype_ords[weapon_ord];
@@ -601,8 +831,11 @@ impl SearchIndex {
                     && let Ok(pos) = ovr_entries.binary_search_by_key(&skill_id, |&(id, _)| id)
                 {
                     ovr_entries[pos].1
-                } else {
+                } else if native_aow_ord != NO_AOW_ORD {
                     default_row_set
+                        [usize::from(native_aow_ord) * wtype_count + usize::from(wtype_ord)]
+                } else {
+                    tmp_default_by_id
                         .get(&(skill_id, wtype_ord))
                         .copied()
                         .unwrap_or(NO_ROW_SET)
@@ -623,6 +856,120 @@ impl SearchIndex {
                 native_row_set,
                 native_unmodeled,
             });
+
+            let weapon_record_desc = WeaponRecordDesc::from_weapon(weapon, data);
+            let aec_idx = data
+                .attack_element_correct
+                .binary_search_by_key(&weapon.attack_element_correct_id, |(id, _)| *id)
+                .ok()
+                .map(|i| u32::try_from(i).expect("attack_element_correct index fits in u32"))
+                .unwrap_or(NO_AEC_IDX);
+            let has_aec_ext = data
+                .attack_element_correct_ext
+                .contains_key(&weapon.attack_element_correct_id);
+            let rt_usize = usize::from(weapon.reinforce_type);
+            let reinforce_type_ord = if rt_usize < reinforce_cap {
+                weapon.reinforce_type
+            } else {
+                NO_REINFORCE_ORD
+            };
+
+            let has_passive_overlay = data.weapon_passive_overlays.contains_key(&weapon.weapon_id);
+            let base_source = data.weapon_passive(weapon.weapon_id);
+            let base_bleed = base_source.buildup.bleed;
+            let base_flag = base_source.correction_flags.bleed;
+            let base_bleed_nonneg = (0.0..=base_bleed).contains(&base_bleed);
+            let arc_scales = data.rules.status_buildup_scales
+                && weapon.scaling[STAT_ARC] > 0.0
+                && !weapon.scaling[STAT_ARC].is_nan();
+            let base_bleed_scales =
+                arc_scales && base_bleed > 0.0 && crate::math::uses_status_correction(base_flag);
+
+            let (bleed_scales_mask, passive_adj_dom_mask) = if has_passive_overlay {
+                let mut bleed_mask = 0_u64;
+                let mut passive_vals = [(base_bleed, base_flag); 64];
+                for (lvl, slot) in passive_vals.iter_mut().enumerate() {
+                    let mut val = base_bleed;
+                    let mut flag = base_flag;
+                    if let Some(overlay) = data.weapon_passive_overlay(weapon.weapon_id, lvl as u8)
+                    {
+                        crate::math::merge_status_value(
+                            &mut val,
+                            &mut flag,
+                            overlay.buildup.bleed,
+                            overlay.correction_flags.bleed,
+                        );
+                    }
+                    *slot = (val, flag);
+                    if arc_scales && val > 0.0 && crate::math::uses_status_correction(flag) {
+                        bleed_mask |= 1_u64 << lvl;
+                    }
+                }
+                let mut dom_mask = 0_u64;
+                for lvl in 0..63_usize {
+                    let (lower_bleed, lower_flag) = passive_vals[lvl];
+                    let (upper_bleed, upper_flag) = passive_vals[lvl + 1];
+                    if lower_flag == upper_flag && (0.0..=upper_bleed).contains(&lower_bleed) {
+                        dom_mask |= 1_u64 << lvl;
+                    }
+                }
+                (bleed_mask, dom_mask)
+            } else {
+                let bleed_mask = if base_bleed_scales { !0_u64 } else { 0_u64 };
+                let dom_mask = if base_bleed_nonneg {
+                    (1_u64 << 63) - 1
+                } else {
+                    0_u64
+                };
+                (bleed_mask, dom_mask)
+            };
+
+            let mut prep_flags = 0_u8;
+            if has_overrides {
+                prep_flags |= PREP_FLAG_HAS_AOW_OVERRIDE;
+            }
+            if has_passive_overlay {
+                prep_flags |= PREP_FLAG_HAS_PASSIVE_OVERLAY;
+            }
+            if base_bleed_nonneg {
+                prep_flags |= PREP_FLAG_BASE_BLEED_NONNEG;
+            }
+            if base_bleed_scales {
+                prep_flags |= PREP_FLAG_BASE_BLEED_SCALES;
+            }
+
+            let native_skill_fallback_name = if native_compatible
+                && weapon.native_skill_name.is_none()
+                && native_aow_ord == NO_AOW_ORD
+            {
+                let source_rows = if native_has_exact_rows {
+                    data.native_skill_attack_rows(weapon.weapon_id)
+                } else if let Some(skill_id) = native_skill_id {
+                    data.aow_attack_rows(skill_id)
+                } else {
+                    &[]
+                };
+                source_rows
+                    .first()
+                    .map(|row| row.aow_name.as_str())
+                    .filter(|name| !name.is_empty())
+                    .map(Box::from)
+            } else {
+                None
+            };
+
+            weapon_prep_meta.push(WeaponPrepMeta {
+                weapon_record_desc,
+                aec_idx,
+                has_aec_ext,
+                reinforce_type_ord,
+                compat_class,
+                wtype_ord,
+                flags: prep_flags,
+                bleed_scales_mask,
+                passive_adj_dom_mask,
+                native_skill_fallback_name,
+            });
         }
 
         let lazy_routes: Box<[LazyCompiledRoutes]> = (0..builder.row_sets.len())
@@ -630,12 +977,19 @@ impl SearchIndex {
             .collect();
 
         Self {
+            aow_count,
+            wtype_count,
             aow_ord_by_id,
             aow_bleed_scales: aow_bleed_scales.into_boxed_slice(),
             weapon_ord_meta: weapon_ord_meta.into_boxed_slice(),
+            weapon_prep_meta: weapon_prep_meta.into_boxed_slice(),
             compat_classes: compat_classes.into_boxed_slice(),
+            compat_entries_pool: compat_entries_pool.into_boxed_slice(),
+            compat_class_ranges: compat_class_ranges.into_boxed_slice(),
+            reinforce_adj_dominated: reinforce_adj_dominated.into_boxed_slice(),
             row_idx_pool: builder.row_idx_pool.into_boxed_slice(),
             row_sets: builder.row_sets.into_boxed_slice(),
+            row_set_estimate_terms: builder.row_set_estimate_terms.into_boxed_slice(),
             lazy_routes,
             slow_ovr_entries: builder.slow_ovr_entries.into_boxed_slice(),
             default_row_set,
@@ -649,6 +1003,80 @@ impl SearchIndex {
         &self.weapon_ord_meta[weapon_ord]
     }
 
+    pub(crate) fn weapon_prep_meta(&self, weapon_ord: usize) -> &WeaponPrepMeta {
+        &self.weapon_prep_meta[weapon_ord]
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn weapon_has_override(&self, weapon_ord: usize) -> bool {
+        self.weapon_ord_meta[weapon_ord].has_overrides
+    }
+
+    #[inline]
+    pub(crate) fn compat_entries_for_weapon(&self, weapon_ord: usize) -> &[CompatAowEntry] {
+        let class_id = self.weapon_ord_meta[weapon_ord].compat_class;
+        if class_id == NO_COMPAT_CLASS {
+            return &[];
+        }
+        let (start, len) = self.compat_class_ranges[usize::from(class_id)];
+        let start = start as usize;
+        &self.compat_entries_pool[start..start + usize::from(len)]
+    }
+
+    #[inline]
+    pub(crate) fn reinforce_adj_dom_mask(&self, reinforce_type_ord: u16) -> Option<u64> {
+        if reinforce_type_ord == NO_REINFORCE_ORD {
+            return None;
+        }
+        self.reinforce_adj_dominated
+            .get(usize::from(reinforce_type_ord))
+            .copied()
+    }
+
+    #[inline]
+    pub(crate) fn adjacent_upgrade_inputs_dominated(
+        &self,
+        weapon_ord: usize,
+        level: u8,
+    ) -> Option<bool> {
+        if level >= 63 {
+            return None;
+        }
+        let meta = &self.weapon_prep_meta[weapon_ord];
+        let reinforce_mask = self.reinforce_adj_dom_mask(meta.reinforce_type_ord)?;
+        Some((((reinforce_mask & meta.passive_adj_dom_mask) >> level) & 1) != 0)
+    }
+
+    #[inline]
+    pub(crate) fn weapon_can_scale_bleed_fast(
+        &self,
+        weapon_ord: usize,
+        upgrades: &[u8],
+    ) -> Option<bool> {
+        let meta = &self.weapon_prep_meta[weapon_ord];
+        let mut upgrade_mask = 0_u64;
+        for &upgrade in upgrades {
+            if upgrade >= 64 {
+                return None;
+            }
+            upgrade_mask |= 1_u64 << upgrade;
+        }
+        Some((meta.bleed_scales_mask & upgrade_mask) != 0)
+    }
+
+    #[inline]
+    pub(crate) fn row_set_estimate_terms(&self, row_set_id: u32) -> RowSetEstimateTerms {
+        if row_set_id == NO_ROW_SET {
+            return RowSetEstimateTerms::default();
+        }
+        self.row_set_estimate_terms
+            .get(row_set_id as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
     pub(crate) fn compat_class_aows(&self, class_id: u16) -> &[u16] {
         if class_id == NO_COMPAT_CLASS {
             &[]
@@ -670,6 +1098,40 @@ impl SearchIndex {
         }
     }
 
+    #[inline]
+    pub(crate) fn default_row_set_by_ord(&self, aow_ord: u16, wtype_ord: u16) -> u32 {
+        let a = usize::from(aow_ord);
+        let w = usize::from(wtype_ord);
+        if a >= self.aow_count || w >= self.wtype_count {
+            return NO_ROW_SET;
+        }
+        self.default_row_set[a * self.wtype_count + w]
+    }
+
+    #[inline]
+    pub(crate) fn row_set_for_weapon_aow_ord(
+        &self,
+        weapon_id: u32,
+        meta: &WeaponIndexMeta,
+        aow_ord: u16,
+        aow_id: u16,
+    ) -> u32 {
+        if meta.has_overrides
+            && let Some(entries) = self.weapon_overrides.get(&weapon_id)
+            && let Ok(pos) = entries.binary_search_by_key(&aow_id, |&(id, _)| id)
+        {
+            return entries[pos].1;
+        }
+        if aow_ord != NO_AOW_ORD {
+            return self.default_row_set_by_ord(aow_ord, meta.wtype_ord);
+        }
+        if meta.native_skill_id == Some(aow_id) && !meta.native_has_exact_rows {
+            return meta.native_row_set;
+        }
+        NO_ROW_SET
+    }
+
+    #[cfg(test)]
     pub(crate) fn row_set_for_weapon_aow(
         &self,
         weapon_id: u32,
@@ -682,10 +1144,13 @@ impl SearchIndex {
         {
             return entries[pos].1;
         }
-        self.default_row_set
-            .get(&(aow_id, meta.wtype_ord))
-            .copied()
-            .unwrap_or(NO_ROW_SET)
+        if let Some(&aow_ord) = self.aow_ord_by_id.get(&aow_id) {
+            return self.default_row_set_by_ord(aow_ord, meta.wtype_ord);
+        }
+        if meta.native_skill_id == Some(aow_id) && !meta.native_has_exact_rows {
+            return meta.native_row_set;
+        }
+        NO_ROW_SET
     }
 
     #[cfg(test)]
@@ -699,9 +1164,9 @@ impl SearchIndex {
 
     #[cfg(test)]
     pub(crate) fn default_row_set(&self, aow_id: u16, wtype_ord: u16) -> u32 {
-        self.default_row_set
-            .get(&(aow_id, wtype_ord))
-            .copied()
+        self.aow_ord_by_id
+            .get(&aow_id)
+            .map(|&ord| self.default_row_set_by_ord(ord, wtype_ord))
             .unwrap_or(NO_ROW_SET)
     }
 
@@ -1956,5 +2421,271 @@ mod tests {
                 .unwrap()
                 .has_unmodeled_attack_power
         );
+    }
+
+    #[test]
+    fn turbo_precomputations_match_exact_logic_on_both_profiles() {
+        for profile in [VANILLA_PROFILE_ID, CONVERGENCE_PROFILE_ID] {
+            let data = load_embedded_game_profile(profile).expect("profile");
+            let index = data.search_index();
+
+            // 1. Dense default_row_set size sanity & bounds.
+            assert_eq!(
+                index.default_row_set.len(),
+                index.aow_count * index.wtype_count
+            );
+
+            // 2. row_set_estimate_terms exact row-order f32 bit parity for every row set.
+            assert_eq!(
+                index.row_set_estimate_terms(NO_ROW_SET),
+                RowSetEstimateTerms::default()
+            );
+            for rs in 0..index.row_set_count() as u32 {
+                let (source_rows, indices) = index
+                    .row_set_source_and_indices(rs, &data)
+                    .expect("row set exists");
+                let mut exp_full_mv = 0.0_f32;
+                let mut exp_full_fixed = 0.0_f32;
+                let mut exp_first_mv = 0.0_f32;
+                let mut exp_first_fixed = 0.0_f32;
+                for &row_idx in indices {
+                    let row = &source_rows[usize::from(row_idx)];
+                    if row.is_lacking_fp {
+                        continue;
+                    }
+                    let mv_sum: f32 = row.motion_values.iter().sum::<f32>() / 100.0;
+                    let fixed_sum: f32 = if row.uses_fixed_attack_base() {
+                        row.attack_base.iter().sum()
+                    } else {
+                        0.0
+                    };
+                    exp_full_mv += mv_sum;
+                    exp_full_fixed += fixed_sum;
+                    exp_first_mv = exp_first_mv.max(mv_sum);
+                    exp_first_fixed = exp_first_fixed.max(fixed_sum);
+                }
+                let actual = index.row_set_estimate_terms(rs);
+                assert_eq!(
+                    actual.full_mv_sum.to_bits(),
+                    exp_full_mv.to_bits(),
+                    "{profile} rs={rs} full_mv_sum"
+                );
+                assert_eq!(
+                    actual.full_fixed_sum.to_bits(),
+                    exp_full_fixed.to_bits(),
+                    "{profile} rs={rs} full_fixed_sum"
+                );
+                assert_eq!(
+                    actual.first_hit_mv_max.to_bits(),
+                    exp_first_mv.to_bits(),
+                    "{profile} rs={rs} first_hit_mv_max"
+                );
+                assert_eq!(
+                    actual.first_hit_fixed_max.to_bits(),
+                    exp_first_fixed.to_bits(),
+                    "{profile} rs={rs} first_hit_fixed_max"
+                );
+            }
+
+            // 3-6. Per-weapon checks across every weapon in both profiles.
+            let mut checked_dom_pairs = 0_usize;
+            let mut checked_compat = 0_usize;
+            let mut checked_bleed = 0_usize;
+            for (weapon_ord, weapon) in data.weapons.iter().enumerate() {
+                let meta = index.weapon_meta(weapon_ord);
+                let prep = index.weapon_prep_meta(weapon_ord);
+
+                // WeaponPrepMeta basics & WeaponRecordDesc & aec_idx & has_aec_ext.
+                assert_eq!(
+                    prep.weapon_record_desc,
+                    WeaponRecordDesc::from_weapon(weapon, &data),
+                    "{profile} weapon {}",
+                    weapon.weapon_id
+                );
+                let expected_aec_idx = data
+                    .attack_element_correct
+                    .binary_search_by_key(&weapon.attack_element_correct_id, |(id, _)| *id)
+                    .ok()
+                    .map(|i| i as u32)
+                    .unwrap_or(NO_AEC_IDX);
+                assert_eq!(prep.aec_idx, expected_aec_idx);
+                assert_eq!(
+                    prep.has_aec_ext,
+                    data.attack_element_correct_ext
+                        .contains_key(&weapon.attack_element_correct_id)
+                );
+                assert_eq!(prep.compat_class, meta.compat_class);
+                assert_eq!(prep.wtype_ord, meta.wtype_ord);
+                assert_eq!(prep.has_aow_override(), meta.has_overrides);
+                assert_eq!(index.weapon_has_override(weapon_ord), meta.has_overrides);
+                assert_eq!(
+                    prep.has_passive_overlay(),
+                    data.weapon_passive_overlays.contains_key(&weapon.weapon_id)
+                );
+                let expected_fallback = if meta.native_compatible
+                    && weapon.native_skill_name.is_none()
+                    && meta.native_aow_ord == NO_AOW_ORD
+                {
+                    let rows = if meta.native_has_exact_rows {
+                        data.native_skill_attack_rows(weapon.weapon_id)
+                    } else if let Some(skill_id) = meta.native_skill_id {
+                        data.aow_attack_rows(skill_id)
+                    } else {
+                        &[]
+                    };
+                    rows.first()
+                        .map(|r| r.aow_name.as_str())
+                        .filter(|s| !s.is_empty())
+                } else {
+                    None
+                };
+                assert_eq!(
+                    prep.native_skill_fallback_name.as_deref(),
+                    expected_fallback,
+                    "{profile} weapon {} fallback",
+                    weapon.weapon_id
+                );
+
+                // Dense default_row_set & CompatAowEntry parity.
+                let compat_entries = index.compat_entries_for_weapon(weapon_ord);
+                let expected_aow_ords = index.compat_class_aows(meta.compat_class);
+                assert_eq!(compat_entries.len(), expected_aow_ords.len());
+                for (entry, &exp_aow_ord) in compat_entries.iter().zip(expected_aow_ords) {
+                    let aow = &data.aows[usize::from(exp_aow_ord)];
+                    assert_eq!(entry.aow_ord, exp_aow_ord);
+                    assert_eq!(entry.aow_id, aow.aow_id);
+                    let exp_default_rs = index.default_row_set(aow.aow_id, meta.wtype_ord);
+                    assert_eq!(entry.default_row_set, exp_default_rs);
+                    assert_eq!(
+                        index.default_row_set_by_ord(exp_aow_ord, meta.wtype_ord),
+                        exp_default_rs
+                    );
+                    assert_eq!(
+                        index.row_set_for_weapon_aow_ord(
+                            weapon.weapon_id,
+                            meta,
+                            exp_aow_ord,
+                            aow.aow_id
+                        ),
+                        index.row_set_for_weapon_aow(weapon.weapon_id, meta, aow.aow_id)
+                    );
+                    let exp_rows =
+                        legacy_select_attack_rows(data.aow_attack_rows(aow.aow_id), weapon);
+                    assert_eq!(
+                        entry.has_unmodeled_attack_power(),
+                        legacy_unmodeled(&exp_rows, &data),
+                        "{profile} weapon={} aow={} unmodeled",
+                        weapon.weapon_id,
+                        aow.aow_id
+                    );
+                    assert_eq!(
+                        entry.is_unsupported(),
+                        legacy_unsupported(&exp_rows, &data),
+                        "{profile} weapon={} aow={} unsupported",
+                        weapon.weapon_id,
+                        aow.aow_id
+                    );
+                    let exp_bleed_scales = aow.scaling_status_add.bleed > 0.0
+                        && crate::math::uses_status_correction(aow.scaling_status_flags.bleed);
+                    assert_eq!(
+                        entry.bleed_scales(),
+                        exp_bleed_scales,
+                        "{profile} weapon={} aow={} bleed_scales",
+                        weapon.weapon_id,
+                        aow.aow_id
+                    );
+                    checked_compat += 1;
+                }
+
+                // Adjacent upgrade dominance parity for every (lvl, lvl + 1) in 0..max_lvl.
+                let max_lvl = data.rules.max_upgrade(weapon.is_somber).min(62);
+                for lvl in 0..=max_lvl {
+                    let expected =
+                        crate::math::exact::upgrade_inputs_dominated(weapon, lvl, lvl + 1, &data);
+                    let actual = index
+                        .adjacent_upgrade_inputs_dominated(weapon_ord, lvl)
+                        .expect("in-range upgrade returns Some");
+                    assert_eq!(
+                        actual,
+                        expected,
+                        "{profile} weapon={} lvl={lvl}->{}: dom mismatch",
+                        weapon.weapon_id,
+                        lvl + 1
+                    );
+                    checked_dom_pairs += 1;
+                }
+
+                // weapon_can_scale_bleed_fast parity across empty, single levels, and full range.
+                let legacy_bleed_scales = |upgrades: &[u8]| -> bool {
+                    let arc = weapon.scaling[STAT_ARC];
+                    if !data.rules.status_buildup_scales || arc <= 0.0 || arc.is_nan() {
+                        return false;
+                    }
+                    upgrades.iter().any(|&upgrade| {
+                        let mut source = data.weapon_passive(weapon.weapon_id);
+                        if let Some(overlay) =
+                            data.weapon_passive_overlay(weapon.weapon_id, upgrade)
+                        {
+                            crate::math::merge_status_value(
+                                &mut source.buildup.bleed,
+                                &mut source.correction_flags.bleed,
+                                overlay.buildup.bleed,
+                                overlay.correction_flags.bleed,
+                            );
+                        }
+                        source.buildup.bleed > 0.0
+                            && crate::math::uses_status_correction(source.correction_flags.bleed)
+                    })
+                };
+                assert_eq!(
+                    index.weapon_can_scale_bleed_fast(weapon_ord, &[]),
+                    Some(false)
+                );
+                let full_range: Vec<u8> = (0..=data.rules.max_upgrade(weapon.is_somber)).collect();
+                assert_eq!(
+                    index.weapon_can_scale_bleed_fast(weapon_ord, &full_range),
+                    Some(legacy_bleed_scales(&full_range)),
+                    "{profile} weapon={} full_range bleed mismatch",
+                    weapon.weapon_id
+                );
+                for &lvl in &full_range {
+                    assert_eq!(
+                        index.weapon_can_scale_bleed_fast(weapon_ord, &[lvl]),
+                        Some(legacy_bleed_scales(&[lvl])),
+                        "{profile} weapon={} lvl={lvl} bleed mismatch",
+                        weapon.weapon_id
+                    );
+                    checked_bleed += 1;
+                }
+            }
+
+            assert!(checked_compat > 1_000, "{profile}: {checked_compat}");
+            assert!(checked_dom_pairs > 10_000, "{profile}: {checked_dom_pairs}");
+            assert!(checked_bleed > 10_000, "{profile}: {checked_bleed}");
+        }
+    }
+
+    #[test]
+    fn turbo_precomputations_fall_back_cleanly_for_out_of_range_levels_and_reinforce() {
+        let mut weapon =
+            make_synthetic_weapon(42, "Standard", "straight_sword", [0.5, 0.0, 0.0, 0.0, 0.5]);
+        weapon.reinforce_type = 99; // missing from data.reinforce
+        let data = make_synthetic_game_data(
+            vec![weapon],
+            Vec::new(),
+            HashMap::new(),
+            Vec::new(),
+            HashMap::new(),
+        );
+        let index = data.search_index();
+        assert_eq!(
+            index.weapon_prep_meta(0).reinforce_type_ord,
+            NO_REINFORCE_ORD
+        );
+        assert_eq!(index.reinforce_adj_dom_mask(NO_REINFORCE_ORD), None);
+        assert_eq!(index.adjacent_upgrade_inputs_dominated(0, 0), None);
+        assert_eq!(index.adjacent_upgrade_inputs_dominated(0, 63), None);
+        assert_eq!(index.weapon_can_scale_bleed_fast(0, &[64]), None);
+        assert_eq!(index.weapon_can_scale_bleed_fast(0, &[0, 64]), None);
     }
 }

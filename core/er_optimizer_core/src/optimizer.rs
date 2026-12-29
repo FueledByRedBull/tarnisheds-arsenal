@@ -6,8 +6,10 @@ use std::time::Duration;
 use crate::clock::Instant;
 
 use crate::math::exact::{
-    RouteBoundCache, ScaledBound, fast_scalar_route_box_bound, project, project_damage,
-    scaled_ar_with_buff_lt_cutoff, sum_components, uch_ar_base_bound, uch_route_upper_bound,
+    RouteBoundCache, RouteUchHulls, ScaledBound, eval_route_uch_hulls, f32_world_multiplier_q24,
+    fast_scalar_route_box_bound, project, project_damage, scaled_ar_with_buff_lt_cutoff,
+    sum_components, uch_ar_base_bound, uch_route_upper_bound_and_hulls,
+    uch_route_upper_bound_cached,
 };
 use crate::math::exact_value::ExactRational;
 use num_bigint::BigInt;
@@ -31,7 +33,7 @@ use crate::model::{
     STAT_STR, Stats, StatusBuildup, StatusEffectSource, Weapon, normalize_weapon_type_display,
 };
 use crate::search_index::{
-    NO_AOW_ORD, NO_ROW_SET, SearchIndex, WeaponIndexMeta, WeaponRecordDesc, mask_to_bools,
+    NO_AEC_IDX, NO_AOW_ORD, NO_ROW_SET, SearchIndex, WeaponIndexMeta, mask_to_bools,
 };
 
 mod types;
@@ -123,12 +125,13 @@ struct CombatConstraints {
 
 #[derive(Clone, Debug)]
 struct PreparedWeapon<'a> {
+    weapon_ord: usize,
     weapon: &'a Weapon,
     aow_choices: Vec<AowChoice<'a>>,
     upgrades: UpgradeList,
     /// Whether each upgrade's upgrade-dependent inputs are bounded by the next upgrade's
     /// (`upgrade_inputs_dominated`); one entry per adjacent pair of `upgrades`.
-    inputs_dominated_by_next: Vec<bool>,
+    inputs_dominated_by_next: DominatedFlags,
     /// Lowest ARC at which every Ash choice and upgrade here meets the request's minimum
     /// bleed buildup; 0 without one. A weapon splits into one entry per distinct floor.
     arc_floor: u8,
@@ -161,8 +164,9 @@ pub struct PreparedSearchPlan<'a> {
     request: OptimizeRequest,
     data: &'a GameData,
     weapons: Arc<[PreparedWeapon<'a>]>,
-    aow_index_pool: Arc<[usize]>,
+    aow_index_pool: Arc<[u32]>,
     groups: Vec<PreparedSearchGroup>,
+    group_estimates: Option<Arc<[(f32, f32)]>>,
     fine_work_units: Vec<SearchWorkUnit>,
     serial_work_units: Vec<SearchWorkUnit>,
     estimate: SearchEstimate,
@@ -171,7 +175,7 @@ pub struct PreparedSearchPlan<'a> {
 
 impl PreparedSearchPlan<'_> {
     #[inline]
-    fn group_aow_indices(&self, group: &PreparedSearchGroup) -> &[usize] {
+    fn group_aow_indices(&self, group: &PreparedSearchGroup) -> &[u32] {
         let (start, end) = group.aow_range;
         &self.aow_index_pool[start as usize..end as usize]
     }
@@ -182,6 +186,16 @@ type RouteBoundKey = (usize, usize, u8, usize);
 /// Exact first-hit and full-sequence upper bounds of one route.
 type RouteBound = (ExactRational, ExactRational);
 
+/// Pre-sorted UCH hulls recorded at a level range's highest level together with the
+/// exact domain invariants needed for sound reuse at lower levels.
+#[derive(Debug)]
+struct RecordedRouteHull {
+    hulls: RouteUchHulls,
+    mins: [u8; COMBAT_STAT_COUNT],
+    active: [bool; COMBAT_STAT_COUNT],
+    two_handing_bonus: bool,
+}
+
 /// Route bounds a level range records at its highest level. Every lower level shares that
 /// level's weapons, Ash routes and stat minima, and its stat maxima are no higher, so each
 /// recorded bound also bounds the same route there: one below a lower level's threshold
@@ -189,8 +203,105 @@ type RouteBound = (ExactRational, ExactRational);
 #[derive(Debug, Default)]
 struct RouteBoundRecord {
     routes: HashMap<RouteBoundKey, RouteBound>,
+    route_hulls: HashMap<RouteBoundKey, RecordedRouteHull>,
     /// Skill objectives, by prepared weapon and Ash choice.
     ashes: HashMap<(usize, usize), AshRouteBound>,
+}
+
+type RouteBoundDomainKey = (
+    [u16; COMBAT_STAT_COUNT],
+    [u16; COMBAT_STAT_COUNT],
+    u16,
+    u16,
+    [u16; COMBAT_STAT_COUNT],
+    bool,
+);
+
+/// Wrapper around `RouteBoundCache` that tracks weapon and stat-domain keys so hoisting
+/// across work units, Rayon workers, and range levels can never serve stale bounds while
+/// keeping domain-independent `uch` weapon/upgrade terms and scratch capacities warm.
+#[derive(Default)]
+struct ReusableRouteBoundCache<'a> {
+    cache: RouteBoundCache<'a>,
+    weapon_id: Option<u32>,
+    domain: Option<RouteBoundDomainKey>,
+}
+
+impl<'a> ReusableRouteBoundCache<'a> {
+    #[inline]
+    fn prepare(&mut self, weapon_id: u32, domain: RouteBoundDomainKey) -> &mut RouteBoundCache<'a> {
+        if self.weapon_id != Some(weapon_id) {
+            self.cache.clear_weapon();
+            self.weapon_id = Some(weapon_id);
+            self.domain = Some(domain);
+        } else if self.domain != Some(domain) {
+            self.cache.clear_domain();
+            self.domain = Some(domain);
+        }
+        &mut self.cache
+    }
+}
+
+struct RangeCachePool<'a>(Mutex<Vec<ReusableRouteBoundCache<'a>>>);
+
+impl<'a> RangeCachePool<'a> {
+    fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn checkout(&self) -> ReusableRouteBoundCache<'a> {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|mut pool| pool.pop())
+            .unwrap_or_default()
+    }
+
+    fn checkin(&self, cache: ReusableRouteBoundCache<'a>) {
+        if let Ok(mut pool) = self.0.lock() {
+            pool.push(cache);
+        }
+    }
+}
+
+struct CheckedOutRouteCache<'p, 'a> {
+    pool: &'p RangeCachePool<'a>,
+    cache: Option<ReusableRouteBoundCache<'a>>,
+}
+
+impl<'p, 'a> CheckedOutRouteCache<'p, 'a> {
+    fn checkout(pool: &'p RangeCachePool<'a>) -> Self {
+        Self {
+            pool,
+            cache: Some(pool.checkout()),
+        }
+    }
+
+    fn get_mut(&mut self) -> &mut ReusableRouteBoundCache<'a> {
+        self.cache.as_mut().expect("checked out cache present")
+    }
+}
+
+impl Drop for CheckedOutRouteCache<'_, '_> {
+    fn drop(&mut self) {
+        if let Some(cache) = self.cache.take() {
+            self.pool.checkin(cache);
+        }
+    }
+}
+
+enum WorkerRouteCache<'p, 'a> {
+    Pooled(CheckedOutRouteCache<'p, 'a>),
+    Local(ReusableRouteBoundCache<'a>),
+}
+
+impl<'a> WorkerRouteCache<'_, 'a> {
+    fn get_mut(&mut self) -> &mut ReusableRouteBoundCache<'a> {
+        match self {
+            Self::Pooled(guard) => guard.get_mut(),
+            Self::Local(cache) => cache,
+        }
+    }
 }
 
 /// An Ash's largest route bound over every upgrade the highest level solved it at (every
@@ -282,9 +393,10 @@ impl PreparedLoadoutEvaluator<'_> {
             self.data,
             constraints,
             Arc::clone(&self.weapons),
+            false,
             &mut should_continue_mut,
         )?;
-        optimize_prepared_erased(&plan, 0, should_continue, &mut |_| {}, None)
+        optimize_prepared_erased(&plan, 0, should_continue, &mut |_| {}, None, None)
     }
 
     /// All nondominated AR/bleed pairs for this fixed loadout and stat budget.
@@ -1070,7 +1182,7 @@ fn prepare_search_erased<'a>(
         prepare_weapons_with_cancel(request, data, Some(constraints), should_continue)?
             .into_boxed_slice(),
     );
-    build_prepared_plan(request, data, constraints, weapons, should_continue)
+    build_prepared_plan(request, data, constraints, weapons, false, should_continue)
 }
 
 fn validate_profile_capabilities(request: &OptimizeRequest, data: &GameData) -> Result<(), String> {
@@ -1299,6 +1411,7 @@ fn build_prepared_plan<'a>(
     data: &'a GameData,
     constraints: CombatConstraints,
     weapons: Arc<[PreparedWeapon<'a>]>,
+    share_retained_aows: bool,
     should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<PreparedSearchPlan<'a>, SearchError> {
     let index = data.search_index();
@@ -1309,39 +1422,49 @@ fn build_prepared_plan<'a>(
         if !should_continue() {
             return Err(SearchError::Cancelled);
         }
-        weapon_groups.par_extend(chunk.par_iter().map(|prepared| {
-            // A weapon's search depends only on its active stats, which fit in a 5-bit mask,
-            // so choices sharing a mask join that group without rebuilding the search.
-            let mut groups: Vec<(u8, BuiltGroupInput)> = Vec::new();
-            let mut infeasible_masks: u32 = 0;
-            let weapon_desc = WeaponRecordDesc::from_weapon(prepared.weapon, data);
-            let weapon_bleed = weapon_can_scale_bleed(prepared, data);
-            let base_mask =
-                weapon_desc.ar_active_mask | if weapon_bleed { 1_u8 << STAT_ARC } else { 0 };
-            for (aow_idx, aow_choice) in prepared.aow_choices.iter().enumerate() {
-                let active_mask = index.active_mask_for_choice(
-                    &weapon_desc,
-                    &prepared.weapon.scaling,
-                    base_mask,
-                    weapon_bleed,
-                    aow_choice.aow_ord,
-                    aow_choice.row_set_id,
-                    data,
-                );
-                if let Some((_, (_, aow_indices, _))) =
-                    groups.iter_mut().find(|(mask, _)| *mask == active_mask)
-                {
-                    aow_indices.push(aow_idx);
-                } else if (infeasible_masks & (1_u32 << active_mask)) == 0 {
-                    let active = mask_to_bools(active_mask);
-                    match RelevantStatSearch::new(request, constraints, prepared, active) {
-                        Some(search) => groups.push((active_mask, (search, vec![aow_idx], None))),
-                        None => infeasible_masks |= 1_u32 << active_mask,
+        weapon_groups.par_extend(chunk.par_iter().map_init(
+            Vec::<(u8, BuiltGroupInput)>::new,
+            |groups, prepared| {
+                // A weapon's search depends only on its active stats, which fit in a 5-bit mask,
+                // so choices sharing a mask join that group without rebuilding the search.
+                groups.clear();
+                let mut infeasible_masks: u32 = 0;
+                let weapon_desc = index
+                    .weapon_prep_meta(prepared.weapon_ord)
+                    .weapon_record_desc;
+                let weapon_bleed = index
+                    .weapon_can_scale_bleed_fast(prepared.weapon_ord, &prepared.upgrades)
+                    .unwrap_or_else(|| weapon_can_scale_bleed(prepared, data));
+                let base_mask =
+                    weapon_desc.ar_active_mask | if weapon_bleed { 1_u8 << STAT_ARC } else { 0 };
+                for (aow_idx, aow_choice) in prepared.aow_choices.iter().enumerate() {
+                    let aow_idx_u32 = u32::try_from(aow_idx).expect("aow choice index fits in u32");
+                    let active_mask = index.active_mask_for_choice(
+                        &weapon_desc,
+                        &prepared.weapon.scaling,
+                        base_mask,
+                        weapon_bleed,
+                        aow_choice.aow_ord,
+                        aow_choice.row_set_id,
+                        data,
+                    );
+                    if let Some((_, (_, aow_indices, _))) =
+                        groups.iter_mut().find(|(mask, _)| *mask == active_mask)
+                    {
+                        aow_indices.push(aow_idx_u32);
+                    } else if (infeasible_masks & (1_u32 << active_mask)) == 0 {
+                        let active = mask_to_bools(active_mask);
+                        match RelevantStatSearch::new(request, constraints, prepared, active) {
+                            Some(search) => {
+                                groups.push((active_mask, (search, vec![aow_idx_u32], None)))
+                            }
+                            None => infeasible_masks |= 1_u32 << active_mask,
+                        }
                     }
                 }
-            }
-            groups.into_iter().map(|(_, entry)| entry).collect()
-        }));
+                groups.drain(..).map(|(_, entry)| entry).collect()
+            },
+        ));
     }
     let mut aow_index_pool = Vec::new();
     let mut ranged_groups: Vec<Vec<RangedGroupInput>> = Vec::with_capacity(weapon_groups.len());
@@ -1351,7 +1474,7 @@ fn build_prepared_plan<'a>(
             let start = u32::try_from(aow_index_pool.len()).expect("aow index pool fits in u32");
             aow_index_pool.extend_from_slice(&aow_indices);
             let end = u32::try_from(aow_index_pool.len()).expect("aow index pool fits in u32");
-            out.push((search, (start, end), retained));
+            out.push((search, (start, end), retained, None));
         }
         ranged_groups.push(out);
     }
@@ -1361,6 +1484,8 @@ fn build_prepared_plan<'a>(
         weapons,
         Arc::from(aow_index_pool),
         ranged_groups,
+        share_retained_aows,
+        None,
         should_continue,
     )
 }
@@ -1376,48 +1501,75 @@ fn level_plan_from<'a>(
     should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<PreparedSearchPlan<'a>, SearchError> {
     let mut weapon_groups = vec![Vec::new(); template.weapons.len()];
-    for group in &template.groups {
+    let template_estimates = template.group_estimates.as_deref();
+    let mut has_all_estimates = template_estimates.is_some();
+    for (group_idx, group) in template.groups.iter().enumerate() {
         if let Some(search) = RelevantStatSearch::new(
             request,
             constraints,
             &template.weapons[group.prepared_idx],
             group.search.active,
         ) {
+            let est = template_estimates.map(|ests| ests[group_idx]);
+            if est.is_none() {
+                has_all_estimates = false;
+            }
             weapon_groups[group.prepared_idx].push((
                 search,
                 group.aow_range,
                 group.retained_aow_indices.clone(),
+                est,
             ));
         }
     }
+    let reuse_estimates = has_all_estimates.then(|| {
+        let mut out = Vec::new();
+        for groups in &weapon_groups {
+            for &(_, _, _, est) in groups {
+                out.push(est.expect("verified all estimates present"));
+            }
+        }
+        out
+    });
     assemble_prepared_plan(
         request,
         template.data,
         Arc::clone(&template.weapons),
         Arc::clone(&template.aow_index_pool),
         weapon_groups,
+        true,
+        reuse_estimates,
         should_continue,
     )
 }
 
-type BuiltGroupInput = (RelevantStatSearch, Vec<usize>, Option<SharedRetainedAows>);
-type RangedGroupInput = (RelevantStatSearch, (u32, u32), Option<SharedRetainedAows>);
+type BuiltGroupInput = (RelevantStatSearch, Vec<u32>, Option<SharedRetainedAows>);
+type RangedGroupInput = (
+    RelevantStatSearch,
+    (u32, u32),
+    Option<SharedRetainedAows>,
+    Option<(f32, f32)>,
+);
 
+#[allow(clippy::too_many_arguments)]
 fn assemble_prepared_plan<'a>(
     request: &OptimizeRequest,
     data: &'a GameData,
     weapons: Arc<[PreparedWeapon<'a>]>,
-    aow_index_pool: Arc<[usize]>,
+    aow_index_pool: Arc<[u32]>,
     weapon_groups: Vec<Vec<RangedGroupInput>>,
+    share_retained_aows: bool,
+    reused_estimates: Option<Vec<(f32, f32)>>,
     should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<PreparedSearchPlan<'a>, SearchError> {
     let group_mode = result_group_mode(request);
-    let cache_flat_ar_retained = flat_ar_dominance_applies(group_mode, request);
+    let cache_flat_ar_retained =
+        share_retained_aows && flat_ar_dominance_applies(group_mode, request);
     let mut groups: Vec<PreparedSearchGroup> = Vec::new();
     let mut stat_candidates = 0_u64;
     let mut combinations = 0_u64;
     for (prepared_idx, (prepared, weapon_groups)) in weapons.iter().zip(weapon_groups).enumerate() {
-        for (search, aow_range, cached_retained) in weapon_groups {
+        for (search, aow_range, cached_retained, _) in weapon_groups {
             let choices = u64::from(aow_range.1 - aow_range.0);
             stat_candidates =
                 stat_candidates.saturating_add(search.candidate_count.saturating_mul(choices));
@@ -1460,19 +1612,25 @@ fn assemble_prepared_plan<'a>(
         weapons,
         aow_index_pool,
         groups,
+        group_estimates: None,
         fine_work_units: Vec::new(),
         serial_work_units: Vec::new(),
         estimate,
         route_bounds: RangeRouteBounds::Off,
     };
-    let split_ar_aows =
-        rayon::current_num_threads() > 1 && matches!(group_mode, ResultGroupMode::Loadout);
-    let estimates = compute_work_unit_estimates(&plan, should_continue)?;
-    let fine_work_units = build_search_work_units_with_estimates(&plan, true, estimates.as_deref());
+    let multi_thread = rayon::current_num_threads() > 1;
+    let split_ar_aows = multi_thread && matches!(group_mode, ResultGroupMode::Loadout);
+    let estimates: Option<Arc<[(f32, f32)]>> = match reused_estimates {
+        Some(ests) => Some(Arc::from(ests)),
+        None => compute_work_unit_estimates(&plan, should_continue)?.map(Arc::from),
+    };
+    plan.group_estimates = estimates;
+    let estimates_ref = plan.group_estimates.as_deref();
     #[cfg(test)]
     {
+        let fine_work_units = build_search_work_units_with_estimates(&plan, true, estimates_ref);
         plan.serial_work_units = if request.objective.scores_skill() || split_ar_aows {
-            build_search_work_units_with_estimates(&plan, false, estimates.as_deref())
+            build_search_work_units_with_estimates(&plan, false, estimates_ref)
         } else {
             fine_work_units.clone()
         };
@@ -1480,17 +1638,24 @@ fn assemble_prepared_plan<'a>(
     }
     #[cfg(not(test))]
     {
-        let total = fine_work_units
-            .iter()
-            .map(|unit| unit.candidate_count)
-            .sum::<u64>();
-        if should_use_parallel_search(total, fine_work_units.len()) {
-            plan.fine_work_units = fine_work_units;
-        } else if request.objective.scores_skill() || split_ar_aows {
+        if !multi_thread {
             plan.serial_work_units =
-                build_search_work_units_with_estimates(&plan, false, estimates.as_deref());
+                build_search_work_units_with_estimates(&plan, false, estimates_ref);
         } else {
-            plan.serial_work_units = fine_work_units;
+            let fine_work_units =
+                build_search_work_units_with_estimates(&plan, true, estimates_ref);
+            let total = fine_work_units
+                .iter()
+                .map(|unit| unit.candidate_count)
+                .sum::<u64>();
+            if should_use_parallel_search(total, fine_work_units.len()) {
+                plan.fine_work_units = fine_work_units;
+            } else if request.objective.scores_skill() || split_ar_aows {
+                plan.serial_work_units =
+                    build_search_work_units_with_estimates(&plan, false, estimates_ref);
+            } else {
+                plan.serial_work_units = fine_work_units;
+            }
         }
     }
     Ok(plan)
@@ -1530,7 +1695,7 @@ fn optimize_with_cancel_erased(
     }
     let mut should_continue_mut = should_continue;
     let plan = prepare_search_erased(request, data, &mut should_continue_mut)?;
-    optimize_prepared_erased(&plan, 0, should_continue, &mut |_| {}, None)
+    optimize_prepared_erased(&plan, 0, should_continue, &mut |_| {}, None, None)
 }
 
 /// Every level's ranked rows are retained, so callers keep `top_k` small (the desktop uses 1).
@@ -1600,15 +1765,18 @@ fn optimize_level_range_erased(
         )?
         .into_boxed_slice(),
     );
+    let share_retained_aows = ordered_levels.len() > 1;
     let mut max_plan = build_prepared_plan(
         &max_request,
         data,
         max_constraints,
         shared_weapons,
+        share_retained_aows,
         &mut should_continue_mut,
     )?;
     let dp_reuse = DpReuse::from_plan(&max_plan);
     let range_reuse_enabled = level_range_reuse_enabled(request);
+    let cache_pool = RangeCachePool::new();
 
     // The highest level runs first and records route bounds that prune the lower levels.
     let mut max_rows = None;
@@ -1619,6 +1787,7 @@ fn optimize_level_range_erased(
         match solve_range_level(
             &max_plan,
             range_reuse_enabled.then_some(&dp_reuse),
+            Some(&cache_pool),
             should_continue,
         ) {
             Ok(rows) => {
@@ -1650,6 +1819,7 @@ fn optimize_level_range_erased(
         solve_range_level(
             &plan,
             range_reuse_enabled.then_some(&dp_reuse),
+            Some(&cache_pool),
             should_continue,
         )
     };
@@ -1675,6 +1845,7 @@ fn optimize_level_range_erased(
         None => solve_range_level(
             &max_plan,
             range_reuse_enabled.then_some(&dp_reuse),
+            Some(&cache_pool),
             should_continue,
         )?,
     };
@@ -1689,13 +1860,14 @@ fn optimize_level_range_erased(
 }
 
 /// `dp_reuse` is the range's shared DP cache when its reuse is enabled.
-fn solve_range_level(
-    plan: &PreparedSearchPlan<'_>,
+fn solve_range_level<'a>(
+    plan: &PreparedSearchPlan<'a>,
     dp_reuse: Option<&DpReuse>,
+    cache_pool: Option<&RangeCachePool<'a>>,
     should_continue: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<OptimizeResult>, SearchError> {
     let reuse = dp_reuse.filter(|reuse| level_plan_can_reuse(plan, reuse));
-    optimize_prepared_erased(plan, 0, should_continue, &mut |_| {}, reuse)
+    optimize_prepared_erased(plan, 0, should_continue, &mut |_| {}, reuse, cache_pool)
 }
 /// Independent level ranges, such as one per affinity, on the shared Rayon pool. Results
 /// keep request order; `level_complete` also receives the request's position. The first
@@ -1778,6 +1950,7 @@ where
         &should_continue,
         &mut progress_cb,
         None,
+        None,
     )
 }
 
@@ -1800,15 +1973,17 @@ where
         should_continue,
         &mut progress_cb,
         reuse,
+        None,
     )
 }
 
-fn optimize_prepared_erased(
-    plan: &PreparedSearchPlan<'_>,
+fn optimize_prepared_erased<'a>(
+    plan: &PreparedSearchPlan<'a>,
     progress_every: u64,
     should_continue: &(dyn Fn() -> bool + Sync),
     progress_cb: &mut (dyn FnMut(ProgressSnapshot) + Send),
     reuse: Option<&DpReuse>,
+    cache_pool: Option<&RangeCachePool<'a>>,
 ) -> Result<Vec<OptimizeResult>, SearchError> {
     let started = Instant::now();
     let mut last_snapshot = ProgressSnapshot {
@@ -1827,6 +2002,7 @@ fn optimize_prepared_erased(
             progress_cb(snapshot);
         },
         reuse,
+        cache_pool,
     )?;
     // Hydration does not score more candidates. Keep the final counts while
     // allowing the same callback to cancel after the scoring workers join.
@@ -1865,7 +2041,7 @@ pub fn optimize_profiled(
     let preparation = preparation_started.elapsed();
 
     let scoring_started = Instant::now();
-    let candidates = score_prepared_erased(&plan, 0, &|| true, &mut |_| {}, None)?;
+    let candidates = score_prepared_erased(&plan, 0, &|| true, &mut |_| {}, None, None)?;
     let scoring = scoring_started.elapsed();
 
     let materialization_started = Instant::now();
@@ -1900,15 +2076,17 @@ where
         should_continue,
         &mut progress_cb,
         reuse,
+        None,
     )
 }
 
-fn score_prepared_erased(
-    plan: &PreparedSearchPlan<'_>,
+fn score_prepared_erased<'a>(
+    plan: &PreparedSearchPlan<'a>,
     progress_every: u64,
     should_continue: &(dyn Fn() -> bool + Sync),
     progress_cb: &mut (dyn FnMut(ProgressSnapshot) + Send),
     reuse: Option<&DpReuse>,
+    cache_pool: Option<&RangeCachePool<'a>>,
 ) -> Result<Vec<ScoredCandidate>, SearchError> {
     let request = &plan.request;
     let group_mode = result_group_mode(request);
@@ -1958,11 +2136,19 @@ fn score_prepared_erased(
             should_continue,
             progress_cb,
             reuse,
+            cache_pool,
         )?
     } else {
         let mut progress =
             SerialSearchProgress::from_refs(total, progress_every, progress_cb, should_continue);
-        score_serial(plan, active_units, group_mode, &mut progress, reuse)?
+        score_serial(
+            plan,
+            active_units,
+            group_mode,
+            &mut progress,
+            reuse,
+            cache_pool,
+        )?
     };
     // Minimum AR is accepted only with Max AR, where the score is the exact total AR, so
     // every loadout below it ranks after every loadout that meets it: dropping that suffix
@@ -2028,6 +2214,8 @@ fn compute_work_unit_estimates(
             unique_weapon_groups.push((group.prepared_idx, group_idx));
         }
     }
+    let index = plan.data.search_index();
+    let physical_only = matches!(plan.request.objective, OptimizeObjective::MaxPhysicalAr);
     let estimate_weapon_ar =
         |(prepared_idx, group_idx): (usize, usize)| -> Result<(usize, f32), SearchError> {
             let group = &plan.groups[group_idx];
@@ -2037,26 +2225,24 @@ fn compute_work_unit_estimates(
                 .upgrades
                 .last()
                 .ok_or("weapon has no eligible upgrades")?;
-            let mut best = 0.0_f32;
-            for stat in 0..COMBAT_STAT_COUNT {
-                let mut combat = group.search.mins;
-                combat[stat] += u16::from(group.search.maxs[stat] - combat[stat])
-                    .min(group.search.remaining_free) as u8;
-                let stats = stats_with_combat(plan.request.current_stats, combat);
-                let ar = crate::math::estimate_ar(
-                    weapon,
-                    upgrade,
-                    &stats,
-                    effective_str_for_weapon(&plan.request, weapon, stats.str),
-                    plan.data,
-                )?;
-                let score = if matches!(plan.request.objective, OptimizeObjective::MaxPhysicalAr) {
-                    ar.physical
-                } else {
-                    ar.total()
-                };
-                best = best.max(score);
-            }
+            let prep_meta = index.weapon_prep_meta(prepared.weapon_ord);
+            let aec_idx = if prep_meta.aec_idx == NO_AEC_IDX {
+                usize::MAX
+            } else {
+                prep_meta.aec_idx as usize
+            };
+            let best = crate::math::estimate_ar_best_probe(
+                weapon,
+                upgrade,
+                group.search.mins,
+                group.search.maxs,
+                group.search.remaining_free,
+                weapon_uses_two_handing(&plan.request, weapon),
+                physical_only,
+                aec_idx,
+                prep_meta.has_aec_ext,
+                plan.data,
+            )?;
             Ok((prepared_idx, best))
         };
     let mut weapon_best_ar = vec![0.0_f32; plan.weapons.len()];
@@ -2092,7 +2278,7 @@ fn compute_work_unit_estimates(
             let choices = plan
                 .group_aow_indices(group)
                 .iter()
-                .map(|&aow_idx| &prepared.aow_choices[aow_idx]);
+                .map(|&aow_idx| &prepared.aow_choices[aow_idx as usize]);
             max_bleed(
                 &group.search,
                 &plan.request,
@@ -2109,7 +2295,11 @@ fn compute_work_unit_estimates(
     };
     // Float estimates only schedule work; every pruning decision uses exact bounds.
     let mut estimates = Vec::with_capacity(plan.groups.len());
-    if rayon::current_num_threads() > 1 && plan.groups.len() >= 128 {
+    if plan.request.objective != OptimizeObjective::BleedThenAr {
+        for group in &plan.groups {
+            estimates.push((0.0, weapon_best_ar[group.prepared_idx]));
+        }
+    } else if rayon::current_num_threads() > 1 && plan.groups.len() >= 128 {
         for chunk in plan.groups.chunks(prepare_weapon_chunk()) {
             if !should_continue() {
                 return Err(SearchError::Cancelled);
@@ -2180,30 +2370,13 @@ fn build_search_work_units_with_estimates(
                 let (_, best_ar) = estimates[unit.group_idx];
                 let mut rough_skill = 0.0_f32;
                 for &aow_idx in &plan.group_aow_indices(group)[unit.aow_start..unit.aow_end] {
-                    let choice = &prepared.aow_choices[aow_idx];
-                    let mut choice_estimate = 0.0_f32;
-                    if let Some((source_rows, indices)) =
-                        index.row_set_source_and_indices(choice.row_set_id, plan.data)
-                    {
-                        for &row_idx in indices {
-                            let row = &source_rows[usize::from(row_idx)];
-                            if row.is_lacking_fp {
-                                continue;
-                            }
-                            let mv_sum: f32 = row.motion_values.iter().sum::<f32>() / 100.0;
-                            let fixed_sum: f32 = if row.uses_fixed_attack_base() {
-                                row.attack_base.iter().sum()
-                            } else {
-                                0.0
-                            };
-                            let row_est = best_ar * mv_sum + fixed_sum;
-                            if full_sequence {
-                                choice_estimate += row_est;
-                            } else {
-                                choice_estimate = choice_estimate.max(row_est);
-                            }
-                        }
-                    }
+                    let choice = &prepared.aow_choices[aow_idx as usize];
+                    let terms = index.row_set_estimate_terms(choice.row_set_id);
+                    let choice_estimate = if full_sequence {
+                        best_ar * terms.full_mv_sum + terms.full_fixed_sum
+                    } else {
+                        best_ar * terms.first_hit_mv_max + terms.first_hit_fixed_max
+                    };
                     rough_skill = rough_skill.max(choice_estimate);
                 }
                 ((rough_skill, best_ar), unit)
@@ -2323,20 +2496,33 @@ impl ArBoundCache {
     }
 }
 
-fn score_serial(
-    plan: &PreparedSearchPlan<'_>,
+fn score_serial<'a>(
+    plan: &PreparedSearchPlan<'a>,
     work_units: &[SearchWorkUnit],
     group_mode: ResultGroupMode,
     progress: &mut SerialSearchProgress<'_>,
     reuse: Option<&DpReuse>,
+    cache_pool: Option<&RangeCachePool<'a>>,
 ) -> Result<Vec<ScoredCandidate>, SearchError> {
     let request = &plan.request;
     progress.emit_initial()?;
+    let mut route_cache = match cache_pool {
+        Some(pool) => WorkerRouteCache::Pooled(CheckedOutRouteCache::checkout(pool)),
+        None => WorkerRouteCache::Local(ReusableRouteBoundCache::default()),
+    };
     let mut candidates = Vec::<ScoredCandidate>::with_capacity(request.top_k.min(work_units.len()));
     for unit in work_units {
         let cutoff = score_cutoff(plan, *unit, &candidates, group_mode);
         let mut unit_results = search_dp_work_unit_inner(
-            plan, *unit, group_mode, progress, cutoff, None, None, reuse,
+            plan,
+            *unit,
+            group_mode,
+            progress,
+            cutoff,
+            None,
+            None,
+            reuse,
+            route_cache.get_mut(),
         )?;
         merge_scored_top_k(
             &mut candidates,
@@ -2351,8 +2537,8 @@ fn score_serial(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn score_parallel(
-    plan: &PreparedSearchPlan<'_>,
+fn score_parallel<'a>(
+    plan: &PreparedSearchPlan<'a>,
     work_units: &[SearchWorkUnit],
     group_mode: ResultGroupMode,
     total: u64,
@@ -2360,6 +2546,7 @@ fn score_parallel(
     should_continue: &(dyn Fn() -> bool + Sync),
     progress_cb: &mut (dyn FnMut(ProgressSnapshot) + Send),
     reuse: Option<&DpReuse>,
+    cache_pool: Option<&RangeCachePool<'a>>,
 ) -> Result<Vec<ScoredCandidate>, SearchError> {
     let request = &plan.request;
     let progress = Arc::new(ParallelSearchProgress::from_refs(
@@ -2384,39 +2571,46 @@ fn score_parallel(
         )
         && work_units.len() > plan.groups.len())
     .then(|| ArBoundCache::new(plan));
-    work_units.par_iter().try_for_each(|unit| {
-        let mut local_progress = ParallelLocalProgress::new(Arc::clone(&progress));
-        let result = search_dp_work_unit_inner(
-            plan,
-            *unit,
-            group_mode,
-            &mut local_progress,
-            None,
-            Some(&shared_cutoff),
-            ar_bound_cache.as_ref(),
-            reuse,
-        );
-        let finish_result = local_progress.finish();
-        let results = match (result, finish_result) {
-            (Ok(results), Ok(())) => results,
-            (Err(error), _) | (_, Err(error)) => return Err(error),
-        };
-        if results.is_empty() {
-            return Ok(());
-        }
-        let mut shared = shared_candidates
-            .lock()
-            .map_err(|_| "failed to lock parallel top-K candidates".to_string())?;
-        merge_scored_top_k(
-            &mut shared,
-            results,
-            &plan.weapons,
-            group_mode,
-            request.top_k,
-        );
-        cutoff_version.fetch_add(1, Ordering::Release);
-        Ok(())
-    })?;
+    work_units.par_iter().try_for_each_init(
+        || match cache_pool {
+            Some(pool) => WorkerRouteCache::Pooled(CheckedOutRouteCache::checkout(pool)),
+            None => WorkerRouteCache::Local(ReusableRouteBoundCache::default()),
+        },
+        |route_cache, unit| {
+            let mut local_progress = ParallelLocalProgress::new(Arc::clone(&progress));
+            let result = search_dp_work_unit_inner(
+                plan,
+                *unit,
+                group_mode,
+                &mut local_progress,
+                None,
+                Some(&shared_cutoff),
+                ar_bound_cache.as_ref(),
+                reuse,
+                route_cache.get_mut(),
+            );
+            let finish_result = local_progress.finish();
+            let results = match (result, finish_result) {
+                (Ok(results), Ok(())) => results,
+                (Err(error), _) | (_, Err(error)) => return Err(error),
+            };
+            if results.is_empty() {
+                return Ok(());
+            }
+            let mut shared = shared_candidates
+                .lock()
+                .map_err(|_| "failed to lock parallel top-K candidates".to_string())?;
+            merge_scored_top_k(
+                &mut shared,
+                results,
+                &plan.weapons,
+                group_mode,
+                request.top_k,
+            );
+            cutoff_version.fetch_add(1, Ordering::Release);
+            Ok(())
+        },
+    )?;
     let candidates = shared_candidates
         .into_inner()
         .map_err(|_| "failed to lock parallel top-K candidates".to_string())?;
@@ -2434,7 +2628,7 @@ fn optimize_serial(
     group_mode: ResultGroupMode,
     progress: &mut SerialSearchProgress<'_>,
 ) -> Result<Vec<OptimizeResult>, SearchError> {
-    let candidates = score_serial(plan, work_units, group_mode, progress, None)?;
+    let candidates = score_serial(plan, work_units, group_mode, progress, None, None)?;
     materialize_scored_candidates(&plan.request, plan.data, &plan.weapons, candidates)
 }
 
@@ -2459,6 +2653,7 @@ where
         progress_every,
         &|| true,
         &mut progress_cb,
+        None,
         None,
     )?;
     materialize_scored_candidates(&plan.request, plan.data, &plan.weapons, candidates)
@@ -2507,13 +2702,13 @@ where
         }
 
         for upgrade in &prepared.upgrades {
-            for aow_idx in aow_indices {
+            for &aow_idx in aow_indices {
                 let candidate = match exact_candidate(
                     request,
                     plan.data,
                     &plan.weapons,
                     group.prepared_idx,
-                    *aow_idx,
+                    aow_idx as usize,
                     *upgrade,
                     stats,
                 ) {
@@ -2553,12 +2748,12 @@ where
 
 fn compute_unit_max_buff(
     prepared: &PreparedWeapon<'_>,
-    aow_indices: &[usize],
+    aow_indices: &[u32],
     physical_only: bool,
 ) -> Result<ExactRational, String> {
     let mut maximum = ExactRational::zero();
     for &aow_idx in aow_indices {
-        if let Some(ash) = prepared.aow_choices[aow_idx].aow {
+        if let Some(ash) = prepared.aow_choices[aow_idx as usize].aow {
             let exact = ash.buff_exact();
             let buff = if physical_only {
                 exact.physical.clone()?
@@ -3009,7 +3204,7 @@ fn flat_ar_dominance_applies(group_mode: ResultGroupMode, request: &OptimizeRequ
 
 fn retain_undominated_flat_ar_aows(
     prepared: &PreparedWeapon<'_>,
-    aow_indices: &[usize],
+    aow_indices: &[u32],
     request: &OptimizeRequest,
 ) -> Result<Vec<usize>, String> {
     // With the same bleed effect, flat buffs order the shared primary pair independently of stats.
@@ -3019,7 +3214,7 @@ fn retain_undominated_flat_ar_aows(
     let mut best_buffs = HashMap::new();
     let mut keys = Vec::with_capacity(aow_indices.len());
     for &index in aow_indices {
-        let choice = &prepared.aow_choices[index];
+        let choice = &prepared.aow_choices[index as usize];
         let bleed_effect: [u32; 4] = if group_by_bleed {
             bleed_effect_key(choice)
         } else {
@@ -3053,7 +3248,7 @@ fn retain_undominated_flat_ar_aows(
         .iter()
         .zip(keys.iter())
         .filter_map(|(&index, (effect, key))| {
-            (best_buffs.get(effect) == Some(key)).then_some(index)
+            (best_buffs.get(effect) == Some(key)).then_some(index as usize)
         })
         .collect())
 }
@@ -3196,6 +3391,7 @@ fn bleed_tie_ar_pruned_from_buckets(
 }
 
 #[cfg(test)]
+#[cfg(test)]
 fn search_dp_work_unit<P>(
     plan: &PreparedSearchPlan<'_>,
     unit: SearchWorkUnit,
@@ -3207,12 +3403,23 @@ fn search_dp_work_unit<P>(
 where
     P: SearchProgress,
 {
-    search_dp_work_unit_inner(plan, unit, group_mode, progress, cutoff, None, None, reuse)
+    let mut route_cache = ReusableRouteBoundCache::default();
+    search_dp_work_unit_inner(
+        plan,
+        unit,
+        group_mode,
+        progress,
+        cutoff,
+        None,
+        None,
+        reuse,
+        &mut route_cache,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn search_dp_work_unit_inner<P>(
-    plan: &PreparedSearchPlan<'_>,
+fn search_dp_work_unit_inner<'a, P>(
+    plan: &PreparedSearchPlan<'a>,
     unit: SearchWorkUnit,
     group_mode: ResultGroupMode,
     progress: &mut P,
@@ -3220,6 +3427,7 @@ fn search_dp_work_unit_inner<P>(
     shared_cutoff: Option<&SharedCutoff<'_>>,
     ar_bound_cache: Option<&ArBoundCache>,
     reuse: Option<&DpReuse>,
+    route_cache: &mut ReusableRouteBoundCache<'a>,
 ) -> Result<Vec<ScoredCandidate>, SearchError>
 where
     P: SearchProgress,
@@ -3253,7 +3461,7 @@ where
             (&plan.route_bounds, current_cutoff)
         && let Some(bounds) = aow_indices
             .iter()
-            .map(|&aow_idx| record.ashes.get(&(group.prepared_idx, aow_idx)))
+            .map(|&aow_idx| record.ashes.get(&(group.prepared_idx, aow_idx as usize)))
             .collect::<Option<Vec<_>>>()
         && bounds.iter().all(|bound| bound.largest < cutoff.score)
         && (bounds.iter().all(|bound| bound.positive_routes)
@@ -3267,6 +3475,7 @@ where
     let two_handing = weapon_uses_two_handing(request, prepared.weapon);
     let damage_multiplier_f32 = request.damage_multiplier();
     let world_multiplier = model_coefficient(damage_multiplier_f32)?;
+    let wm_q24 = f32_world_multiplier_q24(damage_multiplier_f32);
     let max_ar_obj = matches!(
         request.objective,
         OptimizeObjective::MaxAr | OptimizeObjective::MaxPhysicalAr
@@ -3292,7 +3501,6 @@ where
                 && prepared
                     .inputs_dominated_by_next
                     .get(upgrade_idx)
-                    .copied()
                     .unwrap_or(false)
                 && *ar_curves_nonnegative.get_or_insert_with(|| {
                     let mut mins = group.search.mins.map(u16::from);
@@ -3367,7 +3575,7 @@ where
         progress.advance(skipped, skipped, None)?;
         retained
     } else {
-        aow_indices.to_vec()
+        aow_indices.iter().map(|&idx| idx as usize).collect()
     };
 
     let search_raw_mins = group.search.mins.map(u16::from);
@@ -3469,12 +3677,18 @@ where
         route_sets.push((aow_idx, routes));
     }
 
+    let search_domain_key: RouteBoundDomainKey = (
+        search_raw_mins,
+        search_raw_maxs,
+        search_eff_str_min,
+        search_eff_str_max,
+        search_exact_maxs,
+        two_handing,
+    );
     let share_primary = group.search.remaining_free > 0 && request.objective.scores_ar();
     // Higher upgrades usually score best, so visiting them first lets the weapon-best bound
     // below skip lower levels early. Ranking is a total order, so visit order never changes
     // which candidate wins.
-    // Upgrade-independent parts of the AR and route bounds, allocated lazily on first use.
-    let mut route_bound_cache: Option<Box<RouteBoundCache<'_>>> = None;
     let search_p_min = usize::from(group.search.min_active_spend());
     let search_p_max = usize::from(group.search.max_active_spend());
     let record_routes = matches!(plan.route_bounds, RangeRouteBounds::Record(_));
@@ -3496,6 +3710,7 @@ where
     let mut upper_keys: Vec<Option<UpgradeBound>> = route_sets.iter().map(|_| None).collect();
     let recording = skill_objective && record_routes;
     let mut recorded_bounds = Vec::new();
+    let mut recorded_hulls: Vec<(RouteBoundKey, RecordedRouteHull)> = Vec::new();
     // Per Ash: its largest route bound, the upgrades it was solved at, and those at which
     // every route was bounded.
     let mut ash_bounds = if recording {
@@ -3504,6 +3719,7 @@ where
         Vec::new()
     };
     for (upgrade_idx, &upgrade) in prepared.upgrades.iter().enumerate().rev() {
+        let mut cached_ar_formula: Option<crate::math::exact::ExactArFormula> = None;
         if let Some(shared) = shared_cutoff {
             shared.refresh(
                 plan,
@@ -3517,7 +3733,7 @@ where
             && prepared
                 .inputs_dominated_by_next
                 .get(upgrade_idx)
-                .is_some_and(|&dominated| dominated)
+                .is_some_and(|dominated| dominated)
             && *arc_nonnegative.get_or_insert_with(|| {
                 crate::math::exact::arc_status_curve_nonnegative(
                     prepared.weapon,
@@ -3867,6 +4083,7 @@ where
                     reuse,
                     group.prepared_idx,
                     aow_idx,
+                    &mut cached_ar_formula,
                 )?
             } else {
                 // A route whose exact bound on the first key component it can still change
@@ -3885,29 +4102,132 @@ where
                     }
                 });
                 let mut pruned = false;
-                let mut best = None;
+                let mut best: Option<ObjectiveAllocation> = None;
+                let mut best_route_idx: Option<usize> = None;
                 let first_hit = request.objective == OptimizeObjective::AowFirstHit;
                 let below = |(first, full): &RouteBound, threshold: &ExactRational| {
                     (if first_hit { first } else { full }) < threshold
                 };
                 let has_unique_combat = primary.is_some_and(|p| p.exact_unique_combat.is_some());
-                for (route_idx, route) in routes.iter().enumerate() {
-                    let route_ref = routes.view(route);
-                    if let Some(threshold) = prune_below {
-                        let key = (group.prepared_idx, aow_idx, upgrade, route_idx);
-                        if let RangeRouteBounds::Recorded(record) = &plan.route_bounds
-                            && record
-                                .routes
-                                .get(&key)
-                                .is_some_and(|bound| below(bound, threshold))
-                        {
-                            pruned = true;
-                            continue;
+                let mut reordered_routes: Option<Vec<(usize, &CompiledScalarRoute)>> = None;
+                if skill_objective && let RangeRouteBounds::Recorded(record) = &plan.route_bounds {
+                    let mut list: Vec<(usize, &CompiledScalarRoute)> =
+                        routes.iter().enumerate().collect();
+                    if list.len() > 1 {
+                        let any_recorded = list.iter().any(|&(route_idx, _)| {
+                            let key = (group.prepared_idx, aow_idx, upgrade, route_idx);
+                            record.routes.contains_key(&key)
+                        });
+                        if any_recorded {
+                            list.sort_by(|a, b| {
+                                let ea = record
+                                    .routes
+                                    .get(&(group.prepared_idx, aow_idx, upgrade, a.0))
+                                    .map(|(first, full)| if first_hit { first } else { full });
+                                let eb = record
+                                    .routes
+                                    .get(&(group.prepared_idx, aow_idx, upgrade, b.0))
+                                    .map(|(first, full)| if first_hit { first } else { full });
+                                match (ea, eb) {
+                                    (Some(va), Some(vb)) => vb.cmp(va).then_with(|| a.0.cmp(&b.0)),
+                                    (Some(_), None) => std::cmp::Ordering::Less,
+                                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                                    (None, None) => a.0.cmp(&b.0),
+                                }
+                            });
+                            reordered_routes = Some(list);
                         }
+                    }
+                }
+                let c_eff_lo: [u8; COMBAT_STAT_COUNT] = std::array::from_fn(|i| {
+                    if group.search.active[i] && search_p_max > 0 {
+                        usize::from(search_caps[i]).min(search_p_max) as u8
+                    } else {
+                        0
+                    }
+                });
+                let use_reordered = reordered_routes.is_some();
+                let mut ordered_iter = reordered_routes.into_iter().flatten();
+                let mut natural_iter = routes.iter().enumerate();
+                while let Some((route_idx, route)) = if use_reordered {
+                    ordered_iter.next()
+                } else {
+                    natural_iter.next()
+                } {
+                    let route_ref = routes.view(route);
+                    let best_route_score = if skill_objective {
+                        best.as_ref().map(|b| &b.key.score)
+                    } else {
+                        None
+                    };
+                    let effective_threshold = prune_below.max(best_route_score);
+                    if let Some(effective_cutoff) = effective_threshold {
+                        let key = (group.prepared_idx, aow_idx, upgrade, route_idx);
                         if !record_routes {
+                            let mut skip_uch_rebuild = false;
+                            if let RangeRouteBounds::Recorded(record) = &plan.route_bounds {
+                                if record
+                                    .routes
+                                    .get(&key)
+                                    .is_some_and(|bound| below(bound, effective_cutoff))
+                                {
+                                    pruned = true;
+                                    continue;
+                                }
+                                if !has_unique_combat
+                                    && let Some(wm_q24) = wm_q24
+                                    && let Some(rec_hull) = record.route_hulls.get(&key)
+                                    && rec_hull.mins == group.search.mins
+                                    && rec_hull.active == group.search.active
+                                    && rec_hull.two_handing_bonus == two_handing
+                                {
+                                    let hull_max_caps = match &rec_hull.hulls {
+                                        RouteUchHulls::Full(h) => Some(h.max_caps),
+                                        RouteUchHulls::FirstHit(hs) => {
+                                            hs.first().map(|h| h.max_caps)
+                                        }
+                                    };
+                                    match hull_max_caps {
+                                        None => {
+                                            if ScaledBound::ZERO.lt_exact(effective_cutoff) {
+                                                pruned = true;
+                                                continue;
+                                            }
+                                            skip_uch_rebuild = true;
+                                        }
+                                        Some(hull_caps) => {
+                                            let caps_within = (0..COMBAT_STAT_COUNT).all(|i| {
+                                                !group.search.active[i]
+                                                    || c_eff_lo[i] <= hull_caps[i]
+                                            });
+                                            if caps_within {
+                                                let caps_tighter =
+                                                    (0..COMBAT_STAT_COUNT).any(|i| {
+                                                        group.search.active[i]
+                                                            && c_eff_lo[i] < hull_caps[i]
+                                                    });
+                                                if let Some(sb) = eval_route_uch_hulls(
+                                                    &rec_hull.hulls,
+                                                    uch_route_p_min,
+                                                    search_p_max,
+                                                    wm_q24,
+                                                ) {
+                                                    if sb.lt_exact(effective_cutoff) {
+                                                        pruned = true;
+                                                        continue;
+                                                    }
+                                                    if !caps_tighter {
+                                                        skip_uch_rebuild = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if !has_unique_combat {
-                                let cache = route_bound_cache
-                                    .get_or_insert_with(|| Box::new(RouteBoundCache::default()));
+                                let cache = route_cache
+                                    .prepare(prepared.weapon.weapon_id, search_domain_key);
                                 // Stage 1: zero-allocation integer box bound for only the needed component.
                                 let box_pruned = match fast_scalar_route_box_bound(
                                     prepared.weapon,
@@ -3930,7 +4250,7 @@ where
                                         } else {
                                             fast.full_sequence
                                         };
-                                        sel.is_some_and(|sb| sb.lt_exact(threshold))
+                                        sel.is_some_and(|sb| sb.lt_exact(effective_cutoff))
                                     }
                                     None => {
                                         let bound =
@@ -3946,7 +4266,7 @@ where
                                                 !first_hit,
                                                 cache,
                                             )?;
-                                        below(&bound, threshold)
+                                        below(&bound, effective_cutoff)
                                     }
                                 };
                                 if box_pruned {
@@ -3972,8 +4292,9 @@ where
                                     false
                                 };
                                 // Stage 2: budget-aware integer UCH route upper bound.
-                                if !final_dp_cached
-                                    && let Some(uch) = uch_route_upper_bound(
+                                if !skip_uch_rebuild
+                                    && !final_dp_cached
+                                    && let Some(uch) = uch_route_upper_bound_cached(
                                         route_ref,
                                         prepared.weapon,
                                         upgrade,
@@ -3986,8 +4307,9 @@ where
                                         two_handing,
                                         first_hit,
                                         damage_multiplier_f32,
+                                        &mut cache.uch,
                                     )
-                                    && uch.lt_exact(threshold)
+                                    && uch.lt_exact(effective_cutoff)
                                 {
                                     pruned = true;
                                     continue;
@@ -3996,8 +4318,10 @@ where
                         } else {
                             // Recording bounds valid for all lower levels (p_min = 0 for UCH).
                             // Never store a single-point eval for unique combat.
-                            let cache = route_bound_cache
-                                .get_or_insert_with(|| Box::new(RouteBoundCache::default()));
+                            // Even when skipped by intra-Ash `best_route_score`, record the
+                            // route's sound bound and update `ash_bounds` first.
+                            let cache =
+                                route_cache.prepare(prepared.weapon.weapon_id, search_domain_key);
                             let mut bound = match fast_scalar_route_box_bound(
                                 prepared.weapon,
                                 upgrade,
@@ -4030,10 +4354,10 @@ where
                                     cache,
                                 )?,
                             };
-                            let mut prune = below(&bound, threshold);
+                            let mut prune = below(&bound, effective_cutoff);
                             if !prune
                                 && !has_unique_combat
-                                && let Some(uch) = uch_route_upper_bound(
+                                && let Some((uch, hulls)) = uch_route_upper_bound_and_hulls(
                                     route_ref,
                                     prepared.weapon,
                                     upgrade,
@@ -4046,6 +4370,7 @@ where
                                     two_handing,
                                     first_hit,
                                     damage_multiplier_f32,
+                                    &mut cache.uch,
                                 )
                             {
                                 let uch_exact = uch.to_exact();
@@ -4056,9 +4381,18 @@ where
                                 } else if uch_exact < bound.1 {
                                     bound.1 = uch_exact;
                                 }
-                                prune = below(&bound, threshold);
+                                recorded_hulls.push((
+                                    key,
+                                    RecordedRouteHull {
+                                        hulls,
+                                        mins: group.search.mins,
+                                        active: group.search.active,
+                                        two_handing_bonus: two_handing,
+                                    },
+                                ));
+                                prune = below(&bound, effective_cutoff);
                             }
-                            if recording {
+                            if recording && prune_below.is_some() {
                                 let changeable = if first_hit { &bound.0 } else { &bound.1 };
                                 let largest = &mut ash_bounds[position].0;
                                 if changeable > largest {
@@ -4086,12 +4420,21 @@ where
                         reuse,
                         group.prepared_idx,
                         aow_idx,
+                        &mut cached_ar_formula,
                     )?;
-                    if best
-                        .as_ref()
-                        .is_none_or(|current| better_objective_allocation(&candidate, current))
-                    {
+                    let is_better = match (&best, best_route_idx) {
+                        (None, _) => true,
+                        (Some(current), Some(cur_idx)) => {
+                            better_objective_allocation(&candidate, current)
+                                || (candidate.key == current.key
+                                    && candidate.combat == current.combat
+                                    && route_idx < cur_idx)
+                        }
+                        (Some(current), None) => better_objective_allocation(&candidate, current),
+                    };
+                    if is_better {
                         best = Some(candidate);
+                        best_route_idx = Some(route_idx);
                     }
                 }
                 if recording && prune_below.is_some() {
@@ -4162,6 +4505,7 @@ where
             .lock()
             .map_err(|_| "failed to lock recorded route bounds".to_string())?;
         record.routes.extend(recorded_bounds);
+        record.route_hulls.extend(recorded_hulls);
         if recording {
             record
                 .ashes
@@ -4626,13 +4970,18 @@ fn best_objective_allocation<P>(
     reuse: Option<&DpReuse>,
     prepared_idx: usize,
     aow_idx: usize,
+    cached_ar_formula: &mut Option<crate::math::exact::ExactArFormula>,
 ) -> Result<ObjectiveAllocation, SearchError>
 where
     P: SearchProgress,
 {
     progress.poll()?;
+    let maxima = formula_max_stats(dp_search, request, prepared.weapon);
     if search.remaining_free == 0 {
-        return Ok(evaluate_objective_allocation(
+        // Evaluating a single fixed point is cheaper directly than compiling an AR formula table;
+        // reuse `cached_ar_formula` only if an earlier route already compiled it for this upgrade.
+        let ar_ref = cached_ar_formula.as_ref();
+        return Ok(evaluate_allocation_with_formulas(
             search.mins,
             request,
             prepared,
@@ -4640,6 +4989,8 @@ where
             upgrade,
             route,
             data,
+            ar_ref,
+            None,
         )?);
     }
     if route.is_none()
@@ -4682,23 +5033,33 @@ where
             search, request, prepared, aow_choice, upgrade, route, data, progress,
         );
     }
-    let maxima = formula_max_stats(dp_search, request, prepared.weapon);
-    let route_formula = route
+    let first_hit_obj = request.objective == OptimizeObjective::AowFirstHit;
+    let mut route_formula = route
         .map(|route| {
-            crate::math::exact::compile_scalar_route_formula(
-                route,
-                prepared.weapon,
-                upgrade,
-                request.damage_multiplier(),
-                data,
-                maxima,
-            )
+            if first_hit_obj {
+                crate::math::exact::compile_scalar_route_formula_first_hit(
+                    route,
+                    prepared.weapon,
+                    upgrade,
+                    request.damage_multiplier(),
+                    data,
+                    maxima,
+                )
+            } else {
+                crate::math::exact::compile_scalar_route_formula(
+                    route,
+                    prepared.weapon,
+                    upgrade,
+                    request.damage_multiplier(),
+                    data,
+                    maxima,
+                )
+            }
         })
         .transpose()?;
     if request.objective.scores_skill()
         && let Some(formula) = &route_formula
-        && let Some(stat) =
-            formula.sole_scaling_stat(request.objective == OptimizeObjective::AowFirstHit)
+        && let Some(stat) = formula.sole_scaling_stat(first_hit_obj)
         && search.active[stat]
         && search.remaining_free <= u16::from(search.maxs[stat] - search.mins[stat])
     {
@@ -4708,18 +5069,14 @@ where
         let old_str = effective_str_for_weapon(request, prepared.weapon, old_stats.str);
         let primary_value = |combat| -> Result<ExactRational, String> {
             let stats = stats_with_combat(request.current_stats, combat);
-            let (first, full) = formula.unscaled_delta(
-                stat,
-                &old_stats,
-                &stats,
-                old_str,
-                effective_str_for_weapon(request, prepared.weapon, stats.str),
-            )?;
-            Ok(if request.objective == OptimizeObjective::AowFirstHit {
-                first
+            let new_str = effective_str_for_weapon(request, prepared.weapon, stats.str);
+            if first_hit_obj {
+                formula.unscaled_first_hit_delta(stat, &old_stats, &stats, old_str, new_str)
             } else {
-                full
-            })
+                let (_, full) =
+                    formula.unscaled_delta(stat, &old_stats, &stats, old_str, new_str)?;
+                Ok(full)
+            }
         };
         let maximum = primary_value(combat)?;
         let mut unique = true;
@@ -4733,17 +5090,37 @@ where
             }
         }
         if unique {
-            return Ok(evaluate_objective_allocation(
-                combat, request, prepared, aow_choice, upgrade, route, data,
+            let ar_ref = if primary.is_none() {
+                Some(get_or_compile_ar_formula(
+                    cached_ar_formula,
+                    prepared.weapon,
+                    upgrade,
+                    data,
+                    maxima,
+                )?)
+            } else {
+                None
+            };
+            let full_route_ref = route_formula.as_ref().filter(|f| !f.is_first_hit_only());
+            return Ok(evaluate_allocation_with_formulas(
+                combat,
+                request,
+                prepared,
+                aow_choice,
+                upgrade,
+                route,
+                data,
+                ar_ref,
+                full_route_ref,
             )?);
         }
     }
     let mut route_primary = None;
     // The route's per-allocation (first, full) values, which the final table below reuses.
-    let mut route_values: Option<[Vec<_>; COMBAT_STAT_COUNT]> = None;
+    let mut route_values: Option<[Vec<(ExactRational, ExactRational)>; COMBAT_STAT_COUNT]> = None;
     if request.objective.scores_skill()
         && let Some(formula) = &route_formula
-        && formula.has_scaling(request.objective == OptimizeObjective::AowFirstHit)
+        && formula.has_scaling(first_hit_obj)
     {
         let budget = usize::from(dp_search.max_active_spend());
         let key = route_dp_cache_key(
@@ -4777,29 +5154,31 @@ where
                     }
                     let cap = usize::from(dp_search.maxs[stat] - dp_search.mins[stat]).min(budget);
                     primary_deltas[stat].reserve(cap + 1);
-                    values[stat].reserve(cap + 1);
+                    if !first_hit_obj {
+                        values[stat].reserve(cap + 1);
+                    }
                     for add in 0..=cap {
                         progress.poll()?;
                         let mut combat = search.mins;
                         combat[stat] += add as u8;
                         let stats = stats_with_combat(request.current_stats, combat);
-                        let (first, full) = formula.unscaled_delta(
-                            stat,
-                            &old_stats,
-                            &stats,
-                            old_str,
-                            effective_str_for_weapon(request, prepared.weapon, stats.str),
-                        )?;
-                        let score = if request.objective == OptimizeObjective::AowFirstHit {
-                            first.clone()
+                        let new_str = effective_str_for_weapon(request, prepared.weapon, stats.str);
+                        if first_hit_obj {
+                            let first = formula.unscaled_first_hit_delta(
+                                stat, &old_stats, &stats, old_str, new_str,
+                            )?;
+                            primary_deltas[stat].push([first]);
                         } else {
-                            full.clone()
-                        };
-                        primary_deltas[stat].push([score]);
-                        values[stat].push((first, full));
+                            let (first, full) = formula
+                                .unscaled_delta(stat, &old_stats, &stats, old_str, new_str)?;
+                            primary_deltas[stat].push([full.clone()]);
+                            values[stat].push((first, full));
+                        }
                     }
                 }
-                route_values = Some(values);
+                if !first_hit_obj {
+                    route_values = Some(values);
+                }
                 let mut poll_error = None;
                 let single_spend = search.min_active_spend() == search.max_active_spend();
                 let need_ranks = reuse.is_some() || !single_spend;
@@ -4839,14 +5218,49 @@ where
             exact_unique_primary_allocation(search, progress, solved.ranks(), solved.additions())?
         };
         if let Some(combat) = unique_combat {
-            return Ok(evaluate_objective_allocation(
-                combat, request, prepared, aow_choice, upgrade, route, data,
+            let ar_ref = if primary.is_none() {
+                Some(get_or_compile_ar_formula(
+                    cached_ar_formula,
+                    prepared.weapon,
+                    upgrade,
+                    data,
+                    maxima,
+                )?)
+            } else {
+                None
+            };
+            let full_route_ref = route_formula.as_ref().filter(|f| !f.is_first_hit_only());
+            return Ok(evaluate_allocation_with_formulas(
+                combat,
+                request,
+                prepared,
+                aow_choice,
+                upgrade,
+                route,
+                data,
+                ar_ref,
+                full_route_ref,
             )?);
         }
         route_primary = Some(solved);
     }
+    // Tie-breaking / Final DP needs full-sequence damage; recompile if we compiled first-hit only.
+    if route_formula
+        .as_ref()
+        .is_some_and(|f| f.is_first_hit_only())
+    {
+        route_formula = Some(crate::math::exact::compile_scalar_route_formula(
+            route.expect("a route formula has a route"),
+            prepared.weapon,
+            upgrade,
+            request.damage_multiplier(),
+            data,
+            maxima,
+        )?);
+    }
     let ar_formula = if primary.is_none() {
-        Some(crate::math::exact::compile_ar_formula(
+        Some(get_or_compile_ar_formula(
+            cached_ar_formula,
             prepared.weapon,
             upgrade,
             data,
@@ -4864,7 +5278,7 @@ where
             upgrade,
             route,
             data,
-            ar_formula.as_ref(),
+            ar_formula,
             route_formula.as_ref(),
         )
     };
@@ -4930,7 +5344,7 @@ where
                             aow_choice,
                             upgrade,
                             data,
-                            ar_formula.as_ref().expect("compiled AR"),
+                            ar_formula.expect("compiled AR"),
                         )?,
                     };
                     if let Some(formula) = &route_formula {
@@ -5601,6 +6015,23 @@ fn add_objective_key(left: &ObjectiveKey, right: &ObjectiveKey) -> ObjectiveKey 
     }
 }
 
+fn get_or_compile_ar_formula<'a>(
+    cached: &'a mut Option<crate::math::exact::ExactArFormula>,
+    weapon: &Weapon,
+    upgrade: u8,
+    data: &GameData,
+    maxima: [u16; COMBAT_STAT_COUNT],
+) -> Result<&'a crate::math::exact::ExactArFormula, SearchError> {
+    if cached.is_none() {
+        *cached = Some(crate::math::exact::compile_ar_formula(
+            weapon, upgrade, data, maxima,
+        )?);
+    }
+    Ok(cached
+        .as_ref()
+        .expect("cached AR formula was just initialized"))
+}
+
 fn better_objective_allocation(
     candidate: &ObjectiveAllocation,
     current: &ObjectiveAllocation,
@@ -6218,6 +6649,7 @@ mod dominance_tests {
                 group_mode,
                 &mut dp_progress,
                 None,
+                None,
             )
             .expect("dp search");
 
@@ -6300,7 +6732,7 @@ mod dominance_tests {
         let unique_plan = prepare_search(&unique_req, &data).expect("unique plan");
         let unique_group = &unique_plan.groups[0];
         let unique_prepared = &unique_plan.weapons[unique_group.prepared_idx];
-        let unique_aow_idx = unique_plan.group_aow_indices(unique_group)[0];
+        let unique_aow_idx = unique_plan.group_aow_indices(unique_group)[0] as usize;
         let mut progress = SerialSearchProgress::new(1, 0, |_| {}, || true);
         let primary = prepare_primary_allocations(
             &unique_group.search,
@@ -6325,7 +6757,7 @@ mod dominance_tests {
         let tied_plan = prepare_search(&tied_req, &data).expect("tied plan");
         let tied_group = &tied_plan.groups[0];
         let tied_prepared = &tied_plan.weapons[tied_group.prepared_idx];
-        let tied_aow_idx = tied_plan.group_aow_indices(tied_group)[0];
+        let tied_aow_idx = tied_plan.group_aow_indices(tied_group)[0] as usize;
         let mut progress = SerialSearchProgress::new(1, 0, |_| {}, || true);
         let tied_primary = prepare_primary_allocations(
             &tied_group.search,
@@ -6405,12 +6837,12 @@ mod dominance_tests {
         let data = load_embedded_game_profile(VANILLA_PROFILE_ID).expect("vanilla");
         let request = samurai_request(OptimizeObjective::MaxAr);
         let baseline_plan = prepare_search(&request, &data).expect("prepare");
-        let baseline = score_prepared_erased(&baseline_plan, 0, &|| true, &mut |_| {}, None)
+        let baseline = score_prepared_erased(&baseline_plan, 0, &|| true, &mut |_| {}, None, None)
             .expect("baseline score");
 
         let mut serial_only = prepare_search(&request, &data).expect("prepare serial-only");
         serial_only.fine_work_units.clear();
-        let serial_out = score_prepared_erased(&serial_only, 0, &|| true, &mut |_| {}, None)
+        let serial_out = score_prepared_erased(&serial_only, 0, &|| true, &mut |_| {}, None, None)
             .expect("serial-only score");
         assert_eq!(serial_out.len(), baseline.len());
         for (got, want) in serial_out.iter().zip(&baseline) {
@@ -6421,7 +6853,7 @@ mod dominance_tests {
 
         let mut fine_only = prepare_search(&request, &data).expect("prepare fine-only");
         fine_only.serial_work_units.clear();
-        let fine_out = score_prepared_erased(&fine_only, 0, &|| true, &mut |_| {}, None)
+        let fine_out = score_prepared_erased(&fine_only, 0, &|| true, &mut |_| {}, None, None)
             .expect("fine-only score");
         assert_eq!(fine_out.len(), baseline.len());
         for (got, want) in fine_out.iter().zip(&baseline) {

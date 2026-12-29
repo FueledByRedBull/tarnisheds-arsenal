@@ -10,9 +10,11 @@ pub mod exact_bounds;
 
 #[allow(unused_imports)]
 pub(crate) use exact_bounds::{
-    FastRouteBoundCache, ScaledBound, ScaledRouteBound, fast_scalar_route_box_bound,
-    scaled_ar_with_buff_lt_cutoff, scaled_bound_to_exact, scaled_u128_lt_exact, uch_ar_base_bound,
-    uch_ar_upper_bound, uch_route_upper_bound,
+    FastRouteBoundCache, PresortedUchHull, RouteUchHulls, ScaledBound, ScaledRouteBound,
+    UchWeaponCache, eval_presorted_hull, eval_route_uch_hulls, f32_world_multiplier_q24,
+    fast_scalar_route_box_bound, scaled_ar_with_buff_lt_cutoff, scaled_bound_to_exact,
+    scaled_u128_lt_exact, uch_ar_base_bound, uch_ar_upper_bound, uch_route_upper_bound,
+    uch_route_upper_bound_and_hulls, uch_route_upper_bound_cached,
 };
 
 use crate::model::{
@@ -490,7 +492,11 @@ impl ExactRouteParts {
         self.constant += &hit.formula.base * multiplier;
         let raw_str = |stat: usize| stat == 0 && hit.two_hand_disabled;
         for (stat, terms) in hit.formula.terms.iter().enumerate() {
+            let stat_len = usize::from(hit.formula.max_stat_values[stat]) + 1;
             for term in terms {
+                if term.values.len() < stat_len {
+                    return Err("route terms use different stat ranges".to_string());
+                }
                 let index = match self
                     .tables
                     .iter()
@@ -501,17 +507,17 @@ impl ExactRouteParts {
                         self.tables.push(ExactStatTable {
                             stat,
                             raw_str: raw_str(stat),
-                            values: vec![ExactRational::zero(); term.values.len()],
+                            values: vec![ExactRational::zero(); stat_len],
                         });
                         self.tables.len() - 1
                     }
                 };
                 let table = &mut self.tables[index].values;
-                if table.len() != term.values.len() {
+                if table.len() != stat_len {
                     return Err("route terms use different stat ranges".to_string());
                 }
                 let scaled = &term.coefficient * multiplier;
-                for (entry, curve) in table.iter_mut().zip(term.values.iter()) {
+                for (entry, curve) in table.iter_mut().zip(term.values.iter().take(stat_len)) {
                     if *curve != 0.0 {
                         *entry += &scaled * rational(*curve, "calc-correct curve")?;
                     }
@@ -580,10 +586,16 @@ pub(crate) struct ExactScalarRouteFormula {
     hits: Vec<ExactScalarHitFormula>,
     first_positive_hit: Option<usize>,
     full: Vec<ExactScalarHitFormula>,
+    first_hit_only: bool,
 }
 
 impl ExactScalarRouteFormula {
+    pub(crate) fn is_first_hit_only(&self) -> bool {
+        self.first_hit_only
+    }
+
     pub(crate) fn has_scaling(&self, first_hit: bool) -> bool {
+        debug_assert!(!self.first_hit_only || first_hit);
         self.hits.iter().enumerate().any(|(index, hit)| {
             (!first_hit || self.first_positive_hit == Some(index))
                 && hit.formula.terms.iter().any(|terms| !terms.is_empty())
@@ -591,6 +603,7 @@ impl ExactScalarRouteFormula {
     }
 
     pub(crate) fn sole_scaling_stat(&self, first_hit: bool) -> Option<usize> {
+        debug_assert!(!self.first_hit_only || first_hit);
         let mut stat = None;
         for (hit_index, hit) in self.hits.iter().enumerate() {
             if first_hit && self.first_positive_hit != Some(hit_index) {
@@ -613,6 +626,9 @@ impl ExactScalarRouteFormula {
         stats: &Stats,
         effective_str_value: u16,
     ) -> Result<(ExactRational, ExactRational), String> {
+        if self.first_hit_only {
+            return Err("route formula was compiled for first-hit only".to_string());
+        }
         let mut first_hit = ExactRational::zero();
         let mut full_sequence = ExactRational::zero();
         for hit in &self.hits {
@@ -650,6 +666,9 @@ impl ExactScalarRouteFormula {
     /// damaging hit could depend on the stats: a hit with scaling terms but no base, a
     /// correction that could cancel a hit, or a multiplier that is not positive.
     pub(crate) fn parts(&self) -> Result<Option<(ExactRouteParts, ExactRouteParts)>, String> {
+        if self.first_hit_only {
+            return Err("route formula was compiled for first-hit only".to_string());
+        }
         if self.multiplier <= ExactRational::zero() {
             return Ok(None);
         }
@@ -681,6 +700,39 @@ impl ExactScalarRouteFormula {
         Ok(Some((first.unwrap_or_default(), full)))
     }
 
+    /// Computes only the unscaled first-hit delta for `AowFirstHit` primary DP, skipping
+    /// `full_sequence` delta work. Works for both full and first-hit-only compiled formulas.
+    pub(crate) fn unscaled_first_hit_delta(
+        &self,
+        stat_idx: usize,
+        old_stats: &Stats,
+        new_stats: &Stats,
+        old_effective_str_value: u16,
+        new_effective_str_value: u16,
+    ) -> Result<ExactRational, String> {
+        if stat_idx >= COMBAT_STAT_COUNT {
+            return Err(format!(
+                "exact formula stat index {stat_idx} is out of range"
+            ));
+        }
+        if self.hits.iter().any(|hit| !hit.corrected.is_empty()) {
+            return Err("a non-additive route has no separable stat delta".to_string());
+        }
+        if self.multiplier.is_zero() {
+            return Ok(ExactRational::zero());
+        }
+        let Some(index) = self.first_positive_hit else {
+            return Ok(ExactRational::zero());
+        };
+        let hit = &self.hits[index];
+        let old_values =
+            stat_values_for_scaling(old_stats, old_effective_str_value, hit.two_hand_disabled);
+        let new_values =
+            stat_values_for_scaling(new_stats, new_effective_str_value, hit.two_hand_disabled);
+        hit.formula
+            .delta(stat_idx, old_values[stat_idx], new_values[stat_idx])
+    }
+
     pub(crate) fn unscaled_delta(
         &self,
         stat_idx: usize,
@@ -689,6 +741,9 @@ impl ExactScalarRouteFormula {
         old_effective_str_value: u16,
         new_effective_str_value: u16,
     ) -> Result<(ExactRational, ExactRational), String> {
+        if self.first_hit_only {
+            return Err("route formula was compiled for first-hit only".to_string());
+        }
         if stat_idx >= COMBAT_STAT_COUNT {
             return Err(format!(
                 "exact formula stat index {stat_idx} is out of range"
@@ -740,12 +795,55 @@ pub(crate) fn compile_scalar_route_formula<'r, 'd: 'r>(
     data: &GameData,
     max_stat_values: [u16; COMBAT_STAT_COUNT],
 ) -> Result<ExactScalarRouteFormula, String> {
-    let route = route.into();
+    compile_scalar_route_formula_with_mode(
+        route.into(),
+        weapon,
+        upgrade,
+        damage_multiplier,
+        data,
+        max_stat_values,
+        false,
+    )
+}
+
+/// Compiles only up to the first provably-positive hit for `AowFirstHit`, skipping compilation
+/// and merging of `full` unless tie-breaking later recompiles with `compile_scalar_route_formula`.
+/// Caller should ensure `route.is_additive(data)` before choosing this fast path.
+pub(crate) fn compile_scalar_route_formula_first_hit<'r, 'd: 'r>(
+    route: impl Into<ScalarRouteRef<'r, 'd>>,
+    weapon: &Weapon,
+    upgrade: u8,
+    damage_multiplier: f32,
+    data: &GameData,
+    max_stat_values: [u16; COMBAT_STAT_COUNT],
+) -> Result<ExactScalarRouteFormula, String> {
+    compile_scalar_route_formula_with_mode(
+        route.into(),
+        weapon,
+        upgrade,
+        damage_multiplier,
+        data,
+        max_stat_values,
+        true,
+    )
+}
+
+fn compile_scalar_route_formula_with_mode(
+    route: ScalarRouteRef<'_, '_>,
+    weapon: &Weapon,
+    upgrade: u8,
+    damage_multiplier: f32,
+    data: &GameData,
+    max_stat_values: [u16; COMBAT_STAT_COUNT],
+    first_hit_only: bool,
+) -> Result<ExactScalarRouteFormula, String> {
     let correction = Correction::resolve(weapon, upgrade, data)?;
     let multiplier = rational(damage_multiplier, "damage multiplier")?;
-    let mut hits = Vec::with_capacity(route.len());
+    let mut hits = Vec::with_capacity(if first_hit_only { 1 } else { route.len() });
     let mut first_positive_hit = None;
-    for hit in route.iter_hits() {
+    let mut earlier_may_be_positive = false;
+    let mut stopped_early = false;
+    for (hit_pos, hit) in route.iter_hits().enumerate() {
         let mut formula = ExactFormula::zero(max_stat_values);
         for damage_type in DamageType::ALL {
             formula.add_assign(compile_skill_formula(
@@ -764,10 +862,10 @@ pub(crate) fn compile_scalar_route_formula<'r, 'd: 'r>(
                     / rational(100.0, "percent denominator")?;
             }
         }
-        if first_positive_hit.is_none()
-            && multiplier > ExactRational::zero()
-            && formula.base > ExactRational::zero()
-        {
+        let has_terms = formula.terms.iter().any(|terms| !terms.is_empty());
+        let is_provably_pos =
+            multiplier > ExactRational::zero() && formula.base > ExactRational::zero();
+        if first_positive_hit.is_none() && is_provably_pos {
             first_positive_hit = Some(hits.len());
         }
         hits.push(ExactScalarHitFormula {
@@ -775,11 +873,22 @@ pub(crate) fn compile_scalar_route_formula<'r, 'd: 'r>(
             corrected: Vec::new(),
             two_hand_disabled: hit.row.is_disable_both_hands_bonus,
         });
+        if first_hit_only
+            && is_provably_pos
+            && !earlier_may_be_positive
+            && hit_pos + 1 < route.len()
+        {
+            stopped_early = true;
+            break;
+        }
+        if has_terms {
+            earlier_may_be_positive = true;
+        }
     }
     // Compilation has already resolved branches, throw scaling and buff timing.
     // ExactFormula merges stat/curve identities; raw and effective STR stay apart.
     let mut full: Vec<ExactScalarHitFormula> = Vec::new();
-    if hits.len() > 1 {
+    if !stopped_early && hits.len() > 1 {
         for hit in &hits {
             if let Some(current) = full
                 .iter_mut()
@@ -796,6 +905,7 @@ pub(crate) fn compile_scalar_route_formula<'r, 'd: 'r>(
         hits,
         first_positive_hit,
         full,
+        first_hit_only: stopped_early,
     })
 }
 
@@ -856,6 +966,7 @@ pub(crate) fn compile_coupled_route_formula<'r, 'd: 'r>(
         hits,
         first_positive_hit: None,
         full: Vec::new(),
+        first_hit_only: false,
     })
 }
 
@@ -1110,6 +1221,25 @@ pub(crate) struct RouteBoundCache<'a> {
     curve_maxima: CurveMaxima,
     terms: Vec<(u8, [Option<SkillWeaponTerms<'a>>; DAMAGE_TYPE_COUNT])>,
     pub(crate) fast: FastRouteBoundCache,
+    pub(crate) uch: UchWeaponCache,
+}
+
+impl RouteBoundCache<'_> {
+    /// Clears domain-dependent bounds (`(mins, maxs, eff_str, two_handing)`), preserving
+    /// domain-independent `uch` weapon/upgrade terms and all scratch capacities.
+    #[inline]
+    pub(crate) fn clear_domain(&mut self) {
+        self.curve_maxima = std::array::from_fn(|_| std::array::from_fn(|_| None));
+        self.terms.clear();
+        self.fast.clear();
+    }
+
+    /// Clears all weapon-specific terms while preserving all allocated capacities and scratch buffers.
+    #[inline]
+    pub(crate) fn clear_weapon(&mut self) {
+        self.clear_domain();
+        self.uch.clear_upgrades();
+    }
 }
 
 /// Bounds a route over independent stat intervals; the STR interval must cover raw and
@@ -1221,6 +1351,7 @@ fn skill_damage_bound<'a>(
         curve_maxima,
         terms,
         fast: _,
+        uch: _,
     } = cache;
     let upgrade_idx = match terms.iter().position(|(cached, _)| *cached == upgrade) {
         Some(index) => index,
@@ -1468,19 +1599,29 @@ fn compile_formula(
 ) -> Result<ExactFormula, String> {
     let mut terms = std::array::from_fn(|_| Vec::new());
     let maximum_stat_value = max_stat_values.iter().copied().max().unwrap_or(0);
-    let mut curve_values = Vec::with_capacity(usize::from(maximum_stat_value) + 1);
-    for stat_value in 0..=maximum_stat_value {
-        let curve_mult = data.calc_curve_value(curve_id, stat_value).ok_or_else(|| {
-            let stat_idx = max_stat_values
-                .iter()
-                .position(|max_value| *max_value >= stat_value)
-                .unwrap_or(0);
-            format!("missing curve_id={curve_id} for stat index {stat_idx} value {stat_value}")
-        })?;
-        validate_nonnegative_float(curve_mult, "calc-correct curve")?;
-        curve_values.push(curve_mult);
-    }
-    let curve_values: Arc<[f32]> = curve_values.into();
+    let curve_values: Arc<[f32]> = match data
+        .calc_curve_dense_f32(curve_id)
+        .filter(|cached| cached.len() > usize::from(maximum_stat_value))
+    {
+        Some(cached) => Arc::clone(cached),
+        None => {
+            let mut curve_values = Vec::with_capacity(usize::from(maximum_stat_value) + 1);
+            for stat_value in 0..=maximum_stat_value {
+                let curve_mult = data.calc_curve_value(curve_id, stat_value).ok_or_else(|| {
+                    let stat_idx = max_stat_values
+                        .iter()
+                        .position(|max_value| *max_value >= stat_value)
+                        .unwrap_or(0);
+                    format!(
+                        "missing curve_id={curve_id} for stat index {stat_idx} value {stat_value}"
+                    )
+                })?;
+                validate_nonnegative_float(curve_mult, "calc-correct curve")?;
+                curve_values.push(curve_mult);
+            }
+            curve_values.into()
+        }
+    };
 
     for stat_idx in 0..COMBAT_STAT_COUNT {
         let base_coefficient = coefficients[stat_idx]
@@ -3326,5 +3467,103 @@ mod tests {
             max_curve_value(&data, id, 0, 3, 0).unwrap(),
             rational(9.0, "calc-correct curve").unwrap()
         );
+    }
+
+    #[test]
+    fn dense_f32_curve_cache_and_first_hit_formula_match_exact() {
+        let mut data = data();
+        let weapon = data
+            .weapons
+            .iter()
+            .find(|w| w.name == "Claymore" && w.affinity == "Standard")
+            .unwrap()
+            .clone();
+        let curve_id = weapon.damage_curve_ids[0];
+        // Valid curves reuse a single Arc allocation across compilations.
+        let cached_a = Arc::clone(data.calc_curve_dense_f32(curve_id).expect("dense cache"));
+        let cached_b = Arc::clone(data.calc_curve_dense_f32(curve_id).expect("dense cache"));
+        assert!(Arc::ptr_eq(&cached_a, &cached_b));
+
+        let f1 = compile_formula(
+            ExactRational::one(),
+            [Some(ExactRational::one()), None, None, None, None],
+            &data,
+            curve_id,
+            [40; COMBAT_STAT_COUNT],
+        )
+        .expect("compile_formula cached");
+        assert!(Arc::ptr_eq(&f1.terms[0][0].values, &cached_a));
+
+        // First-hit-only route formula matches full route formula on first-hit deltas.
+        let rows: Vec<_> = data
+            .aow_attack_rows(110)
+            .iter()
+            .filter(|r| !r.is_lacking_fp)
+            .collect();
+        let routes = crate::math::prepare_scalar_aow_routes(&rows, &data)
+            .unwrap()
+            .unwrap();
+        let multi = routes
+            .iter()
+            .find(|r| r.hits.len() > 1)
+            .unwrap_or(&routes[0]);
+        let maxs = [40; COMBAT_STAT_COUNT];
+        let full_f =
+            compile_scalar_route_formula(multi, &weapon, 25, 1.5, &data, maxs).expect("full");
+        let first_f = compile_scalar_route_formula_first_hit(multi, &weapon, 25, 1.5, &data, maxs)
+            .expect("first_hit");
+        let s0 = Stats {
+            vig: 10,
+            mnd: 10,
+            end: 10,
+            str: 16,
+            dex: 16,
+            int: 16,
+            fai: 16,
+            arc: 16,
+        };
+        let s1 = Stats {
+            vig: 10,
+            mnd: 10,
+            end: 10,
+            str: 24,
+            dex: 22,
+            int: 16,
+            fai: 16,
+            arc: 16,
+        };
+        if multi.hits.len() > 1 {
+            assert!(first_f.is_first_hit_only());
+            assert!(first_f.evaluate(&s0, 16).is_err());
+            assert!(first_f.parts().is_err());
+            assert!(first_f.unscaled_delta(0, &s0, &s1, 16, 24).is_err());
+        }
+        for stat_idx in 0..COMBAT_STAT_COUNT {
+            let (expected_first, _) = full_f
+                .unscaled_delta(stat_idx, &s0, &s1, 24, 36)
+                .expect("full unscaled_delta");
+            let got_first = first_f
+                .unscaled_first_hit_delta(stat_idx, &s0, &s1, 24, 36)
+                .expect("first unscaled_first_hit_delta");
+            let full_first = full_f
+                .unscaled_first_hit_delta(stat_idx, &s0, &s1, 24, 36)
+                .expect("full unscaled_first_hit_delta");
+            assert_eq!(got_first, expected_first);
+            assert_eq!(full_first, expected_first);
+        }
+
+        // Mutating a curve via calc_curve_mut invalidates dense_f32 and falls back cleanly.
+        data.calc_curve_mut(curve_id).unwrap()[20] = Some(1.75);
+        assert!(data.calc_curve_dense_f32(curve_id).is_none());
+        let f2 = compile_formula(
+            ExactRational::one(),
+            [Some(ExactRational::one()), None, None, None, None],
+            &data,
+            curve_id,
+            [40; COMBAT_STAT_COUNT],
+        )
+        .expect("compile_formula fallback");
+        assert_eq!(f2.terms[0][0].values[20], 1.75);
+        assert_eq!(f2.terms[0][0].values.len(), 41);
     }
 }

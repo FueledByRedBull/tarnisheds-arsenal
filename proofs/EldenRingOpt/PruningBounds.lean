@@ -1704,4 +1704,33 @@ theorem bleed_arc_first_qualifying_sound
   · intro h a h1 h2
     exact firstQualifyingArcAux_none f cutoff (hi - lo + 1) lo h a h1 (by omega)
 
+/-! ## 12. Wave 3 UCH hull domain reuse and curve-bucket factoring -/
+
+/-- Soundness of reusing a `max_level` Upper Concave Hull on any lower-level feasible allocation.
+    If `capsLo i ≤ capsHi i` for every stat, `env` is a concave upper envelope of the shifted curve
+    `y i v - y i 0` on `[0, capsHi i]` (possibly non-monotonic / dipping), and `vs` is any feasible
+    lower-level allocation with `vs i ≤ capsLo i` and `pMinLo ≤ ∑ vs i ≤ pMaxLo`, then evaluating
+    the `max_level` hull at `[pMinLo, pMaxLo]` soundly upper-bounds `∑ (y i (vs i) - y i 0)`. -/
+theorem uch_max_domain_reuse_sound
+    (capsLo capsHi : StatIdx → Nat) (y : StatIdx → Nat → Int)
+    (env : ConcaveUpperEnvelope capsHi (fun i v => y i v - y i 0))
+    (vs : StatVec) (pMinLo pMaxLo : Nat)
+    (hDom : ∀ i : StatIdx, capsLo i ≤ capsHi i)
+    (hCapLo : ∀ i : StatIdx, vs i ≤ capsLo i)
+    (hLo : pMinLo ≤ ((List.finRange 5).map vs).sum)
+    (hHi : ((List.finRange 5).map vs).sum ≤ pMaxLo) :
+    ((List.finRange 5).map (fun i => y i (vs i) - y i 0)).sum ≤
+      ((List.finRange 5).map env.h0).sum + topKIntervalSum (allMarginals capsHi env.marg) pMinLo pMaxLo :=
+  concave_hull_greedy_interval_upper_bound env vs pMinLo pMaxLo
+    (fun i => Nat.le_trans (hCapLo i) (hDom i)) hLo hHi
+
+/-- Factoring additive fixed-point coefficients sharing a curve value `gamma` before multiplying
+    is identically equal over `Int`. -/
+theorem factored_curve_sum_eq (cs : List Int) (gamma : Int) :
+    (cs.map (fun c => c * gamma)).sum = cs.sum * gamma := by
+  induction cs with
+  | nil => simp
+  | cons c cs ih =>
+    simp only [List.map_cons, List.sum_cons, ih, Int.add_mul]
+
 end EldenRingOpt
