@@ -12,7 +12,7 @@ build into comparisons and level-by-level progression plans.
 
 [**Open in browser**](https://tarnisheds-arsenal.pages.dev)
 · [**Download desktop app**](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/latest)
-· [What's new in v0.27.0](docs/release-notes/v0.27.0.md)
+· [What's new in v0.28.0](docs/release-notes/v0.28.0.md)
 
 [![CI](https://img.shields.io/github/actions/workflow/status/FueledByRedBull/tarnisheds-arsenal/ci.yml?branch=main&style=flat-square&label=CI&labelColor=101315&logo=githubactions&logoColor=white)](https://github.com/FueledByRedBull/tarnisheds-arsenal/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/FueledByRedBull/tarnisheds-arsenal?style=flat-square&label=release&labelColor=101315&color=c9a45c)](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/latest)
@@ -53,7 +53,7 @@ in the multi-threaded desktop app.
 
 Choose an asset from the
 [latest published release](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/latest).
-The [v0.27.0 release notes](docs/release-notes/v0.27.0.md) list versioned downloads,
+The [v0.28.0 release notes](docs/release-notes/v0.28.0.md) list versioned downloads,
 calculation changes, and verification limits.
 
 | Choose | Best for |
@@ -83,7 +83,7 @@ that runtime is missing.
    ribbon below. Search optimizes STR-ARC within your level while VIG, MND, and END stay
    as entered.
 2. Click the objective (such as **Max AR**), the loadout, upgrades, or any other part of
-   the query to edit it; open fields allow all legal choices. **+ More options** holds
+   the query to edit it; open fields allow all legal choices. **More options** holds
    DLC scaling, result count, grouping, and stat locks or minimums. Press **Ctrl+K** to
    type a change instead, such as `str 40`, `uchigatana`, `+20`, `top 10`, or `level 60`.
 3. Press **Search**, then select a row to inspect its damage, scaling, and stats. Build
@@ -97,7 +97,7 @@ that runtime is missing.
 Save builds from **Saved Builds**, folded under Build Detail, or export rankings with
 **Export CSV** (25, 100, 500, or 2,000 rows). Each game profile remembers its own query
 across sessions. Changed inputs mark older results as stale, **Ctrl+Z** undoes up to 50
-recent query edits outside text fields, and **Update Results** shows how each rank and
+recent query edits outside text fields, and **Update results** shows how each rank and
 score moved. Click **AR**, **Skill damage**, or the objective column to sort without
 losing rank numbers, and press **?** for all shortcuts. Convergence has its own classes
 and [coverage limits](#convergence-beta).
@@ -227,7 +227,7 @@ See [Convergence coverage](docs/model-reference.md#convergence).
 
 | I want to... | Read |
 | --- | --- |
-| See what changed in the current release | [v0.27.0 notes](docs/release-notes/v0.27.0.md) · [All versions](docs/release-notes/README.md) |
+| See what changed in the current release | [v0.28.0 notes](docs/release-notes/v0.28.0.md) · [All versions](docs/release-notes/README.md) |
 | Understand supported mechanics and limitations | [Model reference](docs/model-reference.md) |
 | Find components and trace a calculation | [Optimizer overview](docs/design/optimizer-overview.md) |
 | Inspect the exact ranking contract and proof | [Optimizer mathematics](docs/design/optimizer-math.md) |

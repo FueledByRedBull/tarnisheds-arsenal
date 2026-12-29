@@ -41,4 +41,5 @@ package's license text is in its published source.
   dtoa-short and option-ext; they are used unmodified, and their source is
   available from https://crates.io.
 - Bundled npm packages: react, react-dom, scheduler and zustand (MIT),
-  lucide-react (ISC) and @tauri-apps/api (Apache-2.0 OR MIT).
+  lucide-react (ISC), @tauri-apps/api (Apache-2.0 OR MIT), and
+  @fontsource-variable/inter (OFL-1.1, Copyright 2016 The Inter Project Authors).

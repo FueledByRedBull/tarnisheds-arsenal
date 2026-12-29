@@ -18,6 +18,7 @@ export function Popover({
   disabled = false,
   panelClassName,
   changeKey,
+  onOpenChange,
   children,
 }: {
   label: string;
@@ -31,11 +32,16 @@ export function Popover({
   panelClassName?: string;
   /** The trigger flashes when this changes while its editor is closed (undo, palette, …). */
   changeKey?: string;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode | ((close: () => void) => ReactNode);
 }) {
   const id = useId();
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const onOpenChangeRef = useRef(onOpenChange);
+  useEffect(() => {
+    onOpenChangeRef.current = onOpenChange;
+  }, [onOpenChange]);
   // Finds the panel by id, so passing close to children during render reads no ref.
   const close = useCallback(() => {
     const element = document.getElementById(id);
@@ -46,6 +52,29 @@ export function Popover({
     const element = panel.current;
     if (!element) return;
     let frame = 0;
+    const anchorTopForPanel = (anchor: DOMRect) => anchor.bottom + GAP;
+    const computeLeft = (anchor: DOMRect, panelWidth: number) => {
+      const maxLeft = Math.max(EDGE, window.innerWidth - EDGE - panelWidth);
+      let left = anchor.left;
+      if (left + panelWidth > window.innerWidth - EDGE) {
+        if (window.innerWidth >= 1200) {
+          const rightAligned = anchor.right - panelWidth;
+          left = rightAligned >= EDGE && rightAligned + panelWidth <= window.innerWidth - EDGE
+            ? rightAligned
+            : maxLeft;
+        } else {
+          left = maxLeft;
+        }
+      }
+      return Math.min(Math.max(EDGE, left), maxLeft);
+    };
+    const setTransformOrigin = (anchor: DOMRect, panelLeft: number, panelWidth: number, flippedAbove: boolean) => {
+      const minOriginX = Math.min(16, panelWidth / 2);
+      const maxOriginX = Math.max(minOriginX, panelWidth - 16);
+      const triggerCenterX = anchor.left + anchor.width / 2;
+      const originX = Math.min(Math.max(triggerCenterX - panelLeft, minOriginX), maxOriginX);
+      element.style.transformOrigin = `${originX}px ${flippedAbove ? "100%" : "0px"}`;
+    };
     // Anchor before the panel paints, then keep it inside the window once its size is known.
     const anchorBelow = () => {
       const anchor = button.current?.getBoundingClientRect();
@@ -58,9 +87,10 @@ export function Popover({
       const estimatedWidth = Number.isFinite(cssWidth)
         ? (Number.isFinite(cssMaxWidth) ? Math.min(cssWidth, cssMaxWidth) : cssWidth)
         : (Number.isFinite(cssMaxWidth) ? cssMaxWidth : fallbackWidth);
-      const maxLeft = Math.max(EDGE, window.innerWidth - EDGE - estimatedWidth);
-      element.style.left = `${Math.min(Math.max(EDGE, anchor.left), maxLeft)}px`;
-      element.style.top = `${anchor.bottom + GAP}px`;
+      const left = computeLeft(anchor, estimatedWidth);
+      element.style.left = `${left}px`;
+      element.style.top = `${anchorTopForPanel(anchor)}px`;
+      setTransformOrigin(anchor, left, estimatedWidth, false);
       return anchor;
     };
     const place = () => {
@@ -69,15 +99,22 @@ export function Popover({
       // Layout size, not the painted box: the entrance scale would under-measure the panel.
       const width = element.offsetWidth;
       const height = element.offsetHeight;
-      if (Math.max(EDGE, anchor.left) + width > window.innerWidth - EDGE) {
-        element.style.left = `${Math.max(EDGE, window.innerWidth - EDGE - width)}px`;
+      const left = computeLeft(anchor, width);
+      element.style.left = `${left}px`;
+      const belowTop = anchorTopForPanel(anchor);
+      let top = belowTop;
+      let flippedAbove = false;
+      if (belowTop + height > window.innerHeight - EDGE) {
+        if (anchor.top - GAP - height >= EDGE) {
+          top = anchor.top - GAP - height;
+          flippedAbove = true;
+        } else {
+          top = Math.max(EDGE, window.innerHeight - EDGE - height);
+          flippedAbove = top + height <= anchor.top;
+        }
       }
-      if (anchor.bottom + GAP + height > window.innerHeight - EDGE) {
-        const top = anchor.top - GAP - height >= EDGE
-          ? anchor.top - GAP - height
-          : Math.max(EDGE, window.innerHeight - EDGE - height);
-        element.style.top = `${top}px`;
-      }
+      element.style.top = `${top}px`;
+      setTransformOrigin(anchor, left, width, flippedAbove);
     };
     const onBeforeToggle = (event: Event) => {
       if ((event as ToggleEvent).newState !== "open") {
@@ -85,6 +122,7 @@ export function Popover({
         frame = 0;
         return;
       }
+      onOpenChangeRef.current?.(true);
       anchorBelow();
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
@@ -93,7 +131,10 @@ export function Popover({
       });
     };
     const onToggle = (event: Event) => {
-      if ((event as ToggleEvent).newState !== "open") return;
+      if ((event as ToggleEvent).newState !== "open") {
+        onOpenChangeRef.current?.(false);
+        return;
+      }
       place();
       if (!element.contains(document.activeElement)) element.focus({ preventScroll: true });
     };

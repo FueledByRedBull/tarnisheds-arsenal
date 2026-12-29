@@ -93,7 +93,7 @@ export function AffinityWatchView() {
             Levels ahead
             <DraftNumberInput value={effectiveHorizon} min={Math.min(1, horizonCap)} max={horizonCap} onCommit={setHorizon} disabled={horizonCap === 0} />
           </label>
-          <button type="button" className="analysis-action" onClick={() => void (isAffinityBusy ? analysis.stop() : refresh())}
+          <button type="button" className="analysis-action analysis-action-tonal" onClick={() => void (isAffinityBusy ? analysis.stop() : refresh())}
             aria-describedby={isAffinityBusy ? undefined : !selected ? "affinity-requires-selection" : fixedAffinity ? "affinity-fixed-note" : undefined}
             disabled={!isAffinityBusy && (!selected || fixedAffinity !== null)}>
             {isAffinityBusy ? <Pause size={15} /> : <Play size={15} />}
@@ -126,20 +126,26 @@ export function AffinityWatchView() {
         </>
       )}
       {/* Before a run the chart says what to do; a header over no rows would only add noise. */}
-      {payload?.lines.length && !fixedAffinity ? <div className="affinity-ranking" role="table" aria-label="Affinity watch rankings">
-        <div className="affinity-row table-header" role="row">
-          {["Rank at end", "Affinity", `Start (${objectiveUnit(request.objective)})`, `End (${objectiveUnit(request.objective)})`, "Final stats"].map((label) => <span role="columnheader" key={label}>{label}</span>)}
+      {payload?.lines.length && !fixedAffinity ? <>
+        <div className="affinity-ranking-head">
+          <h3>End-level rankings</h3>
+          {levels.length ? <small>Sorted at Lv {Math.max(...levels)}</small> : null}
         </div>
-        {payload.lines.map((line, index) => (
-          <div className="affinity-row" key={line.affinity} role="row">
-            <b role="cell">{index + 1}</b>
-            <strong role="cell">{line.affinity}</strong>
-            <span role="cell">{endpointMetric(line.startMetric)}</span>
-            <span role="cell">{endpointMetric(line.endMetric)}</span>
-            <small role="cell">{line.finalBuild ? statLine(line.finalBuild.stats) : "Unavailable"}</small>
+        <div className="affinity-ranking" role="table" aria-label="Affinity watch rankings">
+          <div className="affinity-row table-header" role="row">
+            {["Rank at end", "Affinity", `Start (${objectiveUnit(request.objective)})`, `End (${objectiveUnit(request.objective)})`, "Final stats"].map((label) => <span role="columnheader" key={label}>{label}</span>)}
           </div>
-        ))}
-      </div> : null}
+          {payload.lines.map((line, index) => (
+            <div className="affinity-row" key={line.affinity} role="row">
+              <b role="cell">{index + 1}</b>
+              <strong role="cell">{line.affinity}</strong>
+              <span role="cell">{endpointMetric(line.startMetric)}</span>
+              <span role="cell">{endpointMetric(line.endMetric)}</span>
+              <small role="cell">{line.finalBuild ? statLine(line.finalBuild.stats) : "Unavailable"}</small>
+            </div>
+          ))}
+        </div>
+      </> : null}
       {/* With no crossover the verdict above says so; an empty table would only add a header. */}
       {payload?.breakpoints.length && !fixedAffinity ? <div className="crossover-table" role="table" aria-label="Affinity watch breakpoints">
         <div role="row" className="table-header">
@@ -184,14 +190,42 @@ const AffinityChart = memo(function AffinityChart({ payload, objective, unit, em
   const hasLines = Boolean(payload?.lines.length && firstLevel !== null && lastLevel !== null);
   // The inspected level, as in Paths: the pointer over the chart or the slider below it moves it.
   const [pointIndex, setPointIndex] = useState(0);
+  const [focusedAffinity, setFocusedAffinity] = useState<string | null>(null);
+  const activeFocusedAffinity = focusedAffinity && payload?.lines.some((line) => line.affinity === focusedAffinity)
+    ? focusedAffinity
+    : null;
+  const getSeriesState = (affinity: string): "focused" | "dimmed" | undefined =>
+    activeFocusedAffinity === null ? undefined : activeFocusedAffinity === affinity ? "focused" : "dimmed";
   const uniqueLevels = [...new Set(levels)].sort((a, b) => a - b);
   const selectedIndex = Math.min(pointIndex, Math.max(0, uniqueLevels.length - 1));
   const selectedLevel = uniqueLevels[selectedIndex] ?? plotFirstLevel;
+  const activeX = chartX(selectedLevel, plotFirstLevel, plotLastLevel);
   const inspected = payload?.lines.map((line, index) => ({
+    seriesIndex: index,
     affinity: line.affinity,
-    color: affinityLineStyle(index).color,
+    style: affinityLineStyle(index),
     metric: line.points.find((point) => point.level === selectedLevel)?.metric ?? null,
   })) ?? [];
+  const inspectedSorted = [...inspected].sort((a, b) => {
+    if (a.metric === null && b.metric === null) return a.seriesIndex - b.seriesIndex;
+    if (a.metric === null) return 1;
+    if (b.metric === null) return -1;
+    if (b.metric !== a.metric) return b.metric - a.metric;
+    return a.seriesIndex - b.seriesIndex;
+  });
+  const xTicks = (() => {
+    if (firstLevel === null || lastLevel === null) return [];
+    const span = lastLevel - firstLevel;
+    if (span <= 0) return [firstLevel];
+    if (span < 4) return uniqueLevels;
+    return [...new Set([
+      firstLevel,
+      Math.round(firstLevel + span * 0.25),
+      Math.round(firstLevel + span * 0.5),
+      Math.round(firstLevel + span * 0.75),
+      lastLevel,
+    ])].sort((a, b) => a - b);
+  })();
   const best = Math.max(...inspected.map(({ metric }) => metric ?? Number.NEGATIVE_INFINITY));
   const valueText = `Level ${selectedLevel}; ${inspected.map(({ affinity, metric }) => `${affinity} ${metric === null ? "unavailable" : `${fixed1(metric)} ${unit}`}`).join("; ")}`;
   return (
@@ -205,20 +239,44 @@ const AffinityChart = memo(function AffinityChart({ payload, objective, unit, em
           <div className="affinity-legend chart-legend" role="group" aria-label="Affinity chart legend">
             {payload?.lines.map((line, index) => {
               const style = affinityLineStyle(index);
+              const seriesState = getSeriesState(line.affinity);
+              const isFocused = activeFocusedAffinity === line.affinity;
               return (
-                <span key={line.affinity}>
-                  <svg className="affinity-swatch" width={AFFINITY_SWATCH_WIDTH} height="6" viewBox={`0 0 ${AFFINITY_SWATCH_WIDTH} 6`} aria-hidden="true">
-                    <line x1={AFFINITY_STROKE_WIDTH / 2} x2={AFFINITY_SWATCH_WIDTH - AFFINITY_STROKE_WIDTH / 2} y1="3" y2="3" stroke={style.color}
-                      strokeWidth={AFFINITY_STROKE_WIDTH} strokeLinecap="round" strokeDasharray={style.dash} />
-                  </svg>
-                  <strong>{line.affinity}</strong>
-                  <small>{endpointMetric(line.startMetric)} → {endpointMetric(line.endMetric)} {unit}</small>
+                <span key={line.affinity} className="affinity-legend-item" data-series-state={seriesState}>
+                  <button
+                    type="button"
+                    className="affinity-legend-toggle"
+                    aria-pressed={isFocused}
+                    onClick={() => setFocusedAffinity(isFocused ? null : line.affinity)}
+                  >
+                    <svg
+                      className="affinity-swatch"
+                      width={AFFINITY_SWATCH_WIDTH}
+                      height="12"
+                      style={{ width: AFFINITY_SWATCH_WIDTH, height: 12 }}
+                      viewBox={`0 0 ${AFFINITY_SWATCH_WIDTH} 12`}
+                      aria-hidden="true"
+                    >
+                      <line x1={AFFINITY_STROKE_WIDTH / 2} x2={AFFINITY_SWATCH_WIDTH - AFFINITY_STROKE_WIDTH / 2} y1="6" y2="6" stroke={style.color}
+                        strokeWidth={AFFINITY_STROKE_WIDTH} strokeLinecap="round" strokeDasharray={style.dash} />
+                      <AffinitySeriesMarker
+                        className="affinity-swatch-marker"
+                        index={index}
+                        x={AFFINITY_SWATCH_WIDTH / 2}
+                        y={6}
+                        color={style.color}
+                        scale={0.85}
+                      />
+                    </svg>
+                    <strong>{line.affinity}</strong>
+                    <small>{endpointMetric(line.startMetric)} → {endpointMetric(line.endMetric)} {unit}</small>
+                  </button>
                 </span>
               );
             })}
             {payload?.breakpoints.length ? <span className="affinity-crossover-key"><i /> Best-affinity crossover</span> : null}
           </div>
-          <div className="affinity-plot" aria-hidden="true">
+          <div className="affinity-plot" data-chart-reveal="true" aria-hidden="true">
             <div className="affinity-y-axis">
               {axisMetrics.map((metric) => <span key={metric} style={{ top: `${chartY(metric, domain) / 2.2}%` }}>{metric}</span>)}
             </div>
@@ -232,7 +290,7 @@ const AffinityChart = memo(function AffinityChart({ payload, objective, unit, em
                 const y = chartY(metric, domain);
                 return <line className="affinity-grid-line" x1="0" x2="1000" y1={y} y2={y} key={metric} />;
               })}
-              <line className="affinity-cursor" x1={chartX(selectedLevel, plotFirstLevel, plotLastLevel)} x2={chartX(selectedLevel, plotFirstLevel, plotLastLevel)} y1="14" y2="206" />
+              <line className="affinity-cursor affinity-playhead" x1={activeX} x2={activeX} y1={14} y2={206} aria-hidden="true" />
               {payload?.breakpoints.map((point) => {
                 const x = chartX(point.level, plotFirstLevel, plotLastLevel);
                 return (
@@ -244,11 +302,20 @@ const AffinityChart = memo(function AffinityChart({ payload, objective, unit, em
               })}
               {payload?.lines.map((line, index) => {
                 const style = affinityLineStyle(index);
+                const seriesState = getSeriesState(line.affinity);
+                let lastValidPoint: (typeof line.points)[number] | null = null;
+                for (let i = line.points.length - 1; i >= 0; i -= 1) {
+                  if (line.points[i].metric !== null) {
+                    lastValidPoint = line.points[i];
+                    break;
+                  }
+                }
                 return (
-                  <g className={`affinity-series-group series-${index}`} key={line.affinity}>
+                  <g className={`affinity-series-group series-${index}`} data-series-state={seriesState} key={line.affinity}>
                     {contiguousMetricSegments(line.points).map((segment, segmentIndex) => (
                       <polyline
                         className="affinity-series"
+                        data-series-state={seriesState}
                         points={linePoints(segment, plotFirstLevel, plotLastLevel, domain)}
                         stroke={style.color}
                         strokeDasharray={style.dash}
@@ -269,18 +336,41 @@ const AffinityChart = memo(function AffinityChart({ payload, objective, unit, em
                         <title>{line.affinity} level {point.level}: {fixed1(point.metric)}</title>
                       </circle>
                     ))}
+                    {lastValidPoint && lastValidPoint.metric !== null ? (
+                      <AffinitySeriesMarker
+                        className="affinity-endpoint-marker"
+                        index={index}
+                        x={chartX(lastValidPoint.level, plotFirstLevel, plotLastLevel)}
+                        y={chartY(lastValidPoint.metric, domain)}
+                        color={style.color}
+                        state={seriesState}
+                        scale={1}
+                      />
+                    ) : null}
                     {inspected[index]?.metric != null ? (
-                      <circle className="affinity-selected-point" cx={chartX(selectedLevel, plotFirstLevel, plotLastLevel)}
-                        cy={chartY(inspected[index].metric, domain)} r="5" fill={style.color} />
+                      <AffinitySeriesMarker
+                        className="affinity-selected-point"
+                        index={index}
+                        x={activeX}
+                        y={chartY(inspected[index].metric, domain)}
+                        color={style.color}
+                        state={seriesState}
+                        scale={1.25}
+                      />
                     ) : null}
                   </g>
                 );
               })}
             </svg>
             <div className="affinity-x-axis">
-              <span>Lv {firstLevel}</span>
-              <span>Character level</span>
-              <span>Lv {lastLevel}</span>
+              <div className="affinity-x-ticks">
+                {xTicks.map((level) => (
+                  <span key={level} style={xTicks.length > 1 ? { left: `${chartX(level, plotFirstLevel, plotLastLevel) / 10}%` } : undefined}>
+                    Lv {level}
+                  </span>
+                ))}
+              </div>
+              <span className="affinity-x-label">Character level</span>
             </div>
           </div>
           <label className="path-inspect-control affinity-inspect-control">
@@ -288,14 +378,53 @@ const AffinityChart = memo(function AffinityChart({ payload, objective, unit, em
             <input type="range" aria-label="Inspect affinity level" aria-valuetext={valueText} min={0} max={uniqueLevels.length - 1}
               value={selectedIndex} onChange={(event) => setPointIndex(Number(event.target.value))} />
           </label>
-          <div className="path-point-summary affinity-point-summary">
+          <div className="path-point-summary affinity-point-summary affinity-point-summary--grid">
             <strong>Level {selectedLevel}</strong>
-            {inspected.map(({ affinity, color, metric }) => (
-              <span key={affinity} style={{ color }}>
-                {affinity} <b>{metric === null ? "Unavailable" : `${fixed1(metric)} ${unit}`}</b>
-                {metric !== null && metric === best ? <small>Best at this level</small> : null}
-              </span>
-            ))}
+            {inspectedSorted.map(({ seriesIndex, affinity, style, metric }) => {
+              const seriesState = getSeriesState(affinity);
+              const isFocused = activeFocusedAffinity === affinity;
+              return (
+                <span key={affinity} className="affinity-point-item" data-series-state={seriesState} style={{ color: style.color }}>
+                  <button
+                    type="button"
+                    className="affinity-point-toggle"
+                    aria-pressed={isFocused}
+                    style={{ color: style.color }}
+                    onClick={() => setFocusedAffinity(isFocused ? null : affinity)}
+                  >
+                    <svg
+                      className="affinity-point-swatch"
+                      width="32"
+                      height="12"
+                      style={{ width: 32, height: 12 }}
+                      viewBox="0 0 32 12"
+                      aria-hidden="true"
+                    >
+                      <line
+                        x1={AFFINITY_STROKE_WIDTH / 2}
+                        x2={32 - AFFINITY_STROKE_WIDTH / 2}
+                        y1="6"
+                        y2="6"
+                        stroke={style.color}
+                        strokeWidth={AFFINITY_STROKE_WIDTH}
+                        strokeLinecap="round"
+                        strokeDasharray={style.dash}
+                      />
+                      <AffinitySeriesMarker
+                        className="affinity-swatch-marker"
+                        index={seriesIndex}
+                        x={16}
+                        y={6}
+                        color={style.color}
+                        scale={0.82}
+                      />
+                    </svg>
+                    {affinity} <b>{metric === null ? "Unavailable" : `${fixed1(metric)} ${unit}`}</b>
+                    {metric !== null && metric === best ? <small>Best at this level</small> : null}
+                  </button>
+                </span>
+              );
+            })}
           </div>
         </>
       ) : (
@@ -309,6 +438,80 @@ const AffinityChart = memo(function AffinityChart({ payload, objective, unit, em
     </figure>
   );
 });
+
+function AffinitySeriesMarker({
+  index,
+  x,
+  y,
+  color,
+  state,
+  className,
+  scale = 1,
+}: {
+  index: number;
+  x: number;
+  y: number;
+  color: string;
+  state?: "focused" | "dimmed";
+  className: string;
+  scale?: number;
+}) {
+  const common = {
+    className,
+    "data-series-state": state,
+    fill: color,
+    stroke: "#121519",
+    strokeWidth: 1.5,
+  };
+  switch (index % 6) {
+    case 0:
+      return <circle {...common} cx={x} cy={y} r={3.6 * scale} />;
+    case 1:
+      return (
+        <rect
+          {...common}
+          x={x - 3.2 * scale}
+          y={y - 3.2 * scale}
+          width={6.4 * scale}
+          height={6.4 * scale}
+        />
+      );
+    case 2:
+      return (
+        <polygon
+          {...common}
+          points={`${x},${y - 4.5 * scale} ${x + 4.5 * scale},${y} ${x},${y + 4.5 * scale} ${x - 4.5 * scale},${y}`}
+        />
+      );
+    case 3:
+      return (
+        <polygon
+          {...common}
+          points={`${x},${y - 4.4 * scale} ${x + 4.2 * scale},${y + 3.4 * scale} ${x - 4.2 * scale},${y + 3.4 * scale}`}
+        />
+      );
+    case 4:
+      return (
+        <circle
+          className={`${className} is-hollow`}
+          data-series-state={state}
+          cx={x}
+          cy={y}
+          r={3.6 * scale}
+          fill="#121519"
+          stroke={color}
+          strokeWidth={2}
+        />
+      );
+    default:
+      return (
+        <polygon
+          {...common}
+          points={`${x - 4.2 * scale},${y - 3.4 * scale} ${x + 4.2 * scale},${y - 3.4 * scale} ${x},${y + 4.4 * scale}`}
+        />
+      );
+  }
+}
 
 function linePoints(
   points: AffinityWatchPayloadDto["lines"][number]["points"],

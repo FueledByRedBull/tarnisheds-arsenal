@@ -54,6 +54,7 @@ export interface DesktopState {
   restoredCompareTarget: SolvedBuildDto | null;
   compareBench: SolvedBuildDto[];
   selectedFingerprint: string | null;
+  mobileInspectorOpen: boolean;
   lockedStatMode: boolean;
   compareControls: CompareControls;
   pathHorizon: number;
@@ -99,6 +100,7 @@ export interface DesktopState {
   applyClass: (className: string) => void;
   setRows: (rows: SolvedBuildDto[], setups: number) => void;
   selectRow: (row: SolvedBuildDto | null) => void;
+  setMobileInspectorOpen: (open: boolean) => void;
   setCompareTarget: (row: SolvedBuildDto | null) => void;
   toggleCompareBench: (row: SolvedBuildDto) => void;
   clearCompareBench: () => void;
@@ -307,6 +309,7 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
   setWorkspace: (activeWorkspace) => set((state) => ({
     activeWorkspace: activeWorkspace !== "rankings" && usesFixedStats(state.catalog, state.request.className)
       ? "rankings" : activeWorkspace,
+    mobileInspectorOpen: false,
   })),
   setProfiles: (profiles) => set({ profiles }),
   beginProfileSwitch: (profileId) =>
@@ -355,6 +358,7 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
       compareTarget: null,
       compareBench: [],
       selectedFingerprint: null,
+      mobileInspectorOpen: false,
       compareControls: { ...defaultCompareControls },
       notices: [
         ...(switching || remembered ? [{
@@ -623,6 +627,8 @@ export const useDesktopStore = create<DesktopState>()((set, get) => ({
   resultsStale: false,
   selected: null,
   selectedFingerprint: null,
+  mobileInspectorOpen: false,
+  setMobileInspectorOpen: (mobileInspectorOpen) => set({ mobileInspectorOpen }),
   isSearching: false,
   searchGeneration: 0,
   activeSearchSignature: null,

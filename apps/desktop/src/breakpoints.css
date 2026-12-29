@@ -14,8 +14,7 @@
    aria-keyshortcuts) give way first. The version only leaves the screen: it stays in each
    profile radio's accessible name. */
 @media (max-width: 1500px) {
-  .strip-joiner,
-  .strip-palette kbd {
+  .strip-joiner {
     display: none;
   }
 
@@ -29,14 +28,26 @@
   }
 }
 
+/* Keep the Ctrl K keycap visible down to 1281px (1440×900 / 1366×768); hide at 1280px
+   and narrower so stripFits() passes cleanly while the Command icon stays visible. */
+@media (max-width: 1280px) {
+  .strip-palette kbd,
+  .strip-palette .strip-kbd {
+    display: none;
+  }
+}
+
+/* Keep the inspector slightly narrower from 1200px to 1365px so rankings stay roomy. */
+@media (min-width: 1200px) and (max-width: 1365px) {
+  .desktop-shell {
+    grid-template-columns: minmax(0, 1fr) 328px;
+  }
+}
+
 @media (max-width: 1320px) {
   /* The mark alone carries the brand (the group is named), leaving the width to the query. */
   .strip-brand span {
     display: none;
-  }
-
-  .desktop-shell {
-    grid-template-columns: minmax(0, 1fr) 300px;
   }
 
   .center-workspace {
@@ -55,4 +66,67 @@
     padding-inline: 9px;
   }
 
+  .strip-ribbon {
+    gap: 8px;
+  }
+
+  .profile-switch button {
+    padding-inline: 8px;
+  }
+
+  .strip-token {
+    padding-inline: 8px;
+  }
+
+  .ribbon-stats {
+    gap: 2px 5px;
+  }
+
+  .ribbon-stat {
+    gap: 2px;
+  }
+
+  .ribbon-stat.combat-start {
+    margin-left: 6px;
+  }
+}
+
+@media (max-width: 1260px) {
+  .strip-line {
+    gap: 6px;
+  }
+
+  .strip-ribbon {
+    gap: 4px 6px;
+  }
+
+  .ribbon-stats {
+    gap: 2px 4px;
+  }
+
+  .ribbon-stat {
+    letter-spacing: 0.02em;
+  }
+
+  .ribbon-stat.combat-start {
+    margin-left: 4px;
+  }
+
+  .ribbon-stat input {
+    width: 34px;
+    min-width: 34px;
+    padding: 0 3px;
+  }
+
+  .ribbon-level input:read-only,
+  .ribbon-level input:read-write {
+    width: 46px;
+    min-width: 44px;
+    padding: 0 4px;
+  }
+
+  .ribbon-mode,
+  .ribbon-stats + .ribbon-divider {
+    display: none;
+  }
 }

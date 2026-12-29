@@ -730,7 +730,10 @@ fingerprint `e4d7b7c9157c...`).
 
 Both profiles kept identical runtime CSVs and scoring contracts across builds:
 Vanilla `vanilla-1.17.2-r2` and Convergence `convergence-3.0.3.0-r5`, both under
-`aow-routes-effects-v9/exact-v3`.
+`aow-routes-effects-v9/exact-v3`. These optimization PRs kept
+`er_optimizer_core` free of `unsafe` (`unsafe_code = "forbid"`); the desktop
+crate's only `unsafe` code remains its pre-existing Windows `MessageBoxW` FFI
+call for startup error dialogs in `apps/desktop/src-tauri/src/lib.rs`.
 
 Parity checks passed on every compared workload:
 
@@ -887,9 +890,12 @@ digests matched across `v0.27.0` and `f6308c1`:
 | Convergence | AoW full sequence | 16 | 57.2 / 31.1 | 53.1-57.6 / 26.2-35.8 | 1.84x (-45.6%) | `5e3107bdf3d8` |
 
 The 50-level Max AR and Bleed regressions introduced in `v0.27.0` are gone:
-Vanilla 50-level Max AR and Bleed now run 3.93x and 3.99x faster than `v0.27.0`
-at 1 thread (and over 3.2x faster than `v0.26.0`), and Convergence Bleed dropped
-from 243.6 ms to 14.5 ms (16.80x) at 1 thread. On 50-level Max AR and Bleed,
+Vanilla 50-level Max AR and Bleed run 3.93x and 3.99x faster than `v0.27.0` at
+1 thread, and Convergence Bleed dropped from 243.6 ms to 14.5 ms (16.80x) at
+1 thread. Because `v0.26.0` and `f6308c1` were timed in separate benchmark
+sessions, no cross-run ratio is quoted against `v0.26.0`, though the `f6308c1`
+medians are substantially faster than the earlier `v0.26.0` session as well. On
+50-level Max AR and Bleed,
 2 threads is slower than 1 thread (for example Convergence Bleed 14.5 ms at 1T vs
 85.1 ms at 2T) because parallel workers keep thread-local score cutoffs and
 DP caches instead of sharing serial pruning state immediately; at 16 threads,
