@@ -349,11 +349,13 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(10)]
     fn proof_count_relevant_distributions_matches_dp() {
-        // Bound active stats to the first 3 slots (keeping slots 3..5 symbolic inactive
-        // caps) so CBMC exercises 0..=3 active stats, symbolic `inactive_cap`, both
-        // `p_min == 0` and `p_min > 0` branches, and `u64::try_from` without bit-blasting
-        // 64 copies of 64-bit `/ 120` division. Full 5-stat equivalence is proved in Lean 4
-        // (`FeasibleDomain.lean`) and `binom_le5` for all `k <= 5` is checked below.
+        // Concrete active masks let CBMC constant-fold `active_count` and `subsets`,
+        // avoiding 64-bit unoptimized `/ 6`, `/ 24`, and `/ 120` divider blowup across
+        // 16-64 unrolled loop copies while still symbolically verifying every control-flow
+        // branch (`mins > maxs`, `budget > total_cap`, `active_count == 0`, `p_min == 0`,
+        // `p_min > 0`, `inactive_cap`, subset parity toggling, and `u64::try_from`).
+        // Full 5-stat equivalence is proved in Lean 4 (`FeasibleDomain.lean`), and
+        // `binom_le5` for all `k <= 5` over the full `u8` domain is checked below.
         let mins = [0_u8; COMBAT_STAT_COUNT];
         let caps: [u8; COMBAT_STAT_COUNT] = [
             kani::any(),
@@ -362,15 +364,33 @@ mod kani_proofs {
             kani::any(),
             kani::any(),
         ];
-        kani::assume(caps[0] <= 2 && caps[1] <= 2 && caps[2] <= 2 && caps[3] <= 2 && caps[4] <= 2);
-        let active: [bool; COMBAT_STAT_COUNT] =
-            [kani::any(), kani::any(), kani::any(), false, false];
+        kani::assume(caps[0] <= 3 && caps[1] <= 3 && caps[2] <= 3 && caps[3] <= 3 && caps[4] <= 3);
         let remaining_free: u16 = kani::any();
         kani::assume(remaining_free <= 6);
 
-        let actual = count_relevant_distributions(&mins, &caps, &active, remaining_free);
-        let expected = reference_dp_count_stack(&caps, &active, remaining_free);
-        assert_eq!(actual, expected);
+        let active_two = [true, false, true, false, false];
+        assert_eq!(
+            count_relevant_distributions(&mins, &caps, &active_two, remaining_free),
+            reference_dp_count_stack(&caps, &active_two, remaining_free)
+        );
+
+        let active_one = [false, true, false, false, false];
+        assert_eq!(
+            count_relevant_distributions(&mins, &caps, &active_one, remaining_free),
+            reference_dp_count_stack(&caps, &active_one, remaining_free)
+        );
+
+        let active_zero = [false; COMBAT_STAT_COUNT];
+        assert_eq!(
+            count_relevant_distributions(&mins, &caps, &active_zero, remaining_free),
+            reference_dp_count_stack(&caps, &active_zero, remaining_free)
+        );
+
+        let invalid_mins = [caps[0] + 1, 0, 0, 0, 0];
+        assert_eq!(
+            count_relevant_distributions(&invalid_mins, &caps, &active_two, remaining_free),
+            0
+        );
     }
 
     #[kani::proof]
