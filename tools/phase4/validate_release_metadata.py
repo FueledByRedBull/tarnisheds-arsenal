@@ -169,6 +169,64 @@ def release_notes_link_errors(root: Path, files: list[str]) -> list[str]:
     return errors
 
 
+def cargo_version_errors(root: Path, version: str) -> list[str]:
+    """All local Rust manifests and lockfiles must match the release version."""
+    errors: list[str] = []
+    tauri_dir = root / "apps" / "desktop" / "src-tauri"
+    core_dir = root / "core" / "er_optimizer_core"
+    wasm_dir = root / "core" / "er_optimizer_wasm"
+
+    expect_equal(
+        "apps/desktop/src-tauri/Cargo.toml version",
+        load_toml(tauri_dir / "Cargo.toml").get("package", {}).get("version"),
+        version,
+        errors,
+    )
+    expect_equal(
+        "core/er_optimizer_core/Cargo.toml version",
+        load_toml(core_dir / "Cargo.toml").get("package", {}).get("version"),
+        version,
+        errors,
+    )
+    expect_equal(
+        "core/er_optimizer_core/Cargo.lock package version",
+        cargo_lock_package_version(core_dir / "Cargo.lock", "er_optimizer_core"),
+        version,
+        errors,
+    )
+    expect_equal(
+        "core/er_optimizer_wasm/Cargo.toml version",
+        load_toml(wasm_dir / "Cargo.toml").get("package", {}).get("version"),
+        version,
+        errors,
+    )
+    expect_equal(
+        "core/er_optimizer_wasm/Cargo.lock wasm package version",
+        cargo_lock_package_version(wasm_dir / "Cargo.lock", "er_optimizer_wasm"),
+        version,
+        errors,
+    )
+    expect_equal(
+        "core/er_optimizer_wasm/Cargo.lock core package version",
+        cargo_lock_package_version(wasm_dir / "Cargo.lock", "er_optimizer_core"),
+        version,
+        errors,
+    )
+    expect_equal(
+        "apps/desktop/src-tauri/Cargo.lock desktop package version",
+        cargo_lock_package_version(tauri_dir / "Cargo.lock", "tarnisheds-arsenal-desktop"),
+        version,
+        errors,
+    )
+    expect_equal(
+        "apps/desktop/src-tauri/Cargo.lock core package version",
+        cargo_lock_package_version(tauri_dir / "Cargo.lock", "er_optimizer_core"),
+        version,
+        errors,
+    )
+    return errors
+
+
 def tracked_markdown(root: Path) -> list[str]:
     # -z keeps names with spaces or non-ASCII characters whole and unquoted.
     output = subprocess.check_output(["git", "ls-files", "-z", "*.md"], cwd=root, encoding="utf-8")
@@ -281,40 +339,7 @@ def main() -> int:
         errors,
     )
 
-    expect_equal(
-        "apps/desktop/src-tauri/Cargo.toml version",
-        load_toml(tauri_dir / "Cargo.toml").get("package", {}).get("version"),
-        version,
-        errors,
-    )
-    expect_equal(
-        "core/er_optimizer_core/Cargo.toml version",
-        load_toml(root / "core" / "er_optimizer_core" / "Cargo.toml")
-        .get("package", {})
-        .get("version"),
-        version,
-        errors,
-    )
-    expect_equal(
-        "core/er_optimizer_core/Cargo.lock package version",
-        cargo_lock_package_version(
-            root / "core" / "er_optimizer_core" / "Cargo.lock", "er_optimizer_core"
-        ),
-        version,
-        errors,
-    )
-    expect_equal(
-        "apps/desktop/src-tauri/Cargo.lock desktop package version",
-        cargo_lock_package_version(tauri_dir / "Cargo.lock", "tarnisheds-arsenal-desktop"),
-        version,
-        errors,
-    )
-    expect_equal(
-        "apps/desktop/src-tauri/Cargo.lock core package version",
-        cargo_lock_package_version(tauri_dir / "Cargo.lock", "er_optimizer_core"),
-        version,
-        errors,
-    )
+    errors.extend(cargo_version_errors(root, version))
 
     if errors:
         for error in errors:

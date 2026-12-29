@@ -22,7 +22,7 @@ const commonHeaders = [
   "  Referrer-Policy: no-referrer",
   "  X-Frame-Options: DENY",
   "  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()",
-  "  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  "  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "",
   "/",
   "  Cache-Control: no-cache",

@@ -10,7 +10,9 @@ from tools.phase4.prepare_release import ROOT, version_updates
 class PrepareReleaseTests(unittest.TestCase):
     def test_bump_changes_only_local_package_versions(self) -> None:
         updates = version_updates(ROOT, "0.12.0")
-        self.assertEqual(len(updates), 7)
+        self.assertEqual(len(updates), 9)
+        self.assertIn(ROOT / "core" / "er_optimizer_wasm" / "Cargo.toml", updates)
+        self.assertIn(ROOT / "core" / "er_optimizer_wasm" / "Cargo.lock", updates)
         for path, text in updates.items():
             if path.suffix == ".json":
                 before = json.loads(path.read_text(encoding="utf-8"))
@@ -26,7 +28,11 @@ class PrepareReleaseTests(unittest.TestCase):
                 old = before["package"] if path.suffix == ".lock" else [before["package"]]
                 new = after["package"] if path.suffix == ".lock" else [after["package"]]
                 for previous, updated in zip(old, new, strict=True):
-                    if previous["name"] in ("er_optimizer_core", "tarnisheds-arsenal-desktop"):
+                    if previous["name"] in (
+                        "er_optimizer_core",
+                        "er_optimizer_wasm",
+                        "tarnisheds-arsenal-desktop",
+                    ):
                         self.assertEqual(updated["version"], "0.12.0")
                         updated["version"] = previous["version"]
             self.assertEqual(after, before, str(path))

@@ -54,6 +54,27 @@ impl WasmEngine {
         }
     }
 
+    pub fn cached_data_manifest(&self, profile_id: &str) -> Option<&DataManifestDto> {
+        self.profiles
+            .get(profile_id)
+            .map(|profile| &profile.data_manifest)
+    }
+
+    pub fn data_manifest(&self, profile_id: &str) -> Result<DataManifestDto, AppError> {
+        check_len("profileId", profile_id)?;
+        if let Some(manifest) = self.cached_data_manifest(profile_id) {
+            return Ok(manifest.clone());
+        }
+        if !matches!(profile_id, VANILLA_PROFILE_ID | CONVERGENCE_PROFILE_ID) {
+            return Err(AppError::new(
+                "profileId is not an available game profile. Reload the catalog and choose an available profile.",
+            ));
+        }
+        let manifest = er_optimizer_core::load_embedded_game_profile_manifest(profile_id)
+            .map_err(AppError::new)?;
+        Ok(DataManifestDto::from(manifest))
+    }
+
     pub fn ensure_profile(&mut self, profile_id: &str) -> Result<Rc<ProfileData>, AppError> {
         check_len("profileId", profile_id)?;
         if let Some(profile) = self.profiles.get(profile_id) {

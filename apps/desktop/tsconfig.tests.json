@@ -7,5 +7,6 @@
     "allowImportingTsExtensions": true,
     "paths": { "/src/*": ["./src/*"] }
   },
-  "include": ["src/vite-env.d.ts", "tests", "eslint.config.mjs", "playwright.config.ts", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src/vite-env.d.ts", "tests", "eslint.config.mjs", "playwright.config.ts", "vite.config.ts", "vitest.config.ts"],
+  "exclude": ["src/wasm-pkg"]
 }

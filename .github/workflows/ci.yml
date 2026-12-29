@@ -154,6 +154,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
           cargo fmt --all --manifest-path core/er_optimizer_core/Cargo.toml -- --check
+          cargo fmt --all --manifest-path core/er_optimizer_wasm/Cargo.toml -- --check
           cargo fmt --all --manifest-path apps/desktop/src-tauri/Cargo.toml -- --check
 
       - name: Cache Cargo registry
@@ -163,7 +164,7 @@ jobs:
             ~/.cargo/git/db
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'core/er_optimizer_wasm/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
 
       - name: Cache Cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -172,7 +173,7 @@ jobs:
             .codex-tmp/ci-target/debug/deps
             .codex-tmp/ci-target/debug/build
             .codex-tmp/ci-target/debug/.fingerprint
-          key: ${{ runner.os }}-ci-test-opt1-v2-${{ hashFiles('rust-toolchain.toml', 'core/er_optimizer_core/Cargo.toml', 'core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
+          key: ${{ runner.os }}-ci-test-opt1-v2-${{ hashFiles('rust-toolchain.toml', 'core/er_optimizer_core/Cargo.toml', 'core/er_optimizer_core/Cargo.lock', 'core/er_optimizer_wasm/Cargo.toml', 'core/er_optimizer_wasm/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-ci-test-opt1-v2-
 
@@ -180,7 +181,10 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
+          rustup target add wasm32-unknown-unknown
           cargo clippy --locked --manifest-path core/er_optimizer_core/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path core/er_optimizer_wasm/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path core/er_optimizer_wasm/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
           cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Core tests and benchmark assertions
@@ -250,7 +254,7 @@ jobs:
             ~/.cargo/git/db
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'core/er_optimizer_wasm/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
 
       - name: Cache Cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -383,7 +387,7 @@ jobs:
             ~/.cargo/git/db
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'core/er_optimizer_wasm/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
 
       - name: Cache native desktop build
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -458,7 +462,7 @@ jobs:
             ~/.cargo/git/db
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'core/er_optimizer_wasm/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
 
       - name: Cache Cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -476,6 +480,12 @@ jobs:
 
       - name: Check all Linux targets
         run: cargo check --locked --manifest-path core/er_optimizer_core/Cargo.toml --all-targets --timings
+
+      - name: Check WASM target
+        run: |
+          set -e
+          rustup target add wasm32-unknown-unknown
+          cargo check --locked --manifest-path core/er_optimizer_wasm/Cargo.toml --target wasm32-unknown-unknown
 
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -552,7 +562,7 @@ jobs:
             ~/.cargo/git/db
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'core/er_optimizer_wasm/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
 
       - name: Cache Linux desktop build
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -875,7 +885,7 @@ jobs:
             ~/.cargo/git/db
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'core/er_optimizer_wasm/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
 
       - name: Cache Kani verifier
         id: kani-cache

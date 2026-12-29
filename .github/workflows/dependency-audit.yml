@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - core/er_optimizer_core/Cargo.lock
+      - core/er_optimizer_wasm/Cargo.lock
       - apps/desktop/src-tauri/Cargo.lock
       - apps/desktop/package-lock.json
       - .github/workflows/dependency-audit.yml
@@ -39,13 +40,15 @@ jobs:
           tar -xzf "$tools/cargo-audit.tgz" -C "$tools" --strip-components=1 cargo-audit-x86_64-unknown-linux-gnu-v0.22.2/cargo-audit
           "$tools/cargo-audit" --version
 
-      # Both lockfiles ship: core tests use its own, the desktop executable uses the Tauri one.
+      # All three lockfiles ship: core tests use core's, browser builds use wasm's,
+      # and the desktop executable uses the Tauri one.
       # The Tauri lock also lists Linux-only gtk/glib crates; their unmaintained and unsound
       # advisories are warnings and never compile into the Windows executable.
       - name: Audit Rust lockfiles
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/cargo-audit/cargo-audit" audit --file core/er_optimizer_core/Cargo.lock
+          "$RUNNER_TEMP/cargo-audit/cargo-audit" audit --file core/er_optimizer_wasm/Cargo.lock
           "$RUNNER_TEMP/cargo-audit/cargo-audit" audit --file apps/desktop/src-tauri/Cargo.lock
 
       - name: Setup Node

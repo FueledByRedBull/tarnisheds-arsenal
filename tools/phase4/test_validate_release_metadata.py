@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from tools.phase4.validate_release_metadata import (
+    cargo_version_errors,
     markdown_link_errors,
     release_notes_errors,
     release_notes_link_errors,
@@ -133,6 +134,76 @@ class MarkdownLinkTests(unittest.TestCase):
                 (root / name).write_text("x\n", encoding="utf-8")
             subprocess.run(["git", "add", "."], cwd=root, check=True)
             self.assertEqual(sorted(tracked_markdown(root)), ["a b.md", "plain.md"])
+
+
+class CargoVersionTests(unittest.TestCase):
+    def write_fixture(
+        self,
+        root: Path,
+        *,
+        version: str = "0.26.0",
+        wasm_toml_version: str | None = None,
+        wasm_lock_wasm_version: str | None = None,
+        wasm_lock_core_version: str | None = None,
+    ) -> None:
+        tauri_dir = root / "apps" / "desktop" / "src-tauri"
+        core_dir = root / "core" / "er_optimizer_core"
+        wasm_dir = root / "core" / "er_optimizer_wasm"
+        for directory in (tauri_dir, core_dir, wasm_dir):
+            directory.mkdir(parents=True, exist_ok=True)
+        (tauri_dir / "Cargo.toml").write_text(
+            f'[package]\nname = "tarnisheds-arsenal-desktop"\nversion = "{version}"\n',
+            encoding="utf-8",
+        )
+        (tauri_dir / "Cargo.lock").write_text(
+            f'[[package]]\nname = "tarnisheds-arsenal-desktop"\nversion = "{version}"\n'
+            f'\n[[package]]\nname = "er_optimizer_core"\nversion = "{version}"\n',
+            encoding="utf-8",
+        )
+        (core_dir / "Cargo.toml").write_text(
+            f'[package]\nname = "er_optimizer_core"\nversion = "{version}"\n',
+            encoding="utf-8",
+        )
+        (core_dir / "Cargo.lock").write_text(
+            f'[[package]]\nname = "er_optimizer_core"\nversion = "{version}"\n',
+            encoding="utf-8",
+        )
+        (wasm_dir / "Cargo.toml").write_text(
+            f'[package]\nname = "er_optimizer_wasm"\nversion = "{wasm_toml_version or version}"\n',
+            encoding="utf-8",
+        )
+        (wasm_dir / "Cargo.lock").write_text(
+            f'[[package]]\nname = "er_optimizer_wasm"\nversion = "{wasm_lock_wasm_version or version}"\n'
+            f'\n[[package]]\nname = "er_optimizer_core"\nversion = "{wasm_lock_core_version or version}"\n',
+            encoding="utf-8",
+        )
+
+    def test_matching_versions_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_fixture(root)
+            self.assertEqual(cargo_version_errors(root, "0.26.0"), [])
+
+    def test_wasm_mismatches_fail(self) -> None:
+        cases = (
+            (
+                {"wasm_toml_version": "0.25.0"},
+                "core/er_optimizer_wasm/Cargo.toml version is '0.25.0'; expected '0.26.0'",
+            ),
+            (
+                {"wasm_lock_wasm_version": "0.25.0"},
+                "core/er_optimizer_wasm/Cargo.lock wasm package version is '0.25.0'; expected '0.26.0'",
+            ),
+            (
+                {"wasm_lock_core_version": "0.25.0"},
+                "core/er_optimizer_wasm/Cargo.lock core package version is '0.25.0'; expected '0.26.0'",
+            ),
+        )
+        for overrides, expected in cases:
+            with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.write_fixture(root, **overrides)
+                self.assertEqual(cargo_version_errors(root, "0.26.0"), [expected])
 
 
 if __name__ == "__main__":
