@@ -1122,6 +1122,8 @@ function catalog(profileId: string): CatalogDto {
     somberFilters: ["all"],
     filterDimensions: [],
     dataManifest: {
+      // Intentionally models a restricted Convergence profile (schema 4, no AoW damage or Scadutree
+      // scaling) to exercise capability gating, rule normalization, and schema-mismatch tests.
       schemaVersion: 4,
       datasetVersion: `${profileId}-test`,
       modelVersion: "test-model",

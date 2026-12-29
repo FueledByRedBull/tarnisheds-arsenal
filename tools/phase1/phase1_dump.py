@@ -838,11 +838,13 @@ def initialize_unsupported_aow_runtime_files(output_dir: Path) -> None:
         NATIVE_SKILL_ATTACK_FIELDS,
         ROUTE_ASSIGNMENT_FIELDS,
     )
+    from tools.phase1.extract_skill_animations import WEAPON_OVERRIDE_FIELDS
 
     for file_name, fieldnames in (
         ("aow_attack_data.csv", AOW_ATTACK_FIELDS),
         ("aow_effect_data.csv", OUTPUT_FIELDS),
         ("aow_route_assignments.csv", ROUTE_ASSIGNMENT_FIELDS),
+        ("aow_weapon_overrides.csv", WEAPON_OVERRIDE_FIELDS),
         ("native_skill_attack_data.csv", NATIVE_SKILL_ATTACK_FIELDS),
     ):
         write_csv(output_dir / file_name, list(fieldnames), ())
@@ -1640,14 +1642,22 @@ def main() -> int:
             skill_sources,
             witchybnd_path,
             context.workdir,
+            persistent_roots_path=(
+                ROOT / profile.persistent_roots_path
+                if profile.persistent_roots_path is not None
+                else None
+            ),
         )
     elif aow_capable:
+        from tools.phase1.extract_skill_animations import WEAPON_OVERRIDE_FIELDS
+
         run_workbook_exports(
             ROOT,
             output_dir,
             context.workdir / "regulation-bin",
             paramdex_path(witchybnd_path, "Defs"),
         )
+        write_csv(output_dir / "aow_weapon_overrides.csv", list(WEAPON_OVERRIDE_FIELDS), ())
     else:
         initialize_unsupported_aow_runtime_files(output_dir)
     source_paths: dict[str, Path] = dict(fmg_source_paths)

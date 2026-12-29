@@ -207,11 +207,30 @@ export function App() {
           panelClassName="editor-panel coverage-panel"
           disabled={!profileReady}
         >
-          <div className="editor-body">
+          <div className="editor-body coverage-body">
             <strong>Model coverage and assumptions</strong>
             <p className="editor-note">
-              {activeProfile && modVersion !== null ? `${activeProfile.profile.displayName} ${modVersion} (game ${activeProfile.profile.gameVersion}) ` : ""}weapon AR, fixed status, classes, and Ash permissions are checked against the mod's regulation, not measured in game. Custom stats evaluates entered stats exactly, without Compare, Paths, or Affinity Watch. AoW hits, routes and attack poise come from the mod's animations, which match Vanilla's workbook where the mod left them unchanged; some skills have none, and ammo weapons remain unsupported.
+              {activeProfile && modVersion !== null
+                ? `${activeProfile.profile.displayName} ${modVersion} (game ${activeProfile.profile.gameVersion}) weapon AR is checked against the mod's regulation, not measured in game.`
+                : "Values are checked against this profile's data snapshot, not measured in game."}
             </p>
+            <div className="coverage-section">
+              <span className="coverage-heading">Modeled</span>
+              <ul className="coverage-list">
+                <li>Weapon AR, {activeProfile?.rules.statusBuildupScales === false ? "fixed status buildup" : "status buildup"}, classes, and Ash permissions.</li>
+                {activeProfile && !aowModelSupported(activeProfile)
+                  ? null
+                  : <li>AoW hits, routes and attack poise come from the mod&apos;s animations where mapped (matching Vanilla where left unchanged).</li>}
+              </ul>
+            </div>
+            <div className="coverage-section">
+              <span className="coverage-heading">Not yet modeled</span>
+              <ul className="coverage-list">
+                {modVersion !== null ? <li>Bow and ammunition AR remain unsupported.</li> : null}
+                <li>{activeProfile && !aowModelSupported(activeProfile) ? "AoW hit and route damage are not mapped for this profile." : "Some skills have no mapped hit data."}</li>
+              </ul>
+            </div>
+            <p className="editor-note">Custom stats evaluates entered stats exactly, without Compare, Paths, or Affinity Watch.</p>
           </div>
         </Popover>
       )}

@@ -145,7 +145,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 1170000,Midnight Dagger,602,Assassin's Gambit,732,0,0,0,generic_aow
 1180000,Deathrite Dagger,183,Blighted Breath,683,0,1,1,direct_damage
 1200000,Dragon Cult Twin Daggers (dagger),811,Spread Corruption,921,0,19,19,direct_damage
-1300000,Stormcaller's Dirk,133,Storm Thrust,601,0,2,2,direct_damage
+1300000,Stormcaller's Dirk,133,Storm Thrust,601,1,2,2,direct_damage
 1400000,Quicksilver Fragment,830,Quicksilver Spray,763,0,9,9,direct_damage
 1500000,Main-gauche,302,Parry,692,20,0,0,generic_aow
 1500100,Main-gauche,302,Parry,692,20,0,0,generic_aow
@@ -281,7 +281,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 2051900,Weathered Straight Sword,115,Square Off,615,0,0,0,generic_aow
 2052000,Weathered Straight Sword,115,Square Off,615,0,0,0,generic_aow
 2052100,Weathered Straight Sword,115,Square Off,615,0,0,0,generic_aow
-2060000,Ornamental Straight Sword,1052,Golden Tempering,852,0,0,0,missing
+2060000,Ornamental Straight Sword,1052,Golden Tempering,852,0,14,14,direct_damage
 2070000,Golden Epitaph,217,Lightning Slash,665,0,0,0,generic_aow
 2080000,Nox Flowing Sword,1018,Flowing Form,818,0,2,2,direct_damage
 2090000,Inseparable Sword,201,Sacred Blade,651,0,0,0,generic_aow
@@ -362,7 +362,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 2250000,Dragonkin Seeker Sword,1043,Ice Lightning Sword,843,0,6,5,direct_damage
 2260000,Rotten Crystal Sword,103,Spinning Slash,603,0,0,0,generic_aow
 2270000,Maddening Brand [Frenzy],512,Frenzied Assault,896,0,14,14,direct_damage
-2510000,Velvet Sword of St. Trina,5111,,609,0,8,8,direct_damage
+2510000,Velvet Sword of St. Trina,5111,,609,1,4,4,direct_damage
 2520000,Star-Lined Sword,5040,Onze's Line of Stars,904,0,12,12,direct_damage
 2530000,Carian Sorcery Sword,218,Carian Grandeur,666,0,0,0,generic_aow
 2540000,Stone-Sheathed Sword,115,Square Off,615,0,0,0,generic_aow
@@ -503,7 +503,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 3060000,Ordovis's Greatsword,1198,Ordovis's Vortex,798,0,12,12,direct_damage
 3070000,Alabaster Lord's Sword,1040,Alabaster Lords' Pull,840,0,5,5,direct_damage
 3080000,Banished Knight's Greatsword,106,Stamp,606,0,0,0,generic_aow
-3090000,Dark Moon Greatsword,1008,Moonlight Greatsword,808,0,0,0,missing
+3090000,Dark Moon Greatsword,1008,Moonlight Greatsword,25,0,16,16,direct_damage
 3100000,Sacred Relic Sword,1020,Wave of Gold,820,0,5,5,direct_damage
 3110000,Celestial Blade,822,Celestial Ascension,989,0,9,9,direct_damage
 3120000,Sword of the Cyclops,502,Cyclopean Conflagration,711,0,6,5,direct_damage
@@ -682,12 +682,12 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 4060000,Royal Greatsword,1025,Wolf's Assault,825,0,5,3,direct_damage
 4070000,Godslayer's Greatsword,1170,The Queen's Black Flame,770,0,6,6,direct_damage
 4080000,Ruins Greatsword,1033,Wave of Destruction,833,0,3,3,direct_damage
-4100000,Grafted Blade Greatsword,1042,Oath of Vengeance,842,0,0,0,missing
+4100000,Grafted Blade Greatsword,1042,Oath of Vengeance,842,0,0,0,utility_only
 4110000,Troll Knight's Sword,653,Troll's Roar,743,0,0,0,generic_aow
 4120000,Gravelstone Arcblades,1059,Wrath of the Ancients,759,0,7,7,direct_damage
 4130000,Osian's Greatsword [Quality],132,Osian's Fury,632,0,6,6,direct_damage
 4140000,Fingerprint Hexmark [Frenzy],150,Martyr's Vengeance,974,0,22,18,direct_damage
-4500000,Ancient Meteoric Ore Greatsword,5240,Cosmic Burst,925,0,3,3,direct_damage
+4500000,Ancient Meteoric Ore Greatsword,5240,Cosmic Burst,925,0,4,4,direct_damage
 4520000,Fire Knight's Greatsword,106,Stamp,606,0,0,0,generic_aow
 4530000,Greatswords of Radahn,5200,Lord of Light Stance,887,0,26,22,direct_damage
 4540000,Moonrithyll's Knight Sword,5550,Tremendous Phalanx,967,0,3,3,direct_damage
@@ -785,7 +785,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 5070000,Thorn of the Guilty,829,Telekinetic Vortex,798,0,12,12,direct_damage
 5080000,Foil of Caddock,109,Repeating Thrust,609,0,0,0,generic_aow
 5090000,Quicksilver Rapier,828,Flowing Piercer,997,0,4,4,direct_damage
-5100000,Huntress's Estoc,1208,Vapor-fly Ignition,773,0,2,1,direct_damage
+5100000,Huntress's Estoc,1208,Vapor-fly Ignition,773,2,6,4,direct_damage
 6000000,Bloody Helice,1171,Dynast's Finesse,771,0,8,6,direct_damage
 6010000,Godskin Stitcher,101,Impaling Thrust,601,0,0,0,generic_aow
 6020000,Great Épée,101,Impaling Thrust,601,0,0,0,generic_aow
@@ -1051,7 +1051,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 8061900,Omen Cleaver,103,Spinning Slash,603,2,0,0,generic_aow
 8062000,Omen Cleaver,103,Spinning Slash,603,2,0,0,generic_aow
 8062100,Omen Cleaver,103,Spinning Slash,603,2,0,0,generic_aow
-8070000,Monk's Flameblade,1058,Giantsflame Arc,808,0,0,0,missing
+8070000,Monk's Flameblade,1058,Giantsflame Arc,40,0,16,16,direct_damage
 8080000,Beastman's Cleaver,100,Lion's Claw,600,0,0,0,generic_aow
 8090000,Three Finger Blade,825,Shabriri's Revenge,993,0,16,9,direct_damage
 8100000,Morgott's Cursed Sword,1027,Cursed-Blood Slice,827,0,10,6,direct_damage
@@ -1209,7 +1209,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 10080000,Gargoyle's Twinblade,238,Valiant Cyclone,738,0,9,9,direct_damage
 10090000,Gargoyle's Black Blades,239,Death Cyclone,738,0,9,9,direct_damage
 10100000,Palm-Ax Twinblades,148,Whirling Slice,648,0,10,10,direct_damage
-10110000,Gilded Quarterstaff,142,Vaulting Strike,642,0,4,4,direct_damage
+10110000,Gilded Quarterstaff,142,Vaulting Strike,642,0,10,10,direct_damage
 10200000,Galvanic Culling Blade [Twinblade],180,Galvanic Extraction,748,0,15,12,direct_damage
 10500000,Euporia,5270,Euporia Vortex,928,0,10,10,direct_damage
 10510000,Black Steel Twinblade,103,Spinning Slash,603,24,0,0,generic_aow
@@ -1369,11 +1369,11 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 11081900,Hammer,503,Kick,712,0,0,0,generic_aow
 11082000,Hammer,503,Kick,712,0,0,0,generic_aow
 11082100,Hammer,503,Kick,712,0,0,0,generic_aow
-11090000,Monk's Flamemace,1065,Fire Monk's Fury,808,0,0,0,missing
+11090000,Monk's Flamemace,1065,Fire Monk's Fury,33,0,20,20,direct_damage
 11100000,Envoy's Horn,1003,Oracular Bubble,803,0,6,6,direct_damage
 11110000,Scepter of the All-Knowing,1182,Knowledge Above All,782,0,1,0,utility_only
 11120000,Nox Flowing Hammer,1035,Flowing Form,835,0,5,5,direct_damage
-11130000,Ringed Finger,1046,Claw Flick,,0,0,0,missing
+11130000,Ringed Finger,1046,Claw Flick,846,1,2,1,direct_damage
 11140000,Stone Club,503,Kick,712,0,0,0,generic_aow
 11140100,Stone Club,503,Kick,712,0,0,0,generic_aow
 11140200,Stone Club,503,Kick,712,0,0,0,generic_aow
@@ -1665,7 +1665,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 13042100,Chainlink Flail,125,Spinning Chain,625,0,28,28,direct_damage
 13050000,Mohgwyn Censer,110,Wild Strikes,610,0,0,0,generic_aow
 13060000,Seething Flail,231,Magma Splash,721,0,51,43,direct_damage
-13500000,Serpent Flail,5500,"Flare, O Serpent",960,0,0,0,missing
+13500000,Serpent Flail,5500,"Flare, O Serpent",960,0,0,0,utility_only
 13510000,Golden Order Flail,1201,Causality's Wrath,973,0,2,1,direct_damage
 14000000,Battle Axe,110,Wild Strikes,610,0,0,0,generic_aow
 14000100,Battle Axe,110,Wild Strikes,610,0,0,0,generic_aow
@@ -1759,7 +1759,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 14050000,Ripple Blade,110,Wild Strikes,610,0,0,0,generic_aow
 14060000,Celebrant's Cleaver,110,Wild Strikes,610,0,0,0,generic_aow
 14070000,Glintstone Cleaver,818,Primeval Cascade,984,0,17,16,direct_damage
-14080000,Icerind Hatchet,160,Hoarfrost Stomp,660,0,6,5,direct_damage
+14080000,Icerind Hatchet,160,Hoarfrost Stomp,660,0,0,0,generic_aow
 14090000,Axe of Epiphany,603,Golden Vow,733,0,0,0,generic_aow
 14100000,Highland Axe,651,War Cry,30,0,0,0,generic_aow
 14100100,Highland Axe,651,War Cry,30,0,0,0,generic_aow
@@ -1813,28 +1813,28 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 14502000,Smithscript Axe,110,Wild Strikes,610,0,0,0,generic_aow
 14502100,Smithscript Axe,110,Wild Strikes,610,0,0,0,generic_aow
 14510000,Death Knight's Twin Axes,5130,Blinkbolt: Twinaxe,914,0,14,14,direct_damage
-14520000,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14520100,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14520200,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14520300,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14520400,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14520500,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14520600,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14520700,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14520800,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14520900,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14521000,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14521100,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14521200,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14521300,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14521400,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14521500,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14521600,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14521700,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14521800,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14521900,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14522000,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
-14522100,Messmer Soldier's Axe,651,War Cry,30,0,18,8,direct_damage
+14520000,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14520100,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14520200,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14520300,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14520400,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14520500,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14520600,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14520700,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14520800,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14520900,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14521000,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14521100,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14521200,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14521300,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14521400,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14521500,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14521600,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14521700,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14521800,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14521900,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14522000,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
+14522100,Messmer Soldier's Axe,651,War Cry,30,0,0,0,generic_aow
 14540000,Forked-Tongue Hatchet,800,Quickstep,755,0,0,0,generic_aow
 15000000,Greataxe,650,Barbaric Roar,32,0,0,0,generic_aow
 15000100,Greataxe,650,Barbaric Roar,32,0,0,0,generic_aow
@@ -2018,7 +2018,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 15130000,Gargoyle's Great Axe,186,Valiant Upheaval,686,0,14,9,direct_damage
 15140000,Gargoyle's Black Axe,187,Kindred's Upheaval,686,0,14,9,direct_damage
 15500000,Death Knight's Longhaft Axe,5140,Blinkbolt: Long-hafted Axe,915,0,6,5,direct_damage
-15510000,Bonny Butchering Knife,5520,Hone Blade,872,0,0,0,missing
+15510000,Bonny Butchering Knife,5520,Hone Blade,872,0,0,0,utility_only
 16000000,Short Spear,101,Impaling Thrust,601,3,0,0,generic_aow
 16000100,Short Spear,101,Impaling Thrust,601,3,0,0,generic_aow
 16000200,Short Spear,101,Impaling Thrust,601,3,0,0,generic_aow
@@ -2393,8 +2393,8 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 18250000,Halberd of Archea,162,Archea's Dance,747,0,16,16,direct_damage
 18500000,Spirit Glaive,5290,Rancor Flurry,966,0,11,11,direct_damage
 18510000,Poleblade of the Bud,5300,Romina's Purification,931,0,6,5,direct_damage
-18520000,Glaive of the Crusade,161,Crusader's Ignition,912,0,1,1,direct_damage
-18530000,Halberd of the Deceiver,5191,Idris's Sacrilege,920,0,15,14,direct_damage
+18520000,Glaive of the Crusade,161,Crusader's Ignition,912,2,5,5,direct_damage
+18530000,Halberd of the Deceiver,5191,Idris's Sacrilege,920,2,9,9,direct_damage
 19000000,Scythe,103,Spinning Slash,603,3,0,0,generic_aow
 19000100,Scythe,103,Spinning Slash,603,3,0,0,generic_aow
 19000200,Scythe,103,Spinning Slash,603,3,0,0,generic_aow
@@ -2832,7 +2832,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 23170000,Crystaline Claw,1066,Crystal Pincer,846,0,1,1,direct_damage
 23500000,Devonia's Hammer,5180,Devonia's Vortex,919,0,8,8,direct_damage
 23510000,Shadow Sunflower Blossom,5160,Shadow Sunflower Headbutt,917,0,12,12,direct_damage
-23520000,Gazing Finger,5390,Kowtower's Resentment,950,0,4,2,direct_damage
+23520000,Gazing Finger,5390,Kowtower's Resentment,950,0,10,8,direct_damage
 24000000,Torch,117,Torch Attack,617,0,4,4,direct_damage
 24020000,Steel-Wire Torch,223,Firebreather,671,0,12,6,direct_damage
 24040000,St. Trina's Torch,1195,Fires of Slumber,795,0,6,0,utility_only
@@ -2840,7 +2840,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 24060000,Beast-Repellent Torch,117,Torch Attack,617,0,4,4,direct_damage
 24070000,Sentry's Torch,117,Torch Attack,617,0,4,4,direct_damage
 24500000,Nanaya's Torch,5330,Feeble Lord's Frenzied Flame,934,0,10,6,direct_damage
-24510000,Lamenting Visage,5460,Blindfold of Happiness,954,0,0,0,missing
+24510000,Lamenting Visage,5460,Blindfold of Happiness,954,0,0,0,utility_only
 30000000,Buckler,303,Buckler Parry,693,0,3,0,utility_only
 30010000,Perfumer's Shield,302,Parry,692,48,0,0,generic_aow
 30020000,Man-Serpent's Shield,303,Buckler Parry,693,0,3,0,utility_only
@@ -2903,7 +2903,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 32050000,Briar Greatshield,300,Shield Bash,690,47,0,0,generic_aow
 32080000,Erdtree Greatshield,1196,Golden Retaliation,796,0,12,6,direct_damage
 32090000,Golden Beast Crest Shield,10,No Skill,,0,0,0,generic_aow
-32120000,Jellyfish Shield,1197,Contagious Fury,797,0,0,0,missing
+32120000,Jellyfish Shield,1197,Contagious Fury,797,0,0,0,utility_only
 32130000,Fingerprint Stone Shield,300,Shield Bash,690,47,0,0,generic_aow
 32140000,Icon Shield,10,No Skill,,0,0,0,generic_aow
 32150000,One-Eyed Shield,1001,Flame Spit,801,0,6,6,direct_damage
@@ -2965,7 +2965,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 40020000,Red Branch Shortbow,401,Barrage,701,0,0,0,generic_aow
 40030000,Harp Bow,401,Barrage,701,0,0,0,generic_aow
 40050000,Composite Bow,402,Mighty Shot,702,0,0,0,generic_aow
-40500000,Bone Bow,5600,Rancor Shot,971,0,0,0,missing
+40500000,Bone Bow,5600,Rancor Shot,971,0,0,0,utility_only
 41000000,Longbow,402,Mighty Shot,702,0,0,0,generic_aow
 41010000,Albinauric Bow,402,Mighty Shot,702,0,0,0,generic_aow
 41020000,Horn Bow,404,Enchanted Shot,703,0,0,0,generic_aow
@@ -2973,10 +2973,10 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 41040000,Serpent Bow,402,Mighty Shot,702,0,0,0,generic_aow
 41060000,Pulley Bow,402,Mighty Shot,702,0,0,0,generic_aow
 41070000,Black Bow,401,Barrage,701,0,0,0,generic_aow
-41080000,Scadu Sapling,410,Scadu Shot,944,0,0,0,missing
-41090000,Devonia's Longbow,411,Spiral Shot,680,0,0,0,missing
-41510000,Ansbach's Longbow,5360,Fan Shot,937,0,0,0,missing
-42000000,Lion Greatbow,1169,Radahn's Rain,769,0,0,0,missing
+41080000,Scadu Sapling,410,Scadu Shot,944,0,0,0,utility_only
+41090000,Devonia's Longbow,411,Spiral Shot,680,0,0,0,utility_only
+41510000,Ansbach's Longbow,5360,Fan Shot,937,0,0,0,utility_only
+42000000,Lion Greatbow,1169,Radahn's Rain,769,0,0,0,utility_only
 42010000,Golem Greatbow,400,Titanic Shot,700,0,0,0,generic_aow
 42030000,Erdtree Greatbow,400,Titanic Shot,700,0,0,0,generic_aow
 42040000,Greatbow,400,Titanic Shot,700,0,0,0,generic_aow
@@ -2988,7 +2988,7 @@ weapon_id,weapon_name,native_skill_id,native_skill_name,tae_section,anim_group,a
 43060000,Full Moon Crossbow,503,Kick,712,0,0,0,generic_aow
 43080000,Arbalest,503,Kick,712,0,0,0,generic_aow
 43110000,Crepus's Black-Key Crossbow,503,Kick,712,0,0,0,generic_aow
-43500000,Repeating Crossbow,5340,Repeating Fire,935,0,0,0,missing
+43500000,Repeating Crossbow,5340,Repeating Fire,935,0,0,0,utility_only
 43510000,Spread Crossbow,503,Kick,712,0,0,0,generic_aow
 44000000,Hand Ballista,503,Kick,712,0,0,0,generic_aow
 44010000,Jar Cannon,503,Kick,712,0,0,0,generic_aow

@@ -44,18 +44,47 @@ from tools.phase1.profiles import SkillAnimationSources  # noqa: E402
 ATTACK_BEHAVIOR_EVENT = 1
 BULLET_BEHAVIOR_EVENT = 2
 SP_EFFECT_EVENT = 66
+SP_EFFECT_EVENTS = (66, 67, 302, 331)
+COMBO_TRIGGER_EVENTS = (66, 67)
+PC_BEHAVIOR_EVENT = 307
+# Only values[1] in (2, 8) emit attacks (2 = shield/weapon attack, 8 = skill attack);
+# values[1] == 4 marks dodge/i-frame windows on Quickstep/BHS/Raptor and must stay ignored.
+PC_BEHAVIOR_ATTACK_TYPES = (2, 8)
+BEHAVIOR_EVENTS = (ATTACK_BEHAVIOR_EVENT, BULLET_BEHAVIOR_EVENT, PC_BEHAVIOR_EVENT)
 SKILL_TAE_OFFSET = 600
 SKILL_ANIM_BASE = 40000
 # SwordArtsParam.swordArtsTypeNew of "No Skill": the weapon has no skill to perform.
 NO_SKILL_TYPE = 255
+BOW_WEAPON_TYPES = frozenset({"BowSmall", "BowNormal", "BowLarge"})
+WEAPON_OVERRIDE_FIELDS = ("aow_id", "weapon_id", "variant_weapon_type")
 # Slots 5-9 of each ten are the Lacking FP versions of slots 0-4.
 LACKING_FP_SLOT_OFFSET = 5
-# GetSwordArtsRequestNew: these TAE SpEffects open the RIGHT_COMBO_1/2 requests, which
-# play slots 10 and 20 of the same group.
-COMBO_SP_EFFECT_SLOTS = {100052: 10, 100053: 20}
+# GetSwordArtsRequestNew and follow-up cancel handlers in c0000.hks: these TAE SpEffects
+# route R1/R2/L2 follow-ups to slots 10 and 20 of the same group.
+COMBO_SP_EFFECT_SLOTS = {
+    100050: 10,
+    100051: 20,
+    100052: 10,
+    100053: 20,
+    100054: 10,
+    100055: 20,
+    100287: 20,
+}
+# Charge-cancel SpEffects route to +1 (early release) or +2 (late/charged) within the
+# current ten-slot block (e.g. 00 -> 01/02, 30 -> 31).
+CHARGE_CANCEL_SP_EFFECT_OFFSETS = {100285: 1, 100286: 2}
 # Behavior graph selectors SwordArtsOneShot_<group>_CMSG, indexed by the hks
 # SwordArtsOneShotCategory (arts_idx) set for a right-hand request.
-ARTS_INDEX_ANIM_GROUPS = (0, 2, 3, 20, 24, 28, 42, 47, 48, 58, 59)
+ARTS_INDEX_ANIM_GROUPS = (0, 2, 3, 20, 24, 28, 42, 47, 48, 58, 59, 1)
+# residentSpEffectId branches in c0000.hks: (swordArtsTypeNew, sp_effect_id) -> arts_idx.
+RESIDENT_SP_EFFECT_ARTS_INDEX: Mapping[tuple[int, int], int] = {
+    (1, 1886): 11,   # Stormcaller's Dirk -> group 1
+    (9, 1879): 11,   # Velvet Sword of St. Trina -> group 1
+    (173, 2101): 1,  # Huntress's Estoc -> group 2
+    (208, 2100): 1,  # Monk's Flamemace (Fire Monk's Fury) -> group 2
+    (312, 1878): 1,  # Glaive of the Crusade -> group 2
+    (320, 2102): 1,  # Halberd of the Deceiver -> group 2
+}
 # Engine constants the hks reads but does not define; each equals the wepmotionCategory
 # of the weapon types it names.
 WEAPON_CATEGORY_CONSTANTS = {
@@ -90,6 +119,13 @@ CATEGORY_SCRIPT_MARKERS = (
 REQUEST_SCRIPT_MARKERS = (
     "elseif env(GetSpEffectID, 100052) == TRUE then request = SWORDARTS_REQUEST_RIGHT_COMBO_1",
     "elseif env(GetSpEffectID, 100053) == TRUE then request = SWORDARTS_REQUEST_RIGHT_COMBO_2",
+    'if env(GetSpEffectID, 100054) == TRUE then r1 = "W_SwordArtsOneShotComboEnd"',
+    'elseif env(GetSpEffectID, 100055) == TRUE then r1 = "W_SwordArtsOneShotComboEnd_2"',
+    'if env(GetSpEffectID, 100050) == TRUE then r2 = "W_SwordArtsOneShotComboEnd"',
+    'elseif env(GetSpEffectID, 100051) == TRUE then r2 = "W_SwordArtsOneShotComboEnd_2"',
+    'ExecEventAllBody("W_SwordArtsChargeCancelEarly")',
+    'ExecEventAllBody("W_SwordArtsChargeCancelLate")',
+    'elseif env(GetSpEffectID, 100287) == TRUE then ExecEventAllBody("W_SwordArtsOneShotComboEnd_2")',
 )
 PHYSICAL_ATTRIBUTES = {
     0: "slash",
@@ -100,8 +136,25 @@ PHYSICAL_ATTRIBUTES = {
     253: "adaptive_primary",
 }
 BEHAVIOR_FIELDS = ("refType", "refId", "stamina")
-BULLET_FIELDS = ("atkId_Bullet", "HitBulletID", "intervalCreateBulletId")
-WEAPON_FIELDS = ("behaviorVariationId", "wepmotionCategory", "wepmotionOneHandId")
+BULLET_FIELDS = (
+    "atkId_Bullet",
+    "HitBulletID",
+    "intervalCreateBulletId",
+    "numShoot",
+    "shootAngleInterval",
+    "FollowType",
+    "life",
+    "homingAngle",
+    "isUseSharedHitList",
+)
+WEAPON_FIELDS = (
+    "behaviorVariationId",
+    "wepmotionCategory",
+    "wepmotionOneHandId",
+    "residentSpEffectId",
+    "residentSpEffectId1",
+    "residentSpEffectId2",
+)
 # Normal moves in the weapon's own section a(wepmotionCategory), by weapons.csv poise column.
 NORMAL_MOVE_ANIMS = {
     "one_hand_light_poise": 30000,
@@ -132,7 +185,18 @@ def _heavy_special_routes(first_anim: int) -> tuple[tuple[str, str, tuple[int, .
 WEAPON_SECTION_ROUTES: Mapping[int, tuple[tuple[str, str, tuple[int, ...]], ...]] = {
     650: _heavy_special_routes(30600),
     651: _heavy_special_routes(30620),
+    1008: _heavy_special_routes(30600),
+    1058: _heavy_special_routes(30600),
+    1065: _heavy_special_routes(30600),
     8000: (("full", "Full sequence", (35000, 35010, 35020, 35030)),),
+}
+# Skills whose HeavySpecial animations (< 40000) live inside the skill's own TAE section
+# rather than the weapon category section (Golden Tempering lives in a852.tae).
+SKILL_SECTION_ROUTES: Mapping[int, tuple[tuple[str, str, tuple[int, ...]], ...]] = {
+    1052: (
+        ("uncharged", "Uncharged", (30605,)),
+        ("charged", "Charged", (30600,)),
+    ),
 }
 # Carian Retaliation's parry fires this behavior from an SpEffect, not a TAE event.
 EFFECT_BEHAVIORS = {305: (2140,)}
@@ -169,6 +233,7 @@ class TaeEvent:
     event_type: int
     start: float
     values: tuple[int, ...]
+    direction: int = 0
 
 
 @dataclass(frozen=True)
@@ -191,6 +256,10 @@ class SkillHit:
     stamina: int
     # Position among the attacks one behavior applies.
     chain_index: int = 0
+    # Bullet IDs from this behavior's chain whose atkId_Bullet equals attack_id.
+    # Excluded from SkillHit.key so identical hits across weapons still merge.
+    spawned_bullet_ids: frozenset[int] = frozenset()
+    hit_count: int = 1
 
     @property
     def key(self) -> tuple[int, int, int, int, int]:
@@ -207,10 +276,12 @@ class _Resolution:
     hits: tuple[SkillHit, ...]
     problems: tuple[tuple[int, int, str], ...]
     missing: str
+    variation_id: int = 0
+    has_sp_effect_event: bool = False
 
     @property
-    def content(self) -> frozenset[tuple[int, int, int, int, int]]:
-        return frozenset(hit.key for hit in self.hits)
+    def content(self) -> frozenset[tuple[int, int, int, int, int, int]]:
+        return frozenset((*hit.key, hit.hit_count) for hit in self.hits)
 
 
 @dataclass
@@ -250,15 +321,31 @@ def read_tae(
             for event_index in range(event_count):
                 start_offset, _end_offset, data_offset = unpack("<qqq", header_offset + 24 * event_index)
                 event_type = unpack("<i", data_offset)[0]
-                if event_type not in (ATTACK_BEHAVIOR_EVENT, BULLET_BEHAVIOR_EVENT, SP_EFFECT_EVENT):
+                if event_type not in (*BEHAVIOR_EVENTS, *SP_EFFECT_EVENTS):
                     continue
                 params_offset = unpack("<q", data_offset + 8)[0]
-                count = 1 if event_type == SP_EFFECT_EVENT else 3
+                if event_type == 331:
+                    count = 2
+                elif event_type in SP_EFFECT_EVENTS:
+                    count = 1
+                else:
+                    count = 3
+                values = unpack(f"<{count}i", params_offset)
+                if event_type == PC_BEHAVIOR_EVENT and values[1] not in PC_BEHAVIOR_ATTACK_TYPES:
+                    continue
+                direction = 0
+                if (
+                    event_type == ATTACK_BEHAVIOR_EVENT
+                    and params_offset + 16 <= len(data)
+                    and (data_offset < params_offset or params_offset + 16 <= data_offset)
+                ):
+                    direction = unpack("<i", params_offset + 12)[0]
                 events.append(
                     TaeEvent(
                         event_type,
                         unpack("<f", start_offset)[0],
-                        unpack(f"<{count}i", params_offset),
+                        values,
+                        direction,
                     )
                 )
             if anim_id in anims:
@@ -360,7 +447,12 @@ def sword_arts_diff_category(script: CategoryScript, art_id: int, idle_cat: int,
 
 
 def skill_anim_group(
-    script: CategoryScript, art_id: int, idle_cat: int, wep_cat: int, weapon_id: int | None = None
+    script: CategoryScript,
+    art_id: int,
+    idle_cat: int,
+    wep_cat: int,
+    weapon_id: int | None = None,
+    resident_sp_effects: Collection[int] = (),
 ) -> int | None:
     """The skill animation group, or None when the script picks an index with no known group."""
     category = sword_arts_diff_category(script, art_id, idle_cat, wep_cat)
@@ -370,8 +462,17 @@ def skill_anim_group(
             for kind, key, index in script.arts_index_branches
             if key == (category if kind == "category" else weapon_id)
         ),
-        0,
+        None,
     )
+    if index is None:
+        index = next(
+            (
+                mapped
+                for sp_effect in resident_sp_effects
+                if (mapped := RESIDENT_SP_EFFECT_ARTS_INDEX.get((art_id, sp_effect))) is not None
+            ),
+            0,
+        )
     return ARTS_INDEX_ANIM_GROUPS[index] if index < len(ARTS_INDEX_ANIM_GROUPS) else None
 
 
@@ -397,18 +498,35 @@ def resolve_behavior(
     return None
 
 
-def behavior_attacks(
+def _homing_phalanx_hit_count(bullet: Mapping[str, ParamValue]) -> int:
+    """Return numShoot only for unshared, zero-interval, infinite-life homing phalanxes."""
+    num_shoot = int(bullet.get("numShoot", 1))
+    if (
+        num_shoot > 1
+        and not bool(bullet.get("isUseSharedHitList", False))
+        and float(bullet.get("shootAngleInterval", 0.0)) == 0.0
+        and int(bullet.get("FollowType", 0)) == 1
+        and float(bullet.get("life", 0.0)) == -1.0
+        and float(bullet.get("homingAngle", 0.0)) > 0.0
+    ):
+        return num_shoot
+    return 1
+
+
+def behavior_attacks_with_bullets(
     behavior: Mapping[str, ParamValue],
     bullets: Mapping[int, Mapping[str, ParamValue]],
-) -> tuple[list[tuple[int, bool]], list[str]]:
-    """(AtkParam ID, is bullet) pairs a behavior applies, and why any hits stay unmodeled."""
+) -> tuple[list[tuple[int, bool, frozenset[int], int]], list[str]]:
+    """(AtkParam ID, is bullet, scoped bullet IDs, hit count) tuples and unmodeled reasons."""
     ref_id = int(behavior["refId"])
     ref_type = int(behavior["refType"])
     if ref_type == 0:
-        return ([(ref_id, False)] if ref_id > 0 else []), []
+        return ([(ref_id, False, frozenset(), 1)] if ref_id > 0 else []), []
     if ref_type != 1:
         return [], [f"unsupported_behavior_ref_type_{ref_type}"]
-    attacks: list[tuple[int, bool]] = []
+    order: list[int] = []
+    bullet_ids_by_attack: dict[int, set[int]] = defaultdict(set)
+    hit_count_by_attack: dict[int, int] = {}
     problems: list[str] = []
     seen: set[int] = set()
     # Timer-spawned bullets count once, as the Vanilla workbook lists them.
@@ -422,12 +540,33 @@ def behavior_attacks(
         if bullet is None:
             problems.append("missing_bullet")
             continue
-        attack = (int(bullet["atkId_Bullet"]), True)
+        attack_id = int(bullet["atkId_Bullet"])
         # A chain or timer repeating one attack counts it once, as the workbook does.
-        if attack[0] > 0 and attack not in attacks:
-            attacks.append(attack)
+        if attack_id > 0:
+            if attack_id not in bullet_ids_by_attack:
+                order.append(attack_id)
+                hit_count_by_attack[attack_id] = 1
+            bullet_ids_by_attack[attack_id].add(bullet_id)
+            hit_count_by_attack[attack_id] = max(
+                hit_count_by_attack[attack_id], _homing_phalanx_hit_count(bullet)
+            )
         pending += [int(bullet["intervalCreateBulletId"]), int(bullet["HitBulletID"])]
-    return attacks, problems
+    return (
+        [
+            (attack_id, True, frozenset(bullet_ids_by_attack[attack_id]), hit_count_by_attack[attack_id])
+            for attack_id in order
+        ],
+        problems,
+    )
+
+
+def behavior_attacks(
+    behavior: Mapping[str, ParamValue],
+    bullets: Mapping[int, Mapping[str, ParamValue]],
+) -> tuple[list[tuple[int, bool]], list[str]]:
+    """(AtkParam ID, is bullet) pairs a behavior applies, and why any hits stay unmodeled."""
+    detailed, problems = behavior_attacks_with_bullets(behavior, bullets)
+    return [(attack_id, is_bullet) for attack_id, is_bullet, _, _ in detailed], problems
 
 
 def anim_slot(anim_id: int) -> int:
@@ -450,6 +589,34 @@ def group_anims(
     return {anim_id: events for anim_id, events in section.items() if first <= anim_id < first + 100}
 
 
+def _resolve_event_behavior(
+    event: TaeEvent,
+    judge_id: int,
+    variation_id: int,
+    behaviors: Mapping[int, Mapping[str, ParamValue]],
+) -> int | None:
+    behavior_id = resolve_behavior(judge_id, variation_id, behaviors)
+    if behavior_id is not None:
+        return behavior_id
+    # Prayerful Strike (a657:40000/40005) and Regal Beastclaw (a844) emit EV1 with
+    # aidx=2, dir=1, jdg=2, which the engine dispatches to BehaviorParam_PC 400000002.
+    if (
+        event.event_type == ATTACK_BEHAVIOR_EVENT
+        and event.values[1] == 2
+        and event.direction == 1
+        and (400_000_000 + judge_id) in behaviors
+    ):
+        return 400_000_000 + judge_id
+    # Swift Slash LFP (a877:40005) emits judges 6072/6073 whose rows live at 700000072/073.
+    if (
+        judge_id in (6072, 6073)
+        and behavior_param_id(judge_id, 0) not in behaviors
+        and behavior_param_id(judge_id + 1000, 0) in behaviors
+    ):
+        return behavior_param_id(judge_id + 1000, 0)
+    return None
+
+
 def skill_hits(
     anims: Mapping[int, tuple[TaeEvent, ...]],
     variation_id: int,
@@ -461,30 +628,37 @@ def skill_hits(
     problems: list[tuple[int, int, str]] = []
     for anim_id, events in sorted(anims.items()):
         behavior_events = sorted(
-            (event for event in events if event.event_type != SP_EFFECT_EVENT),
+            (event for event in events if event.event_type in BEHAVIOR_EVENTS),
             key=lambda event: event.start,
         )
         # A volley of one bullet attack counts once per animation, as the workbook lists it.
-        shot: set[int] = set()
+        shot: dict[int, int] = {}
         for hit_order, event in enumerate(behavior_events, start=1):
             judge_id = event.values[2]
             if judge_id < 0:
                 problems.append((anim_id, judge_id, "negative_judge"))
                 continue
-            behavior_id = resolve_behavior(judge_id, variation_id, behaviors)
+            behavior_id = _resolve_event_behavior(event, judge_id, variation_id, behaviors)
             if behavior_id is None:
                 problems.append((anim_id, judge_id, "unresolved_behavior"))
                 continue
             behavior = behaviors[behavior_id]
-            attacks, attack_problems = behavior_attacks(behavior, bullets)
+            attacks, attack_problems = behavior_attacks_with_bullets(behavior, bullets)
             problems.extend((anim_id, judge_id, reason) for reason in attack_problems)
             if not attacks and not attack_problems:
                 problems.append((anim_id, judge_id, "behavior_without_attack"))
-            for chain_index, (attack_id, is_bullet) in enumerate(attacks):
+            for chain_index, (attack_id, is_bullet, spawned_bullet_ids, hit_count) in enumerate(attacks):
                 if is_bullet:
                     if attack_id in shot:
+                        prev_index = shot[attack_id]
+                        prev = hits[prev_index]
+                        hits[prev_index] = replace(
+                            prev,
+                            spawned_bullet_ids=prev.spawned_bullet_ids | spawned_bullet_ids,
+                            hit_count=max(prev.hit_count, hit_count),
+                        )
                         continue
-                    shot.add(attack_id)
+                    shot[attack_id] = len(hits)
                 hits.append(
                     SkillHit(
                         anim_id=anim_id,
@@ -495,28 +669,41 @@ def skill_hits(
                         is_bullet=is_bullet,
                         stamina=int(behavior["stamina"]),
                         chain_index=chain_index,
+                        spawned_bullet_ids=spawned_bullet_ids if is_bullet else frozenset(),
+                        hit_count=hit_count,
                     )
                 )
     return hits, problems
 
 
+def _combo_successors(anims: Mapping[int, tuple[TaeEvent, ...]]) -> tuple[dict[int, list[int]], dict[tuple[int, int], int]]:
+    successors: dict[int, list[int]] = {}
+    edge_sp: dict[tuple[int, int], int] = {}
+    for anim_id, events in anims.items():
+        slot = anim_slot(anim_id)
+        base = anim_id - slot
+        slot_block = (slot // 10) * 10
+        targets: set[int] = set()
+        if not is_lacking_fp_slot(slot):
+            for event in events:
+                if event.event_type not in COMBO_TRIGGER_EVENTS or not event.values:
+                    continue
+                sp_id = event.values[0]
+                target: int | None = None
+                if (combo_slot := COMBO_SP_EFFECT_SLOTS.get(sp_id)) is not None:
+                    target = base + combo_slot
+                elif (charge_offset := CHARGE_CANCEL_SP_EFFECT_OFFSETS.get(sp_id)) is not None:
+                    target = base + slot_block + charge_offset
+                if target is not None and target in anims and target != anim_id:
+                    targets.add(target)
+                    edge_sp.setdefault((anim_id, target), sp_id)
+        successors[anim_id] = sorted(targets)
+    return successors, edge_sp
+
+
 def combo_routes(anims: Mapping[int, tuple[TaeEvent, ...]]) -> list[list[int]]:
     """Every full-FP action chain: a root animation, then each combo continuation."""
-    successors: dict[int, list[int]] = {}
-    for anim_id, events in anims.items():
-        base = anim_id - anim_slot(anim_id)
-        # A Lacking FP animation is never part of a route, so it continues nothing.
-        successors[anim_id] = sorted(
-            {
-                base + slot
-                for event in events
-                if not is_lacking_fp_slot(anim_slot(anim_id))
-                and event.event_type == SP_EFFECT_EVENT
-                and (slot := COMBO_SP_EFFECT_SLOTS.get(event.values[0])) is not None
-                and base + slot in anims
-                and base + slot != anim_id
-            }
-        )
+    successors, _ = _combo_successors(anims)
     continuations = {anim for targets in successors.values() for anim in targets}
     routes: list[list[int]] = []
 
@@ -558,7 +745,38 @@ def move_poise(
     return " + ".join(parts)
 
 
-def _slot_label(slot: int, is_follow_up: bool) -> str:
+def _slot_label(
+    slot: int,
+    is_follow_up: bool,
+    *,
+    trigger_sp: int | None = None,
+    has_hold_loop: bool = False,
+    has_rush_loop: bool = False,
+) -> str:
+    if trigger_sp == 100285:
+        return "Charge release"
+    if trigger_sp == 100286:
+        return "Charged"
+    if trigger_sp == 100054:
+        return "R1 exit"
+    if trigger_sp == 100055:
+        return "R1 follow-up"
+    if trigger_sp == 100050:
+        return "R2 exit"
+    if trigger_sp == 100051:
+        return "R2 follow-up"
+    if has_hold_loop:
+        if slot in (51, 52, 53):
+            return "Hold loop (1 loop)"
+        if slot in (60, 62, 63):
+            return "R1 exit"
+        if slot in (70, 72, 73):
+            return "R2 exit"
+    if has_rush_loop:
+        if slot % 10 == 3:
+            return "Hold loop (1 loop)"
+        if slot % 10 == 4:
+            return "Loop exit"
     if is_follow_up:
         return f"Follow-up {slot // 10}"
     return "Activation" if slot == 0 else f"Animation slot {slot:02d}"
@@ -618,12 +836,45 @@ def build_attack_row(
     return row
 
 
+def _row_signature(rows: list[dict[str, str]]) -> tuple[tuple[str, str], ...]:
+    """Comparable signature of an animation's rows for deduplicating exit variants."""
+    return tuple(
+        sorted((row.get("hit_order", ""), row.get("atk_id", "")) for row in rows)
+    )
+
+
+def _has_sp_effect_event(anims: Mapping[int, tuple[TaeEvent, ...]]) -> bool:
+    return any(
+        not is_lacking_fp_anim(anim_id) and event.event_type in SP_EFFECT_EVENTS
+        for anim_id, events in anims.items()
+        for event in events
+    )
+
+
+def _has_dummy_behavior(
+    anims: Mapping[int, tuple[TaeEvent, ...]],
+    variation_id: int,
+    behaviors: Mapping[int, Mapping[str, ParamValue]],
+) -> bool:
+    for anim_id, events in anims.items():
+        if is_lacking_fp_anim(anim_id):
+            continue
+        for event in events:
+            if event.event_type not in BEHAVIOR_EVENTS:
+                continue
+            behavior_id = _resolve_event_behavior(event, event.values[2], variation_id, behaviors)
+            if behavior_id is not None and int(behaviors[behavior_id]["refId"]) == 0:
+                return True
+    return False
+
+
 def route_assignments(
     aow_id: int,
     aow_name: str,
     anims: Mapping[int, tuple[TaeEvent, ...]],
     rows: list[dict[str, str]],
     effect_rows: Collection[int] = (),
+    hit_count_by_row: Mapping[tuple[int, int], int] | None = None,
 ) -> list[dict[str, str | int]]:
     """Assign one variant's rows to every combo chain of its animation group that deals
     damage or carries a supported per-hit effect (effect_rows holds those sheet rows)."""
@@ -634,34 +885,183 @@ def route_assignments(
     def counts(row: dict[str, str]) -> bool:
         return row["is_damaging"] == "1" or int(row["sheet_row"]) in effect_rows
 
+    def anim_counts(anim_id: int) -> bool:
+        return any(counts(row) for row in rows_by_anim[anim_id])
+
+    full_fp_anims = {
+        anim_id for anim_id in anims if not is_lacking_fp_slot(anim_slot(anim_id))
+    }
+    _, edge_sp = _combo_successors(anims)
     chains = [
         chain
         for chain in combo_routes(anims)
-        if any(counts(row) for anim_id in chain for row in rows_by_anim[anim_id])
+        if any(anim_counts(anim_id) for anim_id in chain)
     ]
-    # Longest chains first, so a skill's full combo is its default route.
-    chains.sort(key=lambda chain: (-len(chain), chain))
-    assignments: list[dict[str, str | int]] = []
-    for priority, chain in enumerate(chains):
-        slots = [anim_slot(anim_id) for anim_id in chain]
-        label = " + ".join(_slot_label(slot, index > 0) for index, slot in enumerate(slots))
-        for action_order, anim_id in enumerate(chain, start=1):
-            assignments.extend(
-                {
-                    "aow_id": aow_id,
-                    "aow_name": aow_name,
-                    "sheet_row": int(row["sheet_row"]),
-                    "route_id": "slots_" + "_".join(f"{slot:02d}" for slot in slots),
-                    "route_label": label,
-                    "route_priority": priority,
-                    "action_id": f"slot_{anim_slot(anim_id):02d}",
-                    "action_order": action_order,
-                    "hit_order": int(row["hit_order"]),
-                    "hit_count": 1,
-                }
-                for row in rows_by_anim[anim_id]
+
+    # Detect labeled 1-loop hold/stance routes:
+    # 1. Stance holding loops (slots 50/51/52/53) with R1 (60/62/63) and R2 (70/72/73) exits.
+    hold_loop_anims = sorted(
+        anim_id
+        for anim_id in full_fp_anims
+        if anim_slot(anim_id) in (51, 52, 53) and anim_counts(anim_id)
+    )
+    has_hold_loop = bool(hold_loop_anims) and any(
+        anim_slot(anim_id) in (50, 51, 52, 53) for anim_id in full_fp_anims
+    )
+    extra_chains: list[tuple[list[int], str, str]] = []
+    if has_hold_loop:
+        primary_loop = hold_loop_anims[0]
+        base = primary_loop - anim_slot(primary_loop)
+        # Synthesize 1-loop + R1 exit / R2 exit routes, skipping duplicate exit signatures.
+        for exit_slots, exit_kind, exit_label in (
+            ((60, 62, 63), "r1", "R1 exit"),
+            ((70, 72, 73), "r2", "R2 exit"),
+        ):
+            seen_exit_sigs: set[tuple[tuple[str, str], ...]] = set()
+            for exit_slot in exit_slots:
+                exit_anim = base + exit_slot
+                if exit_anim not in full_fp_anims or not anim_counts(exit_anim):
+                    continue
+                sig = _row_signature(rows_by_anim[exit_anim])
+                if sig and sig in seen_exit_sigs:
+                    continue
+                seen_exit_sigs.add(sig)
+                exit_chains = [c for c in chains if c[0] == exit_anim]
+                if not exit_chains:
+                    exit_chains = [[exit_anim]]
+                for tail in exit_chains:
+                    if tail == [exit_anim]:
+                        route_id = f"hold_loop_{exit_kind}" if exit_slot == exit_slots[0] else f"hold_loop_{exit_kind}_{exit_slot:02d}"
+                        label = f"Hold loop (1 loop) + {exit_label}"
+                    else:
+                        tail_slots = "_".join(f"{anim_slot(a):02d}" for a in tail)
+                        route_id = f"hold_loop_{tail_slots}"
+                        label = " + ".join(
+                            [
+                                "Hold loop (1 loop)",
+                                exit_label,
+                                *(
+                                    _slot_label(
+                                        anim_slot(a),
+                                        True,
+                                        trigger_sp=edge_sp.get((tail[idx - 1], a)),
+                                        has_hold_loop=True,
+                                    )
+                                    for idx, a in enumerate(tail[1:], start=1)
+                                ),
+                            ]
+                        )
+                    extra_chains.append(([primary_loop, *tail], route_id, label))
+        extra_chains.append(([primary_loop], "hold_loop", "Hold loop (1 loop)"))
+
+    # 2. Rushing loops (X0 -> X3 -> X4, e.g. 00 -> 03 -> 04 on Prelate's Charge).
+    rush_loop_bases = sorted(
+        {
+            anim_id - (anim_slot(anim_id) % 10)
+            for anim_id in full_fp_anims
+            if anim_slot(anim_id) % 10 == 0
+            and (anim_id + 3) in full_fp_anims
+            and (anim_id + 4) in full_fp_anims
+        }
+    )
+    has_rush_loop = bool(rush_loop_bases)
+    for rush_base in rush_loop_bases:
+        start_anim, loop_anim, exit_anim = rush_base, rush_base + 3, rush_base + 4
+        if any(anim_counts(a) for a in (start_anim, loop_anim, exit_anim)):
+            s0, s3, s4 = anim_slot(start_anim), anim_slot(loop_anim), anim_slot(exit_anim)
+            extra_chains.append(
+                (
+                    [start_anim, loop_anim, exit_anim],
+                    f"slots_{s0:02d}_{s3:02d}_{s4:02d}",
+                    f"{_slot_label(s0, False)} + Hold loop (1 loop) + Loop exit",
+                )
             )
+            if anim_counts(start_anim) or anim_counts(exit_anim):
+                extra_chains.append(
+                    (
+                        [start_anim, exit_anim],
+                        f"slots_{s0:02d}_{s4:02d}",
+                        f"{_slot_label(s0, False)} + Loop exit",
+                    )
+                )
+
+    # Longest chains first, so a skill's full combo is its default route.
+    combined: list[tuple[list[int], str, str]] = []
+    seen_route_ids: set[str] = set()
+    for chain, route_id, label in extra_chains:
+        if route_id in seen_route_ids:
+            continue
+        seen_route_ids.add(route_id)
+        combined.append((chain, route_id, label))
+    for chain in sorted(chains, key=lambda item: (-len(item), item)):
+        slots = [anim_slot(anim_id) for anim_id in chain]
+        route_id = "slots_" + "_".join(f"{slot:02d}" for slot in slots)
+        if route_id in seen_route_ids:
+            continue
+        seen_route_ids.add(route_id)
+        label = " + ".join(
+            _slot_label(
+                slot,
+                index > 0,
+                trigger_sp=edge_sp.get((chain[index - 1], chain[index])) if index > 0 else None,
+                has_hold_loop=has_hold_loop,
+                has_rush_loop=has_rush_loop,
+            )
+            for index, slot in enumerate(slots)
+        )
+        combined.append((chain, route_id, label))
+
+    combined.sort(key=lambda item: (-len(item[0]), item[0], item[1]))
+    assignments: list[dict[str, str | int]] = []
+    seen_keys: set[tuple[int, int, str]] = set()
+    for priority, (chain, route_id, label) in enumerate(combined):
+        for action_order, anim_id in enumerate(chain, start=1):
+            for row in rows_by_anim[anim_id]:
+                sheet_row = int(row["sheet_row"])
+                key = (aow_id, sheet_row, route_id)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                assignments.append(
+                    {
+                        "aow_id": aow_id,
+                        "aow_name": aow_name,
+                        "sheet_row": sheet_row,
+                        "route_id": route_id,
+                        "route_label": label,
+                        "route_priority": priority,
+                        "action_id": f"slot_{anim_slot(anim_id):02d}",
+                        "action_order": action_order,
+                        "hit_order": int(row["hit_order"]),
+                        "hit_count": hit_count_by_row.get((aow_id, sheet_row), 1)
+                        if hit_count_by_row
+                        else 1,
+                    }
+                )
     return assignments
+
+
+def normalize_route_priorities(routes: list[dict[str, str | int]]) -> None:
+    """Assign a single deterministic route_priority per (aow_id, route_id)."""
+    by_aow: dict[int, list[dict[str, str | int]]] = defaultdict(list)
+    for row in routes:
+        by_aow[int(row["aow_id"])].append(row)
+    for aow_rows in by_aow.values():
+        max_order: dict[str, int] = {}
+        min_priority: dict[str, int] = {}
+        for row in aow_rows:
+            route_id = str(row["route_id"])
+            action_order = int(row["action_order"])
+            priority = int(row["route_priority"])
+            max_order[route_id] = max(max_order.get(route_id, 0), action_order)
+            min_priority[route_id] = min(min_priority.get(route_id, priority), priority)
+        ordered = sorted(
+            max_order,
+            key=lambda rid: (-max_order[rid], min_priority[rid], rid),
+        )
+        priority_map = {rid: idx for idx, rid in enumerate(ordered)}
+        for row in aow_rows:
+            row["route_priority"] = priority_map[str(row["route_id"])]
 
 
 def weapon_section_route_assignments(
@@ -669,6 +1069,7 @@ def weapon_section_route_assignments(
     aow_name: str,
     routes: tuple[tuple[str, str, tuple[int, ...]], ...],
     rows: list[dict[str, str]],
+    hit_count_by_row: Mapping[tuple[int, int], int] | None = None,
 ) -> list[dict[str, str | int]]:
     """Assign one variant's rows to the fixed routes of a skill played from the weapon's section."""
     rows_by_anim: dict[int, list[dict[str, str]]] = defaultdict(list)
@@ -679,24 +1080,46 @@ def weapon_section_route_assignments(
     for route_id, label, anims in routes:
         if not any(row["is_damaging"] == "1" for anim_id in anims for row in rows_by_anim[anim_id]):
             continue
-        assignments.extend(
-            {
-                "aow_id": aow_id,
-                "aow_name": aow_name,
-                "sheet_row": int(row["sheet_row"]),
-                "route_id": route_id,
-                "route_label": label,
-                "route_priority": priority,
-                "action_id": f"stage_{action_order}",
-                "action_order": action_order,
-                "hit_order": int(row["hit_order"]),
-                "hit_count": 1,
-            }
-            for action_order, anim_id in enumerate(anims, start=1)
-            for row in rows_by_anim[anim_id]
-        )
+        for action_order, anim_id in enumerate(anims, start=1):
+            for row in rows_by_anim[anim_id]:
+                sheet_row = int(row["sheet_row"])
+                assignments.append(
+                    {
+                        "aow_id": aow_id,
+                        "aow_name": aow_name,
+                        "sheet_row": sheet_row,
+                        "route_id": route_id,
+                        "route_label": label,
+                        "route_priority": priority,
+                        "action_id": f"stage_{action_order}",
+                        "action_order": action_order,
+                        "hit_order": int(row["hit_order"]),
+                        "hit_count": hit_count_by_row.get((aow_id, sheet_row), 1)
+                        if hit_count_by_row
+                        else 1,
+                    }
+                )
         priority += 1
     return assignments
+
+
+def _mint_override_variant(
+    resolution: _Resolution,
+    used_labels: set[str],
+    *,
+    weapon_section_route: bool = False,
+) -> str:
+    """Mint a deterministic non-type, non-`var<digits>` override label."""
+    if weapon_section_route:
+        base = f"override:wep_{resolution.tae_section}_{resolution.variation_id}"
+    else:
+        base = f"override:{resolution.group}:{resolution.variation_id}"
+    label = base
+    counter = 2
+    while label in used_labels:
+        label = f"{base}_{counter}"
+        counter += 1
+    return label
 
 
 def run_skill_animation_exports(
@@ -707,10 +1130,12 @@ def run_skill_animation_exports(
     witchybnd_path: Path,
     workdir: Path,
     check_regulation: bool = True,
+    persistent_roots_path: Path | None = None,
 ) -> None:
     """Write the skill tables and weapon poise into phase1_dir. check_regulation=False lets
     the workbook comparison read another game version's regulation through these animations."""
     from tools.phase1.aow_effect_graph import build_aow_effect_graph
+    from tools.phase1.phase1_dump import load_param_name_map
     from tools.phase1.snapshot_manifest import sha256_file
 
     for path, expected in (
@@ -732,6 +1157,17 @@ def run_skill_animation_exports(
             path = tae_dir / f"a{number}.tae"
             sections[number] = read_tae(path.read_bytes(), SKILL_ANIM_BASE) if path.is_file() else None
         return sections[number]
+
+    skill_section_moves_cache: dict[tuple[int, frozenset[int]], dict[int, tuple[TaeEvent, ...]]] = {}
+
+    def skill_section_moves(number: int, anim_ids: Collection[int]) -> dict[int, tuple[TaeEvent, ...]]:
+        key = (number, frozenset(anim_ids))
+        if key not in skill_section_moves_cache:
+            path = tae_dir / f"a{number}.tae"
+            skill_section_moves_cache[key] = (
+                read_tae(path.read_bytes(), 0, key[1]) if path.is_file() else {}
+            )
+        return skill_section_moves_cache[key]
 
     weapon_sections: dict[int, dict[int, tuple[TaeEvent, ...]]] = {}
     weapon_anims = {
@@ -763,6 +1199,8 @@ def run_skill_animation_exports(
     skills: dict[int, _Skill] = {}
     exclusions: list[dict[str, str]] = []
     resolutions: dict[tuple[int, int, int], _Resolution] = {}
+    bullet_ids_by_attack_key: dict[tuple[int, int], set[int]] = defaultdict(set)
+    hit_count_by_row: dict[tuple[int, int], int] = {}
 
     def exclude(skill_id: int, weapon_id: object, tae: object, anim_id: object, judge_id: object, reason: str) -> None:
         values = (skill_id, weapon_id, tae, anim_id, judge_id, reason)
@@ -792,13 +1230,57 @@ def run_skill_animation_exports(
                 }
                 hits, problems = skill_hits(anims, variation, behaviors, bullets)
                 missing = "" if hits or problems else "no_behavior_events"
-                resolutions[cache_key] = _Resolution(category, 0, tuple(hits), tuple(problems), missing)
+                resolutions[cache_key] = _Resolution(
+                    category,
+                    0,
+                    tuple(hits),
+                    tuple(problems),
+                    missing,
+                    variation_id=variation,
+                    has_sp_effect_event=_has_sp_effect_event(anims)
+                    or _has_dummy_behavior(anims, variation, behaviors),
+                )
+            return resolutions[cache_key]
+        if skill_id in SKILL_SECTION_ROUTES:
+            tae_number = SKILL_TAE_OFFSET + art_type
+            variation = int(weapon_params[weapon_id]["behaviorVariationId"]) if weapon_id is not None else 0
+            cache_key = (skill_id, -tae_number, variation)
+            if cache_key not in resolutions:
+                route_anims = [anim for route in SKILL_SECTION_ROUTES[skill_id] for anim in route[2]]
+                moves = skill_section_moves(tae_number, route_anims)
+                anims = {anim: moves[anim] for anim in route_anims if anim in moves}
+                if not moves and not (tae_dir / f"a{tae_number}.tae").is_file():
+                    resolution = _Resolution(tae_number, 0, (), (), "missing_tae_section", variation_id=variation)
+                else:
+                    hits, problems = skill_hits(anims, variation, behaviors, bullets)
+                    missing = "" if hits or problems else "no_behavior_events"
+                    resolution = _Resolution(
+                        tae_number,
+                        0,
+                        tuple(hits),
+                        tuple(problems),
+                        missing,
+                        variation_id=variation,
+                        has_sp_effect_event=_has_sp_effect_event(anims)
+                        or _has_dummy_behavior(anims, variation, behaviors),
+                    )
+                resolutions[cache_key] = resolution
             return resolutions[cache_key]
         group = variation = 0
         if weapon_id is not None:
             param = weapon_params[weapon_id]
+            resident_sp_effects = (
+                int(param["residentSpEffectId"]),
+                int(param["residentSpEffectId1"]),
+                int(param["residentSpEffectId2"]),
+            )
             selected = skill_anim_group(
-                script, art_type, int(param["wepmotionOneHandId"]), int(param["wepmotionCategory"]), weapon_id
+                script,
+                art_type,
+                int(param["wepmotionOneHandId"]),
+                int(param["wepmotionCategory"]),
+                weapon_id,
+                resident_sp_effects=resident_sp_effects,
             )
             if selected is None:
                 return _Resolution(0, 0, (), (), "unmapped_arts_index")
@@ -810,20 +1292,40 @@ def run_skill_animation_exports(
             anims_in_section = section(tae_number)
             anims = group_anims(anims_in_section or {}, group)
             if anims_in_section is None:
-                resolution = _Resolution(tae_number, group, (), (), "missing_tae_section")
+                resolution = _Resolution(tae_number, group, (), (), "missing_tae_section", variation_id=variation)
             elif not anims:
-                resolution = _Resolution(tae_number, group, (), (), "missing_group_animation")
+                resolution = _Resolution(tae_number, group, (), (), "missing_group_animation", variation_id=variation)
             else:
                 hits, problems = skill_hits(anims, variation, behaviors, bullets)
                 for behavior_id in EFFECT_BEHAVIORS.get(skill_id, ()):
-                    extra, extra_problems = behavior_attacks(behaviors[behavior_id], bullets)
+                    extra, extra_problems = behavior_attacks_with_bullets(behaviors[behavior_id], bullets)
                     problems += [(min(anims), behavior_id, reason) for reason in extra_problems]
                     hits += [
-                        SkillHit(min(anims), len(hits) + 1, behavior_id, behavior_id, attack_id, is_bullet, 0, index)
-                        for index, (attack_id, is_bullet) in enumerate(extra)
+                        SkillHit(
+                            min(anims),
+                            len(hits) + 1,
+                            behavior_id,
+                            behavior_id,
+                            attack_id,
+                            is_bullet,
+                            0,
+                            index,
+                            spawned_bullet_ids if is_bullet else frozenset(),
+                            hit_count,
+                        )
+                        for index, (attack_id, is_bullet, spawned_bullet_ids, hit_count) in enumerate(extra)
                     ]
                 missing = "" if hits or problems else "no_behavior_events"
-                resolution = _Resolution(tae_number, group, tuple(hits), tuple(problems), missing)
+                resolution = _Resolution(
+                    tae_number,
+                    group,
+                    tuple(hits),
+                    tuple(problems),
+                    missing,
+                    variation_id=variation,
+                    has_sp_effect_event=_has_sp_effect_event(anims)
+                    or _has_dummy_behavior(anims, variation, behaviors),
+                )
             resolutions[cache_key] = resolution
         return resolutions[cache_key]
 
@@ -860,18 +1362,31 @@ def run_skill_animation_exports(
                     variant=variant,
                     attack=attack,
                 )
-            rows.append(skill.rows[key])
+            row = skill.rows[key]
+            sheet_row = int(row["sheet_row"])
+            if hit.is_bullet and hit.spawned_bullet_ids:
+                bullet_ids_by_attack_key[(skill_id, sheet_row)].update(hit.spawned_bullet_ids)
+            hit_count_by_row[(skill_id, sheet_row)] = max(
+                hit_count_by_row.get((skill_id, sheet_row), 1), hit.hit_count
+            )
+            rows.append(row)
         return rows
 
     # Generic Ashes of War: the hits most mountable weapons get are the untyped rows; a
     # weapon type whose own majority differs gets typed rows. Weapons that differ from
-    # their type's choice are counted, since AoW rows cannot be keyed by weapon.
+    # their type's choice reuse an already-registered variant when identical, or receive
+    # a deterministic `override:...` variant recorded in aow_weapon_overrides.csv.
     aow_rows: list[dict[str, str]] = []
     coverage: list[dict[str, object]] = []
-    selected_content: dict[tuple[int, str], frozenset[tuple[int, int, int, int, int]]] = {}
+    weapon_overrides: list[dict[str, str]] = []
+    weapon_override_map: dict[tuple[int, int], str] = {}
+    selected_content: dict[tuple[int, str], frozenset[tuple[int, int, int, int, int, int]]] = {}
     for ash in aows:
         aow_id = int(ash["aow_id"])
         valid_types = set(filter(None, ash["valid_weapon_types"].split("|")))
+        art_row = sword_arts.get(aow_id)
+        art_type = int(art_row["swordArtsTypeNew"]) if art_row is not None else -1
+        is_bow_aow = bool(valid_types) and valid_types.issubset(BOW_WEAPON_TYPES)
         by_type: dict[str, Counter[_Resolution]] = defaultdict(Counter)
         weapons_by_resolution: dict[tuple[str, _Resolution], list[int]] = defaultdict(list)
         for weapon in weapons:
@@ -885,26 +1400,71 @@ def run_skill_animation_exports(
             max(overall, key=lambda item: (overall[item], -item.group))
             if overall else resolve(aow_id, None)
         )
+        registered_variants: dict[frozenset[tuple[int, int, int, int, int, int]], str] = {}
+        used_variant_labels: set[str] = {""}
         selected = register(aow_id, ash["name"], "", generic, "")
+        if selected:
+            registered_variants[generic.content] = ""
         typed: list[dict[str, str]] = []
+        choices_by_type: dict[str, _Resolution] = {}
         for type_name, counts in sorted(by_type.items()):
             choice = max(counts, key=lambda item: (counts[item], item.content == generic.content, -item.group))
-            for item in counts:
-                if item.content != choice.content:
-                    for weapon_id in weapons_by_resolution[(type_name, item)]:
-                        exclude(aow_id, weapon_id, "", "", "", "weapon_unlike_its_type_rows")
+            choices_by_type[type_name] = choice
             selected_content[(aow_id, type_name)] = choice.content
             if choice.content != generic.content:
-                typed += register(aow_id, ash["name"], type_name, choice, "")
+                type_rows = register(aow_id, ash["name"], type_name, choice, "")
+                typed += type_rows
+                if type_rows:
+                    registered_variants.setdefault(choice.content, type_name)
+                used_variant_labels.add(type_name)
+        for type_name, counts in sorted(by_type.items()):
+            choice = choices_by_type[type_name]
+            for item in sorted(counts, key=lambda res: (res.group, res.variation_id, res.tae_section)):
+                if item.content == choice.content:
+                    continue
+                if not item.hits:
+                    for weapon_id in weapons_by_resolution[(type_name, item)]:
+                        exclude(aow_id, weapon_id, "", "", "", "weapon_unlike_its_type_rows")
+                    continue
+                override_label = registered_variants.get(item.content)
+                if override_label is None:
+                    override_label = _mint_override_variant(
+                        item,
+                        used_variant_labels,
+                        weapon_section_route=aow_id in WEAPON_SECTION_ROUTES,
+                    )
+                    override_rows = register(aow_id, ash["name"], override_label, item, "")
+                    if not override_rows:
+                        for weapon_id in weapons_by_resolution[(type_name, item)]:
+                            exclude(aow_id, weapon_id, "", "", "", "weapon_unlike_its_type_rows")
+                        continue
+                    typed += override_rows
+                    registered_variants[item.content] = override_label
+                    used_variant_labels.add(override_label)
+                for weapon_id in weapons_by_resolution[(type_name, item)]:
+                    weapon_overrides.append(
+                        {
+                            "aow_id": str(aow_id),
+                            "weapon_id": str(weapon_id),
+                            "variant_weapon_type": override_label,
+                        }
+                    )
+                    weapon_override_map[(aow_id, weapon_id)] = override_label
         selected_content[(aow_id, "")] = generic.content
         aow_rows += selected + typed
         rows = selected + typed
         damaging = sum(row["is_damaging"] == "1" for row in rows)
+        if damaging:
+            status = "direct_damage"
+        elif rows or (not is_bow_aow and art_type != NO_SKILL_TYPE and generic.has_sp_effect_event):
+            status = "utility_only"
+        else:
+            status = "missing"
         coverage.append(
             {
                 "aow_id": aow_id,
                 "aow_name": ash["name"],
-                "status": "direct_damage" if damaging else "utility_only" if rows else "missing",
+                "status": status,
                 "standard_rows": len(rows),
                 "damaging_rows": damaging,
                 "lacking_fp_rows": sum(row["is_lacking_fp"] == "1" for row in rows),
@@ -917,6 +1477,7 @@ def run_skill_animation_exports(
 
     # Native skills get exact per-weapon rows wherever the AoW rows the core would select
     # for that weapon resolve differently (unique skills, variations, animation groups).
+    # Weapons already mapped in aow_weapon_overrides.csv reuse those rows without duplicating.
     native_rows: list[dict[str, str]] = []
     native_coverage: list[dict[str, object]] = []
     aow_names = {int(ash["aow_id"]): ash["name"] for ash in aows}
@@ -928,10 +1489,14 @@ def run_skill_animation_exports(
         # An unnamed native skill keeps an empty name rather than an invented one.
         name = weapon["native_skill_name"] or aow_names.get(skill_id, "")
         resolution = resolve(skill_id, weapon_id)
-        generic_content = selected_content.get(
-            (skill_id, weapon["weapon_type_name"]), selected_content.get((skill_id, ""))
-        )
-        is_generic = generic_content == resolution.content
+        override_variant = weapon_override_map.get((skill_id, weapon_id))
+        if override_variant is not None:
+            is_generic = True
+        else:
+            generic_content = selected_content.get(
+                (skill_id, weapon["weapon_type_name"]), selected_content.get((skill_id, ""))
+            )
+            is_generic = generic_content == resolution.content
         rows = [] if is_generic else register(skill_id, name, "", resolution, weapon_id)
         native_rows += [
             {
@@ -943,6 +1508,18 @@ def run_skill_animation_exports(
             for row in rows
         ]
         damaging = sum(row["is_damaging"] == "1" for row in rows)
+        native_art_row = sword_arts.get(skill_id)
+        native_art_type = int(native_art_row["swordArtsTypeNew"]) if native_art_row is not None else -1
+        if is_generic:
+            native_status = "generic_aow"
+        elif native_art_type == NO_SKILL_TYPE:
+            native_status = "missing"
+        elif damaging:
+            native_status = "direct_damage"
+        elif rows or resolution.has_sp_effect_event:
+            native_status = "utility_only"
+        else:
+            native_status = "missing"
         native_coverage.append(
             {
                 "weapon_id": weapon_id,
@@ -953,29 +1530,37 @@ def run_skill_animation_exports(
                 "anim_group": resolution.group,
                 "attack_rows": len(rows),
                 "damaging_rows": damaging,
-                "status": "generic_aow" if is_generic else
-                "direct_damage" if damaging else "utility_only" if rows else "missing",
+                "status": native_status,
             }
         )
 
     aow_rows.sort(key=lambda row: (int(row["aow_id"]), int(row["sheet_row"])))
     native_rows.sort(key=lambda row: (int(row["weapon_id"]), int(row["sheet_row"])))
+    weapon_overrides.sort(key=lambda row: (int(row["aow_id"]), int(row["weapon_id"])))
     write_csv(phase1_dir / "aow_attack_data.csv", list(AOW_ATTACK_FIELDS), aow_rows)
     write_csv(phase1_dir / "native_skill_attack_data.csv", list(NATIVE_SKILL_ATTACK_FIELDS), native_rows)
+    write_csv(phase1_dir / "aow_weapon_overrides.csv", list(WEAPON_OVERRIDE_FIELDS), weapon_overrides)
     if check_regulation:
         for file_name in ("aow_attack_data.csv", "native_skill_attack_data.csv"):
             verify_attack_rows_against_regulation(read_csv(phase1_dir / file_name), attacks, file_name)
     write_csv(phase1_dir / "aow_damage_coverage.csv", list(AOW_COVERAGE_FIELDS), coverage)
     write_csv(phase1_dir / "native_skill_damage_coverage.csv", list(NATIVE_COVERAGE_FIELDS), native_coverage)
 
+    try:
+        effect_names = load_param_name_map(witchybnd_path, "SpEffectParam")
+    except FileNotFoundError:
+        effect_names = {}
+
     build_aow_effect_graph(
         project_root=ROOT,
         phase1_dir=phase1_dir,
         regulation_bin_dir=regulation_bin_dir,
         paramdex_defs_dir=paramdex_defs_dir,
-        effect_names={},
-        persistent_roots=False,
+        effect_names=effect_names,
+        persistent_roots=True,
+        persistent_roots_path=persistent_roots_path,
         allow_absent_effects=True,
+        bullet_ids_by_attack_key=bullet_ids_by_attack_key,
     )
     effect_rows: dict[int, set[int]] = defaultdict(set)
     for effect in read_csv(phase1_dir / "aow_effect_data.csv"):
@@ -996,17 +1581,25 @@ def run_skill_animation_exports(
                     }
                 )
             buckets[(variant, (anim_id - SKILL_ANIM_BASE) // 100)].append(row)
-        if skill_id in WEAPON_SECTION_ROUTES:
+        fixed_routes = WEAPON_SECTION_ROUTES.get(skill_id) or SKILL_SECTION_ROUTES.get(skill_id)
+        if fixed_routes is not None:
             by_variant: dict[str, list[dict[str, str]]] = defaultdict(list)
             for (variant, *_), row in skill.rows.items():
                 by_variant[variant].append(row)
             for rows in by_variant.values():
-                routes += weapon_section_route_assignments(skill_id, skill.name, WEAPON_SECTION_ROUTES[skill_id], rows)
+                routes += weapon_section_route_assignments(
+                    skill_id, skill.name, fixed_routes, rows, hit_count_by_row=hit_count_by_row
+                )
             continue
         anims_in_section = section(skill.tae_section) or {}
+        skill_routes: list[dict[str, str | int]] = []
         for (_, group), rows in sorted(buckets.items()):
             anims = group_anims(anims_in_section, group)
-            routes += route_assignments(skill_id, skill.name, anims, rows, effect_rows[skill_id])
+            skill_routes += route_assignments(
+                skill_id, skill.name, anims, rows, effect_rows[skill_id], hit_count_by_row=hit_count_by_row
+            )
+        normalize_route_priorities(skill_routes)
+        routes += skill_routes
     routes.sort(key=lambda row: (int(row["aow_id"]), int(row["sheet_row"]), int(row["route_priority"])))
     write_csv(phase1_dir / "aow_route_assignments.csv", list(ROUTE_ASSIGNMENT_FIELDS), routes)
     lacking.sort(key=lambda row: (int(row["aow_id"]), int(row["sheet_row"])))
@@ -1031,7 +1624,7 @@ def run_skill_animation_exports(
         weapon["move_count"] = str(sum(bool(weapon[column]) for column in NORMAL_MOVE_ANIMS))
     write_csv(phase1_dir / "weapons.csv", list(weapons[0]), weapons)
     print(f"Wrote {len(aow_rows)} AoW and {len(native_rows)} native skill attack rows")
-    print(f"Wrote {len(routes)} route assignments and {len(unique_exclusions)} skill animation exclusions")
+    print(f"Wrote {len(weapon_overrides)} weapon overrides, {len(routes)} route assignments, and {len(unique_exclusions)} skill animation exclusions")
 
 
 def unpack_anibnd(anibnd: Path, witchybnd_path: Path, workdir: Path) -> Path:

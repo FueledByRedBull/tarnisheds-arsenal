@@ -38,7 +38,7 @@ arithmetic, tie order, and proof obligations.
 
 The current snapshot model is `aow-routes-effects-v9`; runtime results and caches
 use `aow-routes-effects-v9/exact-v3`. The bundled datasets are `vanilla-1.17.2-r2` and
-`convergence-3.0.3.0-r4`, written by extractor `phase1-python-v15-f32-shortest-floats`.
+`convergence-3.0.3.0-r5`, written by extractor `phase1-python-v15-f32-shortest-floats`.
 Every snapshot float is the shortest decimal that parses to the `f32` nearest the
 extracted value, so loaded coefficients are exactly those `f32` values.
 The loader rejects a manifest recording any other model or extractor version.
@@ -174,7 +174,7 @@ and its engine application still require verification.
 ## Convergence
 
 The **Convergence 3.0.3.0** profile is experimental and independent of Vanilla.
-The mod is built on game version 1.17.1. Its snapshot, `convergence-3.0.3.0-r4`, is
+The mod is built on game version 1.17.1. Its snapshot, `convergence-3.0.3.0-r5`, is
 extracted from the mod's own regulation. A version-bound reference checks weapon availability, base attack,
 requirements, raw scaling, affinities, base status, and the attack-element and
 correction-curve IDs each weapon uses. The pinned
@@ -189,7 +189,7 @@ in-game measurement.
 | Upgrades | One reinforcement path, `+0` through `+15`; a weapon counts as Somber when its first upgrade costs a Somber Smithing Stone, since the mod puts some Smithing Stone weapons on Somber upgrade types |
 | Scaling | Extended `S+`/`S++` grades; optional Scadutree Blessing, as in Vanilla |
 | Status | Fixed across stats and upgrades, as the data defines it |
-| AoW damage | **AoW First Hit** and **AoW Sequence** from the mod's skill animations; 93 of 122 Ashes of War resolve damage |
+| AoW damage | **AoW First Hit** and **AoW Sequence** from the mod's skill animations; 94 of 122 Ashes of War resolve damage (21 are utility-only and 7 have no skill-animation rows: No Skill plus 6 bow skills) |
 | Attack poise | Up to ten normal moves from the mod's animations: all ten on most weapons, fewer on bows, seals and staves, none on crossbows, greatbows and ballistae |
 | Ammunition AR | Unavailable: the regulation alone does not define it |
 | Class optimization / Compare / Paths / Affinity Watch | Available with a class; unavailable with Custom stats |
@@ -231,25 +231,32 @@ What the regulation shows, and how the profile uses it:
   IDs and cannot be reused. The
   [skill animation extractor](../tools/phase1/README.md#skill-animations) reads
   the mod's own files instead; the table above gives its coverage. Routes follow the
-  hks combo chains, and every hit counts once: a bullet attack repeated by a chain, a
-  timer or a volley counts once per animation. Hold loops and bow skills, which resolve
-  through the equipped arrow, stay unmodeled and are listed in
-  `skill_animation_exclusions.csv`. So do about 1,000 weapon and Ash pairs whose hits
-  differ from the rest of their weapon type, since Ash rows can only vary by type; they
-  use their type's hits.
-- **War Cry and Barbaric Roar** damage is the buffed heavy attacks the hks selects, as in
-  Vanilla. Routes start at the first heavy, and the attack-power buff itself is not applied.
+  hks combo chains, R1/R2 exits, charge cancels, and bounded one-loop hold routes.
+  Homing-phalanx volleys whose blades spawn independently without a shared hit list
+  count each blade (`hit_count`), while overlapping or timed bullet chains count once
+  per animation. Weapons whose AoW hits differ from their weapon type's majority keep
+  their exact hits through `aow_weapon_overrides.csv` instead of falling back to the
+  type's rows. Transferable persistent weapon buffs resolve from
+  [`aow_persistent_effect_roots_convergence.csv`](../tools/phase1/aow_persistent_effect_roots_convergence.csv),
+  with Chilling Mist and Poisonous Mist keeping the same overlapping-status exclusion as
+  Vanilla. Bow skills, which resolve
+  through the equipped arrow, and remaining unmatched events stay unmodeled and are
+  listed in `skill_animation_exclusions.csv`.
+- **War Cry, Barbaric Roar, and weapon-buffed heavies** score the buffed heavy attacks
+  the hks selects, as in Vanilla. Routes start at the first heavy, and self-buff
+  attack multipliers are not applied.
 - **Attack poise** is `saWeaponDamage` and each move's first contacts, read from the same
   animations. Weapon base poise now also counts toward skill hits' stance damage.
 - **Checking against Vanilla.** Vanilla's animation files sit in the game's encrypted
   archives, but [`compare_skill_animations.py`](../tools/phase1/compare_skill_animations.py)
   can run the extractor on Vanilla's regulation through the mod's animations and compare
   with the independent Vanilla workbook. 72 of 87 Ashes have identical damaging attacks
-  and 936 of 956 workbook attacks are found; the missing attacks that were traced by hand
-  are no longer reached by the mod's animations. 281 of 357 workbook routes have the same hits as a route here; the rest differ partly because the
-  workbook joins alternatives into one route. First-contact poise agrees for 97.9-99.9% of
-  weapons on each of the ten moves. That covers what the mod left unchanged, not the mod's
-  own new skills, and none of it is an in-game measurement.
+  and 941 of 956 workbook attacks are found; the missing attacks that were traced by hand
+  are no longer reached by the mod's animations. 300 of 359 workbook routes have the same
+  hits as a route here, and every workbook skill has at least one extracted route; the rest
+  differ partly because the workbook joins alternatives into one route. First-contact poise
+  agrees for 97.9-99.9% of weapons on each of the ten moves. That covers what the mod left
+  unchanged, not the mod's own new skills, and none of it is an in-game measurement.
 - **Ammunition.** Convergence bows list the same base attack for all five damage
   types, and each arrow's `AtkParam_Pc` row keeps only its own element. A bow-only
   AR would add damage the bow never deals, and combining bow and arrow needs the

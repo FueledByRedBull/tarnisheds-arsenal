@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 6,
+  "schemaVersion": 7,
   "modelVersion": "aow-routes-effects-v9",
   "extractorVersion": "phase1-python-v15-f32-shortest-floats",
   "runtimeFiles": [
@@ -7,6 +7,7 @@
     "aow_attack_data.csv",
     "aow_effect_data.csv",
     "aow_route_assignments.csv",
+    "aow_weapon_overrides.csv",
     "attack_element_correct.csv",
     "attack_element_correct_ext.csv",
     "calc_correct.csv",

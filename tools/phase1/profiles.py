@@ -165,6 +165,7 @@ class ProfileDefinition:
     # somber_reinforce_types when a reinforce type mixes Smithing and Somber weapons.
     somber_upgrade_material: int | None = None
     skill_animation_sources: SkillAnimationSources | None = None
+    persistent_roots_path: Path | None = None
 
     @property
     def regulation_path(self) -> Path:
@@ -283,9 +284,12 @@ PROFILES: Mapping[str, ProfileDefinition] = {
         weapon_reference_path=Path("data/reference/convergence-3.0.3.0-weapons.json"),
         # Revision 2 adds AoW damage and routes and names classes from the menu text; revision 3
         # adds weapon poise, buffed heavies, shield and timer-bullet hits, and Scadutree scaling;
-        # revision 4 takes Somber identity from the upgrade stones.
-        dataset_revision=4,
+        # revision 4 takes Somber identity from the upgrade stones; revision 5 adds weapon overrides,
+        # scoped bullet/effect links, SpEffect names, homing-phalanx hit counts, TAE 307/HKS/
+        # HeavySpecial/hold-loop routes, and Convergence persistent buff roots.
+        dataset_revision=5,
         class_catalog_from_regulation=True,
+        persistent_roots_path=Path("tools/phase1/aow_persistent_effect_roots_convergence.csv"),
         skill_animation_sources=SkillAnimationSources(
             anibnd=Path("data/raw/Conv/c0000.anibnd.dcx"),
             request_script=Path("data/raw/Conv/c0000.hks"),

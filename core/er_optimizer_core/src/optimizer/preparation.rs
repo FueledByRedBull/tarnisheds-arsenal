@@ -498,17 +498,18 @@ type AshTemplate<'a> = Vec<(
 
 /// Applicable Ashes, in table order, with the attack rows and handled routes each uses.
 /// Compatibility reads only whether the weapon can change Ashes, its affinity and its type
-/// keys; rows and routes read its type name (which also fixes forced two-handing) and the
-/// request's handling. One list per distinct key serves every matching weapon and thread.
+/// keys; rows and routes read its type name (which also fixes forced two-handing), any
+/// per-weapon variant override, and the request's handling. One list per distinct key
+/// serves every matching weapon and thread; non-overridden weapons share `None`.
 /// Routes are compiled only for Ashes the request can select by name. The flag marks rows
 /// with per-hit attack power, which no objective can score yet.
 pub(super) struct AshTemplates<'a> {
-    ashes: HashMap<(bool, &'a str, &'a str, &'a str), AshTemplate<'a>>,
-    native: HashMap<(u16, &'a str), OnceLock<NativeSkillRows<'a>>>,
+    ashes: HashMap<(bool, &'a str, &'a str, &'a str, Option<u32>), AshTemplate<'a>>,
+    native: HashMap<(u16, &'a str, Option<&'a str>), OnceLock<NativeSkillRows<'a>>>,
 }
 
-/// What a native skill resolves to for every weapon of one type that has no rows of its own,
-/// derived by whichever thread first needs it.
+/// What a native skill resolves to for every weapon of one type (and override variant) that
+/// has no rows of its own, derived by whichever thread first needs it.
 struct NativeSkillRows<'a> {
     attack_rows: Arc<[&'a AowAttackRow]>,
     aow: Option<&'a Aow>,
@@ -520,12 +521,17 @@ fn rows_have_unmodeled_attack_power(rows: &[&AowAttackRow], data: &GameData) -> 
         .any(|row| !row.is_lacking_fp && has_unmodeled_attack_power(row, data))
 }
 
-fn ash_template_key(weapon: &Weapon) -> (bool, &str, &str, &str) {
+fn ash_template_key<'a>(
+    weapon: &'a Weapon,
+    data: &GameData,
+) -> (bool, &'a str, &'a str, &'a str, Option<u32>) {
     (
         weapon.can_change_aow,
         weapon.affinity.as_str(),
         weapon.weapon_type_keys.as_str(),
         weapon.weapon_type_name.as_str(),
+        data.has_aow_weapon_override(weapon.weapon_id)
+            .then_some(weapon.weapon_id),
     )
 }
 
@@ -558,22 +564,35 @@ pub(super) fn ash_templates<'a>(
     should_continue: &mut dyn FnMut() -> bool,
 ) -> Result<AshTemplates<'a>, SearchError> {
     let mut representatives = HashMap::new();
+    let mut compat_representatives = HashMap::new();
     let mut native = HashMap::new();
     for weapon in weapons {
-        representatives
-            .entry(ash_template_key(weapon))
+        let template_key = ash_template_key(weapon, data);
+        representatives.entry(template_key).or_insert(weapon);
+        compat_representatives
+            .entry((
+                template_key.0,
+                template_key.1,
+                template_key.2,
+                template_key.3,
+            ))
             .or_insert(weapon);
         if let Some(skill_id) = weapon.native_skill_id
             && data.native_skill_attack_rows(weapon.weapon_id).is_empty()
         {
             native
-                .entry((skill_id, weapon.weapon_type_name.as_str()))
+                .entry((
+                    skill_id,
+                    weapon.weapon_type_name.as_str(),
+                    data.aow_weapon_override(skill_id, weapon.weapon_id),
+                ))
                 .or_insert_with(OnceLock::new);
         }
     }
-    // Compatibility per key, then rows and routes per distinct Ash and weapon type name.
-    let compatible: Vec<(_, &Weapon, Vec<&Aow>)> = par_map_cancellable(
-        representatives.into_iter().collect(),
+    // Compatibility per (can_change_aow, affinity, type_keys, type_name), then rows and
+    // routes per distinct (aow_id, type_name, override_variant).
+    let compatible: HashMap<_, Vec<&Aow>> = par_map_cancellable(
+        compat_representatives.into_iter().collect(),
         should_continue,
         |(key, weapon)| {
             let aows = data
@@ -581,21 +600,33 @@ pub(super) fn ash_templates<'a>(
                 .iter()
                 .filter(|aow| data.aow_compatible_with_weapon(aow, weapon))
                 .collect();
-            (key, weapon, aows)
+            (key, aows)
         },
-    )?;
+    )?
+    .into_iter()
+    .collect();
     let mut needed = HashMap::new();
-    for (_, weapon, aows) in &compatible {
+    for weapon in representatives.values().copied() {
+        let aows = &compatible[&(
+            weapon.can_change_aow,
+            weapon.affinity.as_str(),
+            weapon.weapon_type_keys.as_str(),
+            weapon.weapon_type_name.as_str(),
+        )];
         for aow in aows {
             needed
-                .entry((aow.aow_id, weapon.weapon_type_name.as_str()))
-                .or_insert((*aow, *weapon));
+                .entry((
+                    aow.aow_id,
+                    weapon.weapon_type_name.as_str(),
+                    data.aow_weapon_override(aow.aow_id, weapon.weapon_id),
+                ))
+                .or_insert((*aow, weapon));
         }
     }
     let selected: HashMap<_, _> = par_map_cancellable(
         needed.into_iter().collect(),
         should_continue,
-        |((aow_id, type_name), (aow, weapon))| {
+        |((aow_id, type_name, override_variant), (aow, weapon))| {
             let rows: Arc<[_]> = select_aow_attack_rows(aow_id, weapon, data).into();
             let selectable = request
                 .aow_name
@@ -606,20 +637,27 @@ pub(super) fn ash_templates<'a>(
                 Arc::new(LazyScalarRoutes::new(rows.clone(), two_handing))
             });
             let unmodeled = rows_have_unmodeled_attack_power(&rows, data);
-            ((aow_id, type_name), (rows, routes, unmodeled))
+            (
+                (aow_id, type_name, override_variant),
+                (rows, routes, unmodeled),
+            )
         },
     )?
     .into_iter()
     .collect();
-    let ashes = compatible
+    let ashes = representatives
         .into_iter()
-        .map(|(key, weapon, aows)| {
+        .map(|(key, weapon)| {
+            let aows = &compatible[&(key.0, key.1, key.2, key.3)];
             let template = aows
-                .into_iter()
+                .iter()
                 .map(|aow| {
-                    let (rows, routes, unmodeled) =
-                        &selected[&(aow.aow_id, weapon.weapon_type_name.as_str())];
-                    (aow, rows.clone(), routes.clone(), *unmodeled)
+                    let (rows, routes, unmodeled) = &selected[&(
+                        aow.aow_id,
+                        weapon.weapon_type_name.as_str(),
+                        data.aow_weapon_override(aow.aow_id, weapon.weapon_id),
+                    )];
+                    (*aow, rows.clone(), routes.clone(), *unmodeled)
                 })
                 .collect();
             (key, template)
@@ -670,7 +708,7 @@ pub(super) fn resolve_aow_choices_cached<'a>(
     }
     let template = templates
         .ashes
-        .get(&ash_template_key(weapon))
+        .get(&ash_template_key(weapon, data))
         .ok_or("weapon preparation has no Ash template")?;
     for (aow, rows, routes, unmodeled) in template {
         if let Some(choice) = native
@@ -772,7 +810,11 @@ fn native_skill_choice<'a>(
         exact_rows
     };
     let derive = || {
-        let attack_rows: Arc<[_]> = select_attack_rows(source_rows, weapon).into();
+        let attack_rows: Arc<[_]> = if exact_rows.is_empty() {
+            select_aow_attack_rows(native_skill_id, weapon, data).into()
+        } else {
+            select_attack_rows(exact_rows, weapon).into()
+        };
         NativeSkillRows {
             unmodeled: rows_have_unmodeled_attack_power(&attack_rows, data),
             aow: data.aows.iter().find(|aow| aow.aow_id == native_skill_id),
@@ -783,9 +825,11 @@ fn native_skill_choice<'a>(
     let rows = match templates
         .filter(|_| exact_rows.is_empty())
         .and_then(|templates| {
-            templates
-                .native
-                .get(&(native_skill_id, weapon.weapon_type_name.as_str()))
+            templates.native.get(&(
+                native_skill_id,
+                weapon.weapon_type_name.as_str(),
+                data.aow_weapon_override(native_skill_id, weapon.weapon_id),
+            ))
         }) {
         Some(shared) => shared.get_or_init(derive),
         None => {
@@ -816,7 +860,14 @@ pub(super) fn select_aow_attack_rows<'a>(
     weapon: &Weapon,
     data: &'a GameData,
 ) -> Vec<&'a AowAttackRow> {
-    select_attack_rows(data.aow_attack_rows(aow_id), weapon)
+    let rows = data.aow_attack_rows(aow_id);
+    if let Some(override_variant) = data.aow_weapon_override(aow_id, weapon.weapon_id) {
+        return rows
+            .iter()
+            .filter(|row| row.variant_weapon_type == override_variant)
+            .collect();
+    }
+    select_attack_rows(rows, weapon)
 }
 
 pub(super) fn select_attack_rows<'a>(
@@ -1397,4 +1448,419 @@ pub(super) fn count_distributions(
     }
     memo.insert((idx, remaining), total);
     total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        AttackElementCorrect, DataCapabilities, DataRules, DisplayPoiseDamage,
+        PhysicalAttackAttribute, ReinforceLevel, STANCE_MOVE_COUNT, StaminaCostMode,
+        StatusCorrectionFlags, StatusCurveIds,
+    };
+
+    fn make_weapon(weapon_id: u32, affinity: &str, native_skill_id: Option<u16>) -> Weapon {
+        Weapon {
+            weapon_id,
+            name: format!("Weapon {weapon_id}"),
+            affinity: affinity.into(),
+            native_skill_id,
+            native_skill_name: native_skill_id.map(|_| "Test Skill".into()),
+            weapon_type_id: 1,
+            weapon_type_name: "Straight Sword".into(),
+            weapon_type_keys: "straight_sword".into(),
+            weight: 1.0,
+            base_poise: 1.0,
+            critical_damage_percent: 100,
+            stamina_consumption_rate: 1.0,
+            move_count: 1,
+            one_handed_poise: DisplayPoiseDamage::default(),
+            two_handed_poise: DisplayPoiseDamage::default(),
+            one_handed_stance: [None; STANCE_MOVE_COUNT],
+            two_handed_stance: [None; STANCE_MOVE_COUNT],
+            physical_attributes: [
+                PhysicalAttackAttribute::Standard,
+                PhysicalAttackAttribute::Standard,
+            ],
+            base: [100.0, 0.0, 0.0, 0.0, 0.0],
+            scaling: [0.0; COMBAT_STAT_COUNT],
+            requirements: [0; COMBAT_STAT_COUNT],
+            reinforce_type: 0,
+            attack_element_correct_id: 0,
+            damage_curve_ids: [0; crate::model::DAMAGE_TYPE_COUNT],
+            status_curve_ids: StatusCurveIds {
+                poison: 0,
+                blood: 0,
+                sleep: 0,
+                madness: 0,
+            },
+            can_change_aow: true,
+            is_somber: false,
+            disable_two_hand_bonus: false,
+        }
+    }
+
+    fn make_row(aow_id: u16, sheet_row: u16, variant: &str) -> AowAttackRow {
+        AowAttackRow {
+            sheet_row,
+            aow_id,
+            aow_name: "Test Skill".into(),
+            raw_name: format!("Hit {sheet_row}"),
+            variant_weapon_type: variant.into(),
+            hit_order: 0,
+            is_lacking_fp: false,
+            atk_id: u32::from(sheet_row),
+            overwrite_attack_element_correct_id: None,
+            is_disable_both_hands_bonus: false,
+            is_add_base_atk: false,
+            is_arrow_attack: false,
+            is_bullet_attack: false,
+            is_throw_attack: false,
+            physical_attack_attribute: PhysicalAttackAttribute::Standard,
+            motion_values: [100.0, 0.0, 0.0, 0.0, 0.0],
+            attack_base: [0.0; crate::model::DAMAGE_TYPE_COUNT],
+            status_mv: 0.0,
+            weapon_buff_mv: 0.0,
+            poise_mv: 0.0,
+            poise_base: 0.0,
+            stamina_cost: 0.0,
+            stamina_cost_mode: StaminaCostMode::WeaponScaled,
+        }
+    }
+
+    fn make_data(weapons: Vec<Weapon>, overrides: Vec<((u16, u32), &str)>) -> GameData {
+        let aow = Aow {
+            aow_id: 200,
+            name: "Test Skill".into(),
+            bleed_buildup_add: 0.0,
+            frost_buildup_add: 0.0,
+            poison_buildup_add: 0.0,
+            scarlet_rot_buildup_add: 0.0,
+            valid_weapon_types: "straight_sword".into(),
+            valid_affinities: "Standard|Heavy".into(),
+            buff_attack_power: [0.0; crate::model::DAMAGE_TYPE_COUNT],
+            scaling_status_add: StatusBuildup::default(),
+            scaling_status_flags: StatusCorrectionFlags::default(),
+            persistent_weapon_status_add: StatusBuildup::default(),
+            persistent_on_hit_status_add: StatusBuildup::default(),
+            buff_activation_action_id: None,
+            buff_exact: OnceLock::new(),
+        };
+        let aow_weapon_overrides: HashMap<(u16, u32), String> = overrides
+            .iter()
+            .map(|&(key, variant)| (key, variant.into()))
+            .collect();
+        let aow_override_weapons: HashSet<u32> = overrides.iter().map(|&((_, id), _)| id).collect();
+        GameData {
+            dataset_version: "test".into(),
+            model_version: "test".into(),
+            profile_id: "test".into(),
+            profile_display_name: "Test".into(),
+            capabilities: DataCapabilities {
+                weapon_ar: true,
+                weapon_ar_for_ammunition: true,
+                class_budget: false,
+                status_buildup: false,
+                weapon_passives: false,
+                aow_compatibility: true,
+                aow_damage: true,
+                aow_routes: false,
+            },
+            rules: DataRules {
+                standard_max_upgrade: 25,
+                somber_max_upgrade: 10,
+                separate_upgrade_caps: true,
+                scadutree_scaling: false,
+                zero_attack_element_uses_weapon_scaling: false,
+                extended_scaling_grades: false,
+                status_buildup_scales: false,
+            },
+            weapons,
+            reinforce: vec![vec![Some(ReinforceLevel {
+                damage_mult: [1.0; crate::model::DAMAGE_TYPE_COUNT],
+                scaling_mult: [1.0; COMBAT_STAT_COUNT],
+                base_attack_mult: 1.0,
+            })]],
+            calc_correct: vec![Some(vec![Some(0.0); 149])],
+            calc_curve_meta: vec![None],
+            attack_element_correct: vec![(
+                0,
+                AttackElementCorrect {
+                    scales: [[false; crate::model::DAMAGE_TYPE_COUNT]; COMBAT_STAT_COUNT],
+                },
+            )],
+            attack_element_correct_ext: HashMap::new(),
+            aows: vec![aow],
+            aow_attack_rows: HashMap::from([(
+                200,
+                vec![
+                    make_row(200, 1, ""),
+                    make_row(200, 2, "Straight Sword"),
+                    make_row(200, 3, "Greatsword"),
+                ],
+            )]),
+            aow_weapon_overrides,
+            aow_override_weapons,
+            native_skill_attack_rows: HashMap::new(),
+            aow_route_assignments: HashMap::new(),
+            aow_effects: HashMap::new(),
+            weapon_passives: HashMap::new(),
+            weapon_passive_overlays: HashMap::new(),
+            starting_classes: Vec::new(),
+        }
+    }
+
+    fn base_request() -> OptimizeRequest {
+        OptimizeRequest {
+            class_name: crate::math::CUSTOM_STATS_CLASS_NAME.into(),
+            character_level: 1,
+            current_stats: Stats {
+                vig: 10,
+                mnd: 10,
+                end: 10,
+                str: 10,
+                dex: 10,
+                int: 10,
+                fai: 10,
+                arc: 10,
+            },
+            min_combat_stats: [0; COMBAT_STAT_COUNT],
+            locked_combat_stats: [None; COMBAT_STAT_COUNT],
+            standard_max_upgrade: 0,
+            somber_max_upgrade: 0,
+            exact_upgrade: true,
+            two_handing: false,
+            dlc_scaling: false,
+            scadutree_level: 0,
+            weapon_name: None,
+            affinity: None,
+            aow_name: None,
+            weapon_type_key: None,
+            somber_filter: SomberFilter::All,
+            filters: Vec::new(),
+            result_grouping: ResultGrouping::Automatic,
+            objective: OptimizeObjective::MaxAr,
+            top_k: 5,
+            requirements: SearchRequirements::default(),
+        }
+    }
+
+    #[test]
+    fn select_aow_attack_rows_honors_variant_and_explicit_generic_overrides() {
+        let normal = make_weapon(1, "Standard", None);
+        let gs_override = make_weapon(2, "Standard", None);
+        let generic_override = make_weapon(3, "Standard", None);
+        let data = make_data(
+            vec![
+                normal.clone(),
+                gs_override.clone(),
+                generic_override.clone(),
+            ],
+            vec![((200, 2), "Greatsword"), ((200, 3), "")],
+        );
+
+        let normal_rows: Vec<u16> = select_aow_attack_rows(200, &normal, &data)
+            .into_iter()
+            .map(|row| row.sheet_row)
+            .collect();
+        assert_eq!(normal_rows, vec![2]);
+
+        let gs_rows: Vec<u16> = select_aow_attack_rows(200, &gs_override, &data)
+            .into_iter()
+            .map(|row| row.sheet_row)
+            .collect();
+        assert_eq!(gs_rows, vec![3]);
+
+        // Explicit "" override must select untyped row 1 and must NOT fall through to Straight Sword row 2.
+        let generic_rows: Vec<u16> = select_aow_attack_rows(200, &generic_override, &data)
+            .into_iter()
+            .map(|row| row.sheet_row)
+            .collect();
+        assert_eq!(generic_rows, vec![1]);
+    }
+
+    #[test]
+    fn ash_templates_share_none_key_for_non_overridden_weapons_and_rows_by_variant() {
+        let normal_a = make_weapon(1, "Standard", None);
+        let normal_b = make_weapon(2, "Standard", None);
+        let override_std = make_weapon(3, "Standard", None);
+        let override_heavy = make_weapon(4, "Heavy", None);
+        let data = make_data(
+            vec![
+                normal_a.clone(),
+                normal_b.clone(),
+                override_std.clone(),
+                override_heavy.clone(),
+            ],
+            vec![((200, 3), "Greatsword"), ((200, 4), "Greatsword")],
+        );
+
+        assert_eq!(ash_template_key(&normal_a, &data).4, None);
+        assert_eq!(ash_template_key(&normal_b, &data).4, None);
+        assert_eq!(
+            ash_template_key(&normal_a, &data),
+            ash_template_key(&normal_b, &data)
+        );
+        assert_eq!(ash_template_key(&override_std, &data).4, Some(3));
+        assert_eq!(ash_template_key(&override_heavy, &data).4, Some(4));
+
+        let request = base_request();
+        let templates = ash_templates(data.weapons.iter(), &request, &data, &mut || true).unwrap();
+        let choices_std = resolve_aow_choices_cached(&override_std, &request, &data, &templates)
+            .unwrap()
+            .unwrap();
+        let choices_heavy =
+            resolve_aow_choices_cached(&override_heavy, &request, &data, &templates)
+                .unwrap()
+                .unwrap();
+        let std_choice = choices_std
+            .iter()
+            .find(|choice| choice.skill_id == Some(200))
+            .unwrap();
+        let heavy_choice = choices_heavy
+            .iter()
+            .find(|choice| choice.skill_id == Some(200))
+            .unwrap();
+        assert_eq!(std_choice.attack_rows[0].sheet_row, 3);
+        assert!(Arc::ptr_eq(
+            &std_choice.attack_rows,
+            &heavy_choice.attack_rows
+        ));
+    }
+
+    #[test]
+    fn native_skill_fallback_honors_aow_weapon_overrides() {
+        let weapon_default = make_weapon(1, "Standard", Some(200));
+        let weapon_gs = make_weapon(2, "Standard", Some(200));
+        let weapon_generic = make_weapon(3, "Standard", Some(200));
+        let data = make_data(
+            vec![
+                weapon_default.clone(),
+                weapon_gs.clone(),
+                weapon_generic.clone(),
+            ],
+            vec![((200, 2), "Greatsword"), ((200, 3), "")],
+        );
+
+        let request = base_request();
+        let templates = ash_templates(data.weapons.iter(), &request, &data, &mut || true).unwrap();
+        let (default_choice, _) = native_skill_choice(&weapon_default, &data, Some(&templates))
+            .expect("default native choice");
+        let (gs_choice, _) =
+            native_skill_choice(&weapon_gs, &data, Some(&templates)).expect("gs native choice");
+        let (generic_choice, _) = native_skill_choice(&weapon_generic, &data, Some(&templates))
+            .expect("generic native choice");
+
+        assert_eq!(
+            default_choice
+                .attack_rows
+                .iter()
+                .map(|r| r.sheet_row)
+                .collect::<Vec<_>>(),
+            vec![2]
+        );
+        assert_eq!(
+            gs_choice
+                .attack_rows
+                .iter()
+                .map(|r| r.sheet_row)
+                .collect::<Vec<_>>(),
+            vec![3]
+        );
+        assert_eq!(
+            generic_choice
+                .attack_rows
+                .iter()
+                .map(|r| r.sheet_row)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn ash_templates_isolate_overridden_weapons_with_identical_class_and_affinity() {
+        let weapon_gs = make_weapon(1, "Standard", None);
+        let weapon_generic = make_weapon(2, "Standard", None);
+        let weapon_other_ash = make_weapon(3, "Standard", None);
+        let mut data = make_data(
+            vec![
+                weapon_gs.clone(),
+                weapon_generic.clone(),
+                weapon_other_ash.clone(),
+            ],
+            vec![
+                ((200, 1), "Greatsword"),
+                ((200, 2), ""),
+                ((201, 3), "Greatsword"),
+            ],
+        );
+        let mut ash_201 = data.aows[0].clone();
+        ash_201.aow_id = 201;
+        ash_201.name = "Second Skill".into();
+        data.aows.push(ash_201);
+        data.aow_attack_rows.insert(
+            201,
+            vec![make_row(201, 10, ""), make_row(201, 11, "Greatsword")],
+        );
+
+        let request = base_request();
+        let templates = ash_templates(data.weapons.iter(), &request, &data, &mut || true).unwrap();
+        let row_for = |weapon_idx: usize, skill_id: u16| -> Vec<u16> {
+            resolve_aow_choices_cached(&data.weapons[weapon_idx], &request, &data, &templates)
+                .unwrap()
+                .unwrap()
+                .into_iter()
+                .find(|choice| choice.skill_id == Some(skill_id))
+                .expect("expected ash choice")
+                .attack_rows
+                .iter()
+                .map(|r| r.sheet_row)
+                .collect()
+        };
+
+        assert_eq!(row_for(0, 200), vec![3]);
+        assert_eq!(row_for(1, 200), vec![1]);
+        assert_eq!(row_for(2, 200), vec![2]);
+        assert_eq!(row_for(2, 201), vec![11]);
+    }
+
+    #[test]
+    fn native_skill_with_exact_rows_takes_precedence_over_transferable_override_without_duplicate()
+    {
+        let mut weapon = make_weapon(7, "Standard", Some(200));
+        weapon.can_change_aow = true;
+        let mut data = make_data(vec![weapon.clone()], vec![((200, 7), "Greatsword")]);
+        data.native_skill_attack_rows
+            .insert(7, vec![make_row(200, 99, "")]);
+
+        let request = base_request();
+        let templates = ash_templates(data.weapons.iter(), &request, &data, &mut || true).unwrap();
+        let (native_choice, _) =
+            native_skill_choice(&weapon, &data, Some(&templates)).expect("native choice");
+        assert_eq!(
+            native_choice
+                .attack_rows
+                .iter()
+                .map(|r| r.sheet_row)
+                .collect::<Vec<_>>(),
+            vec![99]
+        );
+
+        let choices = resolve_aow_choices_cached(&weapon, &request, &data, &templates)
+            .unwrap()
+            .unwrap();
+        let matching: Vec<_> = choices
+            .iter()
+            .filter(|choice| choice.skill_id == Some(200))
+            .collect();
+        assert_eq!(matching.len(), 1);
+        assert_eq!(
+            matching[0]
+                .attack_rows
+                .iter()
+                .map(|r| r.sheet_row)
+                .collect::<Vec<_>>(),
+            vec![99]
+        );
+    }
 }

@@ -7,18 +7,24 @@ from unittest.mock import patch
 from tools.phase1 import extract_skill_animations
 from tools.phase1.extract_skill_animations import (
     ROOT,
+    ARTS_INDEX_ANIM_GROUPS,
     ATTACK_BEHAVIOR_EVENT,
     BULLET_BEHAVIOR_EVENT,
+    PC_BEHAVIOR_EVENT,
     SP_EFFECT_EVENT,
     SkillHit,
     TaeEvent,
+    _mint_override_variant,
+    _Resolution,
     behavior_attacks,
+    behavior_attacks_with_bullets,
     behavior_param_id,
     build_attack_row,
     combo_routes,
     format_poise,
     is_lacking_fp_anim,
     move_poise,
+    normalize_route_priorities,
     parse_category_script,
     read_tae,
     resolve_behavior,
@@ -62,6 +68,23 @@ REQUEST_SCRIPT = """
             request = SWORDARTS_REQUEST_RIGHT_COMBO_1
         elseif env(GetSpEffectID, 100053) == TRUE then
             request = SWORDARTS_REQUEST_RIGHT_COMBO_2
+    if env(GetSpEffectID, 100054) == TRUE then
+        r1 = "W_SwordArtsOneShotComboEnd"
+    elseif env(GetSpEffectID, 100055) == TRUE then
+        r1 = "W_SwordArtsOneShotComboEnd_2"
+    end
+    if env(GetSpEffectID, 100050) == TRUE then
+        r2 = "W_SwordArtsOneShotComboEnd"
+    elseif env(GetSpEffectID, 100051) == TRUE then
+        r2 = "W_SwordArtsOneShotComboEnd_2"
+    end
+    if env(GetSpEffectID, 100285) == TRUE then
+        ExecEventAllBody("W_SwordArtsChargeCancelEarly")
+    elseif env(GetSpEffectID, 100286) == TRUE then
+        ExecEventAllBody("W_SwordArtsChargeCancelLate")
+    elseif env(GetSpEffectID, 100287) == TRUE then
+        ExecEventAllBody("W_SwordArtsOneShotComboEnd_2")
+    end
     elseif request == SWORDARTS_REQUEST_RIGHT_NORMAL then
         if IsAttackSwordArts(c_SwordArtsID) == FALSE then
             is_find_atk = FALSE
@@ -314,8 +337,12 @@ class CategoryScriptTests(unittest.TestCase):
         self.assertEqual(skill_anim_group(script, 3, idle_cat=3, wep_cat=24, weapon_id=60530000), 2)
         self.assertEqual(skill_anim_group(script, 3, idle_cat=0, wep_cat=23, weapon_id=10070000), 24)
         self.assertEqual(skill_anim_group(script, 3, idle_cat=2, wep_cat=25, weapon_id=10070000), 2)
-        # An index past the known animation groups has no group.
-        self.assertIsNone(skill_anim_group(script, 3, idle_cat=0, wep_cat=23, weapon_id=11130000))
+        # arts_idx 11 maps to group 1 (Ringed Finger / Velvet Sword of St. Trina).
+        self.assertEqual(ARTS_INDEX_ANIM_GROUPS[11], 1)
+        self.assertEqual(skill_anim_group(script, 3, idle_cat=0, wep_cat=23, weapon_id=11130000), 1)
+        # residentSpEffectId branches route Monk's Flamemace (2100) and Sleep Estoc (1879).
+        self.assertEqual(skill_anim_group(script, 208, idle_cat=0, wep_cat=33, resident_sp_effects=(2100,)), 2)
+        self.assertEqual(skill_anim_group(script, 9, idle_cat=0, wep_cat=27, resident_sp_effects=(1879,)), 1)
 
     def test_changed_script_fails_closed(self) -> None:
         with self.assertRaisesRegex(ValueError, "script changed"):
@@ -414,6 +441,199 @@ class CommandLineTests(unittest.TestCase):
             (raw / "regulation.bin").write_bytes(b"another regulation")
             with self.assertRaisesRegex(ValueError, "expects"):
                 self.run_main(str(raw / "copy"), "--raw-dir", str(raw))
+
+
+class Wave1CExtractorTests(unittest.TestCase):
+    def test_tae_307_parses_types_2_and_8_and_ignores_dodge_type_4(self) -> None:
+        data = tae_bytes(
+            {
+                35000: [(PC_BEHAVIOR_EVENT, 0.4, (0, 2, 400))],
+                40000: [
+                    (PC_BEHAVIOR_EVENT, 0.1, (0, 4, 504)),  # dodge i-frames -> ignored
+                    (PC_BEHAVIOR_EVENT, 0.7, (0, 8, 3085)),
+                    (67, 0.2, (100285,)),
+                    (302, 0.3, (1766,)),
+                    (331, 0.4, (-1, 865)),
+                ],
+            }
+        )
+        anims = read_tae(data, first_anim_id=0)
+        self.assertEqual([(e.event_type, e.values) for e in anims[35000]], [(307, (0, 2, 400))])
+        self.assertEqual(
+            [(e.event_type, e.values) for e in anims[40000]],
+            [(307, (0, 8, 3085)), (67, (100285,)), (302, (1766,)), (331, (-1, 865))],
+        )
+
+    def test_targeted_behavior_resolution_handles_prayerful_strike_and_swift_slash(self) -> None:
+        behaviors = {
+            400_000_002: {"refType": 0, "refId": 300_000_902, "stamina": 15},
+            700_000_072: {"refType": 1, "refId": 1, "stamina": 0},
+            700_000_073: {"refType": 0, "refId": 700_000_073, "stamina": 55},
+        }
+        bullets = {1: {"atkId_Bullet": 200_003_105, "HitBulletID": -1, "intervalCreateBulletId": -1}}
+        anims = {
+            40000: (TaeEvent(ATTACK_BEHAVIOR_EVENT, 1.0, (0, 2, 2), direction=1),),
+            40005: (
+                TaeEvent(ATTACK_BEHAVIOR_EVENT, 0.9, (0, 0, 6072)),
+                TaeEvent(ATTACK_BEHAVIOR_EVENT, 1.0, (0, 1, 6073)),
+            ),
+        }
+        hits, problems = skill_hits(anims, 0, behaviors, bullets)
+        self.assertEqual(problems, [])
+        self.assertEqual(
+            [(h.anim_id, h.behavior_id, h.attack_id) for h in hits],
+            [
+                (40000, 400_000_002, 300_000_902),
+                (40005, 700_000_072, 200_003_105),
+                (40005, 700_000_073, 700_000_073),
+            ],
+        )
+
+    def test_scoped_bullets_and_homing_phalanx_hit_count(self) -> None:
+        phalanx = {
+            "atkId_Bullet": 900,
+            "HitBulletID": 901,
+            "intervalCreateBulletId": -1,
+            "numShoot": 4,
+            "shootAngleInterval": 0.0,
+            "FollowType": 1,
+            "life": -1.0,
+            "homingAngle": 90.0,
+            "isUseSharedHitList": False,
+        }
+        hit_child = {**phalanx, "atkId_Bullet": 902, "HitBulletID": -1, "numShoot": 1, "FollowType": 0, "life": 0.5}
+        fan = {**phalanx, "atkId_Bullet": 903, "HitBulletID": -1, "shootAngleInterval": 15.0}
+        shared = {**phalanx, "atkId_Bullet": 904, "HitBulletID": -1, "isUseSharedHitList": True}
+        timed = {**phalanx, "atkId_Bullet": 905, "HitBulletID": -1, "life": 3.0}
+        bullets = {10: phalanx, 901: hit_child, 20: fan, 30: shared, 40: timed}
+
+        direct, _ = behavior_attacks_with_bullets({"refType": 0, "refId": 50}, bullets)
+        self.assertEqual(direct, [(50, False, frozenset(), 1)])
+
+        detailed, _ = behavior_attacks_with_bullets({"refType": 1, "refId": 10}, bullets)
+        self.assertEqual(
+            detailed,
+            [
+                (900, True, frozenset({10}), 4),
+                (902, True, frozenset({901}), 1),
+            ],
+        )
+        for bid in (20, 30, 40):
+            non_phalanx, _ = behavior_attacks_with_bullets({"refType": 1, "refId": bid}, bullets)
+            self.assertEqual(non_phalanx[0][3], 1)
+
+    def test_combo_sp_effects_charge_cancels_and_hold_loop_routes(self) -> None:
+        anims = {
+            40000: (TaeEvent(67, 0.5, (100285,)), TaeEvent(SP_EFFECT_EVENT, 0.8, (100286,))),
+            40001: (),
+            40002: (),
+        }
+        self.assertEqual(combo_routes(anims), [[40000], [40000, 40001], [40000, 40002]])
+
+        hold_anims = {
+            40050: (),
+            40051: (),
+            40052: (),
+            40060: (),
+            40062: (),
+            40070: (),
+        }
+        hold_rows = [
+            {"sheet_row": "1", "sequence_variant": "a040051", "hit_order": "1", "atk_id": "10", "is_damaging": "1"},
+            {"sheet_row": "2", "sequence_variant": "a040052", "hit_order": "1", "atk_id": "10", "is_damaging": "1"},
+            {"sheet_row": "3", "sequence_variant": "a040060", "hit_order": "1", "atk_id": "20", "is_damaging": "1"},
+            {"sheet_row": "4", "sequence_variant": "a040062", "hit_order": "1", "atk_id": "20", "is_damaging": "1"},
+            {"sheet_row": "5", "sequence_variant": "a040070", "hit_order": "1", "atk_id": "30", "is_damaging": "1"},
+        ]
+        hold_assignments = route_assignments(
+            200, "Wild Strikes", hold_anims, hold_rows, hit_count_by_row={(200, 1): 4}
+        )
+        labels = {row["route_id"]: row["route_label"] for row in hold_assignments}
+        self.assertEqual(labels["hold_loop_r1"], "Hold loop (1 loop) + R1 exit")
+        self.assertEqual(labels["hold_loop_r2"], "Hold loop (1 loop) + R2 exit")
+        self.assertEqual(labels["hold_loop"], "Hold loop (1 loop)")
+        self.assertNotIn("hold_loop_r1_62", labels)
+        self.assertTrue(all(row["hit_count"] == 4 for row in hold_assignments if row["sheet_row"] == 1))
+
+        rush_anims = {40000: (), 40003: (), 40004: ()}
+        rush_rows = [
+            {"sheet_row": "1", "sequence_variant": "a040000", "hit_order": "1", "atk_id": "1", "is_damaging": "1"},
+            {"sheet_row": "2", "sequence_variant": "a040003", "hit_order": "1", "atk_id": "2", "is_damaging": "1"},
+            {"sheet_row": "3", "sequence_variant": "a040004", "hit_order": "1", "atk_id": "3", "is_damaging": "1"},
+        ]
+        rush_labels = {row["route_id"]: row["route_label"] for row in route_assignments(1, "Charge", rush_anims, rush_rows)}
+        self.assertEqual(rush_labels["slots_00_03_04"], "Activation + Hold loop (1 loop) + Loop exit")
+        self.assertEqual(rush_labels["slots_00_04"], "Activation + Loop exit")
+
+    def test_override_variant_minting_is_deterministic_and_collision_safe(self) -> None:
+        res = _Resolution(tae_section=648, group=48, hits=(), problems=(), missing="", variation_id=3005)
+        self.assertEqual(_mint_override_variant(res, {""}), "override:48:3005")
+        self.assertEqual(_mint_override_variant(res, {"", "override:48:3005"}), "override:48:3005_2")
+        self.assertEqual(
+            _mint_override_variant(res, {""}, weapon_section_route=True),
+            "override:wep_648_3005",
+        )
+
+    def test_same_animation_bullet_dedup_merges_bullet_ids_and_max_hit_count(self) -> None:
+        behaviors = {
+            700_000_001: {"refType": 1, "refId": 100, "stamina": 0},
+            700_000_002: {"refType": 1, "refId": 200, "stamina": 0},
+        }
+        base_bullet = {
+            "atkId_Bullet": 600_000_501,
+            "HitBulletID": -1,
+            "intervalCreateBulletId": -1,
+            "numShoot": 1,
+            "shootAngleInterval": 0.0,
+            "FollowType": 0,
+            "life": 1.0,
+            "homingAngle": 0.0,
+            "isUseSharedHitList": False,
+        }
+        bullets = {
+            100: {**base_bullet, "numShoot": 2, "FollowType": 1, "life": -1.0, "homingAngle": 90.0},
+            200: {**base_bullet, "numShoot": 4, "FollowType": 1, "life": -1.0, "homingAngle": 90.0},
+        }
+        anims = {
+            40000: (
+                TaeEvent(BULLET_BEHAVIOR_EVENT, 0.1, (0, 0, 7001)),
+                TaeEvent(BULLET_BEHAVIOR_EVENT, 0.2, (0, 0, 7002)),
+            )
+        }
+        hits, problems = skill_hits(anims, 0, behaviors, bullets)
+        self.assertEqual(problems, [])
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].attack_id, 600_000_501)
+        self.assertEqual(hits[0].spawned_bullet_ids, frozenset({100, 200}))
+        self.assertEqual(hits[0].hit_count, 4)
+
+    def test_normalize_route_priorities_unifies_priorities_per_aow_route(self) -> None:
+        routes: list[dict[str, str | int]] = [
+            {"aow_id": 107, "route_id": "slots_00_10", "route_priority": 0, "action_order": 1},
+            {"aow_id": 107, "route_id": "slots_00_10", "route_priority": 0, "action_order": 2},
+            {"aow_id": 107, "route_id": "slots_00", "route_priority": 1, "action_order": 1},
+            {"aow_id": 107, "route_id": "slots_00", "route_priority": 0, "action_order": 1},
+            {"aow_id": 107, "route_id": "slots_10", "route_priority": 1, "action_order": 1},
+        ]
+        normalize_route_priorities(routes)
+        by_route = {str(row["route_id"]): set() for row in routes}
+        for row in routes:
+            by_route[str(row["route_id"])].add(row["route_priority"])
+        self.assertEqual(
+            by_route,
+            {"slots_00_10": {0}, "slots_00": {1}, "slots_10": {2}},
+        )
+
+    def test_resolution_content_distinguishes_hit_count(self) -> None:
+        hit_one = SkillHit(
+            anim_id=40000, hit_order=1, judge_id=1, behavior_id=10, attack_id=500, is_bullet=True, stamina=0, hit_count=1
+        )
+        hit_four = SkillHit(
+            anim_id=40000, hit_order=1, judge_id=1, behavior_id=10, attack_id=500, is_bullet=True, stamina=0, hit_count=4
+        )
+        res_one = _Resolution(tae_section=600, group=0, hits=(hit_one,), problems=(), missing="")
+        res_four = _Resolution(tae_section=600, group=0, hits=(hit_four,), problems=(), missing="")
+        self.assertNotEqual(res_one.content, res_four.content)
 
 
 if __name__ == "__main__":
