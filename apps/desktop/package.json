@@ -6,12 +6,14 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420",
     "build": "tsc && vite build",
+    "build:web": "node ./scripts/build-web.mjs",
     "test": "vitest run",
     "lint": "eslint . --max-warnings 0 && tsc -p tsconfig.tests.json && tsc -p tsconfig.scripts.json",
     "test:contracts": "node --test scripts/check-dto-contract.test.mjs scripts/lint-config.test.mjs scripts/native-responsiveness-metrics.test.mjs",
     "tauri": "tauri",
     "test:e2e": "node ./scripts/run-e2e.mjs",
-    "test:packaged": "node ./scripts/smoke-packaged.mjs"
+    "test:packaged": "node ./scripts/smoke-packaged.mjs",
+    "test:web": "node ./scripts/smoke-web.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

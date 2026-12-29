@@ -30,7 +30,7 @@
   }
 
   .query-strip {
-    padding: 10px 12px 8px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) 8px calc(12px + env(safe-area-inset-left, 0px));
     gap: 8px;
   }
 
@@ -91,7 +91,7 @@
 
   .center-workspace {
     overflow: visible;
-    padding: 10px 12px;
+    padding: 10px calc(12px + env(safe-area-inset-right, 0px)) 10px calc(12px + env(safe-area-inset-left, 0px));
   }
 
   .workspace-tabs {
@@ -107,6 +107,10 @@
   .workspace-tabs button {
     flex: 0 0 auto;
     white-space: nowrap;
+  }
+
+  .tab-pill {
+    height: 36px;
   }
 
   .workspace-panel {
@@ -133,11 +137,35 @@
     overflow: visible;
     border-left: 0;
     border-top: 1px solid var(--line);
-    padding: 14px 12px 24px;
+    padding: 14px calc(12px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
   }
 
   .inspector-actions {
     flex-wrap: wrap;
+  }
+
+  .popover-panel {
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+@media (max-width: 1199px), (pointer: coarse) {
+  button,
+  [role="tab"],
+  [role="radio"],
+  summary {
+    touch-action: manipulation;
+  }
+}
+
+@media (max-width: 1199px) and (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: max(16px, 1rem);
   }
 }
 

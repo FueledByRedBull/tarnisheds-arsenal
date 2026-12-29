@@ -6,6 +6,9 @@ edition = "2024"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[lints.rust]
+unsafe_code = "deny"
+
 [profile.release]
 opt-level = 3
 lto = true

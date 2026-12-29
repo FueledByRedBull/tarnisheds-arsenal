@@ -18,17 +18,30 @@ if (import.meta.env.PROD && import.meta.env.VITE_WASM_BACKEND !== "1") {
   window.addEventListener("keydown", blockBrowserReload, { capture: true });
 }
 
-// Adopt responsive web overrides after breakpointSheet so <= 1199px rules win the cascade.
-if (import.meta.env.VITE_WASM_BACKEND === "1") {
-  void import("./web-responsive.css?inline").then(({ default: css }) => {
-    const responsiveSheet = new CSSStyleSheet();
-    responsiveSheet.replaceSync(css);
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, responsiveSheet];
-  });
+function renderApp() {
+  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+    <React.StrictMode>
+      <AppErrorBoundary><App /></AppErrorBoundary>
+    </React.StrictMode>,
+  );
 }
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <AppErrorBoundary><App /></AppErrorBoundary>
-  </React.StrictMode>,
-);
+// Adopt responsive web overrides after breakpointSheet so <= 1199px rules win the cascade,
+// and finish adopting before the first render so narrow viewports never flash at desktop width.
+if (import.meta.env.VITE_WASM_BACKEND === "1") {
+  async function mount() {
+    try {
+      const { default: css } = await import("./web-responsive.css?inline");
+      const responsiveSheet = new CSSStyleSheet();
+      responsiveSheet.replaceSync(css);
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, responsiveSheet];
+    } catch (error) {
+      console.error("Failed to load responsive stylesheet:", error);
+    } finally {
+      renderApp();
+    }
+  }
+  void mount();
+} else {
+  renderApp();
+}

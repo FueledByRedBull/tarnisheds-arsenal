@@ -142,7 +142,7 @@ export function App() {
   const activeProfile = profiles.find((entry) => entry.profile.id === profileId) ?? null;
   const profileReady = catalogStatus === "ready";
   // Idle time after the first load measures the fonts the first search and tab visits would load.
-  useEffect(() => (profileReady && isTauri() ? warmFonts() : undefined), [profileReady]);
+  useEffect(() => (profileReady && (isTauri() || import.meta.env.VITE_WASM_BACKEND === "1") ? warmFonts() : undefined), [profileReady]);
   const modVersion = activeProfile?.profile.modVersion ?? null;
   // A mod profile stays experimental with AoW data: its skills are not measured in game.
   const limitedAowModel = modVersion !== null || (activeProfile && !aowModelSupported(activeProfile));
@@ -343,10 +343,10 @@ function WorkspaceTabs({ ready, classBudget }: { ready: boolean; classBudget: bo
       // Where the pill is drawn now, mid-slide included.
       const from = pill.getBoundingClientRect();
       const left = from.left - bar.getBoundingClientRect().left - bar.clientLeft;
+      pill.getAnimations().forEach((animation) => animation.cancel());
       pill.style.width = `${active.offsetWidth}px`;
       pill.style.transform = `translateX(${active.offsetLeft}px)`;
       if (slide && pointerInput.current && pillPlaced.current && from.width > 0 && !reducedMotion()) {
-        pill.getAnimations().forEach((animation) => animation.cancel());
         pill.animate(
           [{ transform: `translateX(${left}px) scaleX(${from.width / active.offsetWidth})` }, { transform: `translateX(${active.offsetLeft}px)` }],
           { duration: 200, easing: EASE_OUT },

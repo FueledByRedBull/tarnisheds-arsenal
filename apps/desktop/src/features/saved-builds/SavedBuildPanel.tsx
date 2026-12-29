@@ -49,6 +49,7 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
   const [renameDraft, setRenameDraft] = useState<{ id: string; name: string } | null>(null);
   const renameInput = useRef<HTMLInputElement>(null);
   const [copied, setCopied] = useState(false);
+  const [shareFallback, setShareFallback] = useState<string | null>(null);
   const panel = useRef<HTMLDetailsElement>(null);
   // Backup and recovery scans every stored record, so it mounts once the library is first opened.
   const [opened, setOpened] = useState(false);
@@ -67,6 +68,7 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
     const next = readLibrary();
     setLibrary(next);
     setSelectedId(current => next.entries.some(entry => entry.id === current) ? current : next.entries[0]?.id ?? "");
+    setShareFallback(null);
   }
 
   useEffect(() => () => migrationController.current?.abort(), []);
@@ -102,6 +104,7 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
       cancelMigration();
       setSelectedId(preset.id);
       setRenameDraft(null);
+      setShareFallback(null);
       if (!replacing) setName(null);
       refresh();
       pushNotice({ scope: "global", tone: "success", message: `${replacing ? "Updated" : "Saved"} ${preset.name}.${resultsStale ? " Inputs only; rerun search for current results." : ""}` });
@@ -145,6 +148,7 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
       }
       const migrated = saveBuildPreset({ ...verified, dataVersion });
       setSelectedId(migrated.id);
+      setShareFallback(null);
       refresh();
       pushNotice({ scope: "global", tone: migration.repairs.length ? "warning" : "success",
         message: `Migrated ${migrated.name} and verified its saved configurations on current data.${migration.repairs.length ? ` Adjusted to the current game data: ${repairSummary(migration.repairs)}.` : ""}` });
@@ -170,6 +174,7 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
       const renamed = renameBuildPreset(renameDraft.id, renameDraft.name);
       cancelMigration();
       setRenameDraft(null);
+      setShareFallback(null);
       refresh();
       pushNotice({ scope: "global", tone: "success", message: `Renamed to ${renamed.name}.` });
     } catch (error) {
@@ -189,6 +194,7 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
       cancelMigration();
       setSelectedId("");
       setDeleteArmedId(null);
+      setShareFallback(null);
       refresh();
       pushNotice({ scope: "global", tone: "success", message: `Deleted ${deletedName}.` });
     } catch (error) {
@@ -204,6 +210,7 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
       setSelectedId(id);
       setDeleteArmedId(null);
       setRenameDraft(null);
+      setShareFallback(null);
     } catch (error) {
       setError(errorMessage(error));
     }
@@ -212,12 +219,16 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
   async function copyCurrent() {
     const preset = selectedPreset;
     if (!preset) return;
-    try {
-      await navigator.clipboard.writeText(shareTextForPreset(preset));
+    const text = shareTextForPreset(preset);
+    const ok = await copyPresetShareText(text);
+    if (ok) {
       // Confirmed on the button itself, where the player is looking (and to screen readers).
+      setShareFallback(null);
       setCopied(true);
-    } catch {
-      setError("Could not copy to the clipboard. Check clipboard permission, then retry or use Export instead.");
+    } else {
+      setCopied(false);
+      setShareFallback(text);
+      setError("Could not copy to the clipboard. Copy the share text below, or use Export instead.");
     }
   }
 
@@ -225,7 +236,10 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
     const preset = selectedPreset;
     if (!preset) return;
     downloadPresetJson(preset);
-    pushNotice({ scope: "global", tone: "success", message: `Exported ${preset.name} as a JSON file to your Downloads folder.` });
+    const message = import.meta.env.VITE_WASM_BACKEND === "1"
+      ? `Exported ${preset.name} as a JSON file.`
+      : `Exported ${preset.name} as a JSON file to your Downloads folder.`;
+    pushNotice({ scope: "global", tone: "success", message });
   }
 
   async function importCurrent() {
@@ -235,6 +249,7 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
       cancelMigration();
       setSelectedId(preset.id);
       setRenameDraft(null);
+      setShareFallback(null);
       setImportText("");
       setReplaceImport(false);
       setImportDataMode("stale");
@@ -354,6 +369,9 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
         </button>
         <span className="sr-only" role="status">{copied ? "Copied share text." : ""}</span>
       </div>
+      {shareFallback !== null ? (
+        <ShareTextFallback text={shareFallback} onDismiss={() => setShareFallback(null)} />
+      ) : null}
       {renameDraft && selectedPreset?.id === renameDraft.id ? (
         <form className="saved-build-rename" onSubmit={(event) => { event.preventDefault(); renameCurrent(); }}
           onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setRenameDraft(null); } }}>
@@ -407,6 +425,40 @@ export const SavedBuildPanel = memo(function SavedBuildPanel({ selected }: { sel
     </details>
   );
 });
+
+export async function copyPresetShareText(
+  shareText: string,
+  clipboard: { writeText: (text: string) => Promise<void> } | undefined =
+    typeof navigator === "undefined" ? undefined : navigator.clipboard,
+): Promise<boolean> {
+  if (!clipboard || typeof clipboard.writeText !== "function") return false;
+  try {
+    await clipboard.writeText(shareText);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function ShareTextFallback({ text, onDismiss }: { text: string; onDismiss: () => void }) {
+  return (
+    <div className="report-preview saved-build-share-fallback">
+      <p>Clipboard access is unavailable. Select and copy the share text below:</p>
+      <label>
+        Share text
+        <textarea
+          readOnly
+          rows={3}
+          value={text}
+          onFocus={(event) => event.currentTarget.select()}
+        />
+      </label>
+      <div className="inspector-actions">
+        <button type="button" onClick={onDismiss}>Dismiss</button>
+      </div>
+    </div>
+  );
+}
 
 function readLibrary(): { entries: SavedBuildIndexEntryV1[]; error: string | null } {
   try {

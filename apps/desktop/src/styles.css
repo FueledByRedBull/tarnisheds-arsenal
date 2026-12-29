@@ -86,6 +86,7 @@ body {
   margin: 0;
   min-width: 1200px; /* the window minimum in tauri.conf.json */
   min-height: 100vh;
+  min-height: 100dvh;
   overflow: hidden;
   background: var(--surface-canvas);
 }
@@ -270,6 +271,7 @@ input[type="number"],
   display: grid;
   gap: 2px;
   max-height: min(340px, calc(100vh - 260px));
+  max-height: min(340px, calc(100dvh - 260px));
   margin: 0;
   padding: 0;
   overflow: auto;
@@ -421,6 +423,7 @@ button {
   display: grid;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   position: relative;
   isolation: isolate;
   grid-template-columns: minmax(0, 1fr) clamp(300px, 23vw, 372px);
@@ -1708,6 +1711,24 @@ textarea {
 }
 
 .saved-build-rename .inspector-actions button {
+  min-height: 30px;
+  padding: 0 10px;
+  color: var(--text-strong);
+}
+
+.saved-build-share-fallback {
+  margin-bottom: 12px;
+}
+
+.saved-build-share-fallback textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.saved-build-share-fallback .inspector-actions {
+  gap: 6px;
+}
+
+.saved-build-share-fallback .inspector-actions button {
   min-height: 30px;
   padding: 0 10px;
   color: var(--text-strong);
@@ -3357,6 +3378,7 @@ textarea:hover {
   min-width: 240px;
   max-width: min(560px, calc(100vw - 16px));
   max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
   margin: 0;
   padding: 0;
   overflow: visible;

@@ -2,6 +2,7 @@
 
 interface ImportMetaEnv {
   readonly VITE_WASM_BACKEND?: string;
+  readonly VITE_WASM_BENCH?: string;
 }
 
 interface ImportMeta {
@@ -22,6 +23,7 @@ declare module "*er_optimizer_wasm.js" {
 
   export function init_engine(): void;
   export function get_profiles(): string;
+  export function get_data_manifest(profileId: string): string;
   export function get_catalog(profileId: string): string;
   export function get_weapon_profile(requestJson: string): string;
   export function compatible_aow_names_for_affinity(requestJson: string): string;

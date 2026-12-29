@@ -1,4 +1,11 @@
-import init, {
+import init, * as wasmModule from "../wasm-pkg/er_optimizer_wasm.js";
+import { errorMessage } from "./format";
+
+type WasmModuleWithManifest = typeof wasmModule & {
+  get_data_manifest?: (profileId: string) => string;
+};
+
+const {
   ar_bleed_frontier,
   build_upgrade_series,
   compatible_aow_names_for_affinity,
@@ -10,14 +17,14 @@ import init, {
   run_path_preview,
   run_search,
   solve_build,
-} from "../wasm-pkg/er_optimizer_wasm.js";
-import { errorMessage } from "./format";
+} = wasmModule;
 
 export type RpcMethod =
   | "get_profiles"
   | "get_catalog"
   | "get_weapon_profile"
   | "compatible_aow_names_for_affinity"
+  | "get_data_manifest"
   | "solve_build"
   | "build_upgrade_series"
   | "ar_bleed_frontier";
@@ -57,6 +64,13 @@ function dispatchRpc(method: RpcMethod, payloadJson?: string, profileId?: string
       return get_weapon_profile(payloadJson ?? "{}");
     case "compatible_aow_names_for_affinity":
       return compatible_aow_names_for_affinity(payloadJson ?? "{}");
+    case "get_data_manifest": {
+      const fn = (wasmModule as WasmModuleWithManifest).get_data_manifest;
+      if (typeof fn !== "function") {
+        throw new Error("WASM engine is missing get_data_manifest; rebuild the web bundle.");
+      }
+      return fn(profileId ?? "");
+    }
     case "solve_build":
       return solve_build(payloadJson ?? "{}");
     case "build_upgrade_series":

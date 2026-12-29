@@ -72,7 +72,13 @@ export const api = {
   ): Promise<SolvedBuildDto | null> => {
     if (signal?.aborted) throw cancelledError();
     const request = { base, weaponName, affinity, aowName } satisfies SolveBuildRequestDto;
-    if (!isTauri()) return call("solve_build", { request });
+    if (!isTauri()) {
+      if (import.meta.env.VITE_WASM_BACKEND === "1") {
+        const { wasmInvoke } = await import("./wasm-backend");
+        return wasmInvoke("solve_build", { request }, signal);
+      }
+      return call("solve_build", { request });
+    }
     const finished = await analysisQueue(() => call("start_solve_build", { request }), signal);
     if (finished.kind !== "solve_build") throw new Error("Unexpected native calculation result.");
     return finished.result;
@@ -84,7 +90,13 @@ export const api = {
   ): Promise<ArBleedFrontierPointDto[]> => {
     if (signal?.aborted) throw cancelledError();
     const request = { base, solved } satisfies ArBleedFrontierRequestDto;
-    if (!isTauri()) return call("ar_bleed_frontier", { request });
+    if (!isTauri()) {
+      if (import.meta.env.VITE_WASM_BACKEND === "1") {
+        const { wasmInvoke } = await import("./wasm-backend");
+        return wasmInvoke("ar_bleed_frontier", { request }, signal);
+      }
+      return call("ar_bleed_frontier", { request });
+    }
     const finished = await analysisQueue(() => call("start_ar_bleed_frontier", { request }), signal);
     if (finished.kind !== "ar_bleed_frontier") throw new Error("Unexpected native calculation result.");
     return finished.frontier;
@@ -97,7 +109,13 @@ export const api = {
   ): Promise<UpgradePointDto[]> => {
     if (signal?.aborted) throw cancelledError();
     const request = { base, solved, maxUpgrade } satisfies UpgradeSeriesRequestDto;
-    if (!isTauri()) return call("build_upgrade_series", { request });
+    if (!isTauri()) {
+      if (import.meta.env.VITE_WASM_BACKEND === "1") {
+        const { wasmInvoke } = await import("./wasm-backend");
+        return wasmInvoke("build_upgrade_series", { request }, signal);
+      }
+      return call("build_upgrade_series", { request });
+    }
     const finished = await analysisQueue(() => call("start_upgrade_series", { request }), signal);
     if (finished.kind !== "upgrade_series") throw new Error("Unexpected native calculation result.");
     return finished.points;

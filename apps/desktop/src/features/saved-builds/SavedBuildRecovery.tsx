@@ -92,6 +92,9 @@ export function SavedBuildRecovery({ onChanged, revision }: { onChanged: () => v
   return <details className="saved-build-recovery disclosure" open={inspection?.needsRecovery || undefined}>
     <summary>Backup and recovery{inspection?.needsRecovery ? ": attention needed" : ""}</summary>
     <p>Back up every readable build across profiles. Restoring keeps existing builds and gives each imported build a new ID.</p>
+    {import.meta.env.VITE_WASM_BACKEND === "1" ? (
+      <p>Browser builds stay in this browser&apos;s storage. Use Export all builds and Restore build backup to move them between browser and desktop.</p>
+    ) : null}
     {checking ? <p role="status">Checking saved builds...</p> : null}
     {inspection ? <>
       <p>{inspection.presets.length} readable builds · {inspection.orphanCount} unlisted builds · {inspection.issues.length} storage issues</p>

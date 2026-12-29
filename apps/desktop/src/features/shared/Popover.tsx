@@ -45,11 +45,21 @@ export function Popover({
   useEffect(() => {
     const element = panel.current;
     if (!element) return;
+    let frame = 0;
     // Anchor before the panel paints, then keep it inside the window once its size is known.
     const anchorBelow = () => {
       const anchor = button.current?.getBoundingClientRect();
       if (!anchor) return null;
-      element.style.left = `${Math.max(EDGE, anchor.left)}px`;
+      const computed = getComputedStyle(element);
+      const cssWidth = parseFloat(computed.width);
+      const cssMaxWidth = parseFloat(computed.maxWidth);
+      const cssMinWidth = parseFloat(computed.minWidth);
+      const fallbackWidth = Number.isFinite(cssMinWidth) ? cssMinWidth : 240;
+      const estimatedWidth = Number.isFinite(cssWidth)
+        ? (Number.isFinite(cssMaxWidth) ? Math.min(cssWidth, cssMaxWidth) : cssWidth)
+        : (Number.isFinite(cssMaxWidth) ? cssMaxWidth : fallbackWidth);
+      const maxLeft = Math.max(EDGE, window.innerWidth - EDGE - estimatedWidth);
+      element.style.left = `${Math.min(Math.max(EDGE, anchor.left), maxLeft)}px`;
       element.style.top = `${anchor.bottom + GAP}px`;
       return anchor;
     };
@@ -62,12 +72,25 @@ export function Popover({
       if (Math.max(EDGE, anchor.left) + width > window.innerWidth - EDGE) {
         element.style.left = `${Math.max(EDGE, window.innerWidth - EDGE - width)}px`;
       }
-      if (anchor.bottom + GAP + height > window.innerHeight - EDGE && anchor.top - GAP - height >= EDGE) {
-        element.style.top = `${anchor.top - GAP - height}px`;
+      if (anchor.bottom + GAP + height > window.innerHeight - EDGE) {
+        const top = anchor.top - GAP - height >= EDGE
+          ? anchor.top - GAP - height
+          : Math.max(EDGE, window.innerHeight - EDGE - height);
+        element.style.top = `${top}px`;
       }
     };
     const onBeforeToggle = (event: Event) => {
-      if ((event as ToggleEvent).newState === "open") anchorBelow();
+      if ((event as ToggleEvent).newState !== "open") {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        return;
+      }
+      anchorBelow();
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (element.matches(":popover-open")) place();
+      });
     };
     const onToggle = (event: Event) => {
       if ((event as ToggleEvent).newState !== "open") return;
@@ -81,6 +104,7 @@ export function Popover({
     element.addEventListener("toggle", onToggle);
     window.addEventListener("resize", onResize);
     return () => {
+      cancelAnimationFrame(frame);
       element.removeEventListener("beforetoggle", onBeforeToggle);
       element.removeEventListener("toggle", onToggle);
       window.removeEventListener("resize", onResize);

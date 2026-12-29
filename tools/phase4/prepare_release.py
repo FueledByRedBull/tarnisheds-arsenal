@@ -29,6 +29,7 @@ def version_updates(root: Path, version: str) -> dict[Path, str]:
         updates[path] = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     for directory, packages in (
         ("apps/desktop/src-tauri", ("tarnisheds-arsenal-desktop", "er_optimizer_core")),
+        ("core/er_optimizer_wasm", ("er_optimizer_wasm", "er_optimizer_core")),
         ("core/er_optimizer_core", ("er_optimizer_core",)),
     ):
         for filename, names in (("Cargo.toml", packages[:1]), ("Cargo.lock", packages)):

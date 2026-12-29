@@ -1,5 +1,6 @@
 import wasmUrl from "../wasm-pkg/er_optimizer_wasm_bg.wasm?url";
 import { errorMessage } from "./format";
+import { cancelledError } from "./native-jobs";
 import type {
   AffinityWatchFinishedDto,
   AffinityWatchProgressDto,
@@ -172,7 +173,7 @@ function ensureWorkerReady(slot: WorkerSlot): Promise<Worker> {
   return readyPromise;
 }
 
-function resetAndRespawnWorker(slot: WorkerSlot): void {
+function terminateWorker(slot: WorkerSlot): void {
   slot.generation += 1;
   rejectPendingRpcs(slot, "WASM worker was terminated.");
   if (slot.worker) {
@@ -180,10 +181,116 @@ function resetAndRespawnWorker(slot: WorkerSlot): void {
     slot.worker = null;
   }
   slot.ready = null;
-  // Respawn asynchronously using the already-compiled WebAssembly.Module so the next job is instant.
-  void ensureWorkerReady(slot).catch(() => {
-    // Initialization failure will surface cleanly when the next request awaits ensureWorkerReady.
-  });
+}
+
+type AnalysisRpcMethod = "solve_build" | "build_upgrade_series" | "ar_bleed_frontier";
+
+const ANALYSIS_POOL_CONCURRENCY = 2;
+
+interface AnalysisPoolSlot {
+  workerSlot: WorkerSlot;
+  busy: boolean;
+  activeTask: QueuedAnalysisTask | null;
+}
+
+interface QueuedAnalysisTask {
+  method: AnalysisRpcMethod;
+  payloadJson: string;
+  signal?: AbortSignal;
+  settled: boolean;
+  slot: AnalysisPoolSlot | null;
+  resolve: (value: unknown) => void;
+  reject: (error: unknown) => void;
+  onAbort: () => void;
+}
+
+function createAnalysisPool(concurrency: number) {
+  const slots: AnalysisPoolSlot[] = Array.from({ length: concurrency }, () => ({
+    workerSlot: createWorkerSlot(),
+    busy: false,
+    activeTask: null,
+  }));
+  const queue: QueuedAnalysisTask[] = [];
+
+  const drain = () => {
+    while (queue.length > 0) {
+      const slot = slots.find((candidate) => !candidate.busy);
+      if (!slot) return;
+      const task = queue.shift()!;
+      if (task.settled) continue;
+      if (task.signal?.aborted) {
+        task.settled = true;
+        task.signal.removeEventListener("abort", task.onAbort);
+        task.reject(cancelledError());
+        continue;
+      }
+
+      slot.busy = true;
+      slot.activeTask = task;
+      task.slot = slot;
+
+      void callRpc(slot.workerSlot, task.method, { payloadJson: task.payloadJson }).then(
+        (result) => {
+          if (task.settled) return;
+          task.settled = true;
+          task.signal?.removeEventListener("abort", task.onAbort);
+          slot.activeTask = null;
+          slot.busy = false;
+          task.resolve(result);
+          drain();
+        },
+        (error: unknown) => {
+          if (task.settled) return;
+          task.settled = true;
+          task.signal?.removeEventListener("abort", task.onAbort);
+          slot.activeTask = null;
+          slot.busy = false;
+          task.reject(error);
+          drain();
+        },
+      );
+    }
+  };
+
+  return {
+    run<T>(method: AnalysisRpcMethod, payloadJson: string, signal?: AbortSignal): Promise<T> {
+      if (signal?.aborted) {
+        return Promise.reject(cancelledError());
+      }
+      return new Promise<T>((resolve, reject) => {
+        const task: QueuedAnalysisTask = {
+          method,
+          payloadJson,
+          signal,
+          settled: false,
+          slot: null,
+          resolve: (value) => resolve(value as T),
+          reject,
+          onAbort: () => {
+            if (task.settled) return;
+            task.settled = true;
+            signal?.removeEventListener("abort", task.onAbort);
+            if (task.slot) {
+              const busySlot = task.slot;
+              task.slot = null;
+              busySlot.activeTask = null;
+              busySlot.busy = false;
+              terminateWorker(busySlot.workerSlot);
+              reject(cancelledError());
+              drain();
+              return;
+            }
+            const index = queue.indexOf(task);
+            if (index !== -1) queue.splice(index, 1);
+            reject(cancelledError());
+          },
+        };
+        signal?.addEventListener("abort", task.onAbort, { once: true });
+        queue.push(task);
+        drain();
+      });
+    },
+  };
 }
 
 async function callRpc<T>(
@@ -326,7 +433,7 @@ function createManagedJobQueue<
     cancel(jobId: string): boolean {
       if (!active || active.jobId !== jobId || active.finished !== null) return false;
       finalize(jobId, emptyResult(jobId, true, null));
-      resetAndRespawnWorker(slot);
+      terminateWorker(slot);
       return true;
     },
 
@@ -357,8 +464,11 @@ function createManagedJobQueue<
   };
 }
 
-// Dedicated worker for metadata & inspector analysis so Rankings search never blocks or cancels it.
-const analysisSlot = createWorkerSlot();
+// Dedicated fast worker for metadata RPCs so heavy analysis never blocks or terminates it.
+const metadataSlot = createWorkerSlot();
+
+// Bounded 2-slot terminable pool for heavy single-shot analysis RPCs.
+const analysisPool = createAnalysisPool(ANALYSIS_POOL_CONCURRENCY);
 
 // Independent terminable worker queues matching runtime-invariants.md.
 // Paths and Affinity Watch spawn lazily on first use.
@@ -387,43 +497,45 @@ function jobIdArg(args?: Record<string, unknown>): string {
   return typeof args?.jobId === "string" ? args.jobId : "";
 }
 
-export async function wasmInvoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+export async function wasmInvoke<T>(
+  command: string,
+  args?: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<T> {
   switch (command) {
     case "get_profiles": {
       const start = performance.now();
-      const result = await callRpc<T>(analysisSlot, "get_profiles");
+      const result = await callRpc<T>(metadataSlot, "get_profiles");
       if (firstProfilesMs === null) firstProfilesMs = performance.now() - start;
       return result;
     }
     case "get_catalog": {
       const profileId = typeof args?.profileId === "string" ? args.profileId : "vanilla";
       const start = performance.now();
-      const result = await callRpc<T>(analysisSlot, "get_catalog", { profileId });
+      const result = await callRpc<T>(metadataSlot, "get_catalog", { profileId });
       if (firstCatalogMs[profileId] === undefined) {
         firstCatalogMs[profileId] = performance.now() - start;
       }
       return result;
     }
+    case "get_data_manifest": {
+      const profileId = typeof args?.profileId === "string" ? args.profileId : "vanilla";
+      return callRpc<T>(metadataSlot, "get_data_manifest", { profileId });
+    }
     case "get_weapon_profile":
-      return callRpc<T>(analysisSlot, "get_weapon_profile", {
+      return callRpc<T>(metadataSlot, "get_weapon_profile", {
         payloadJson: JSON.stringify(args?.request ?? {}),
       });
     case "compatible_aow_names_for_affinity":
-      return callRpc<T>(analysisSlot, "compatible_aow_names_for_affinity", {
+      return callRpc<T>(metadataSlot, "compatible_aow_names_for_affinity", {
         payloadJson: JSON.stringify(args?.request ?? {}),
       });
     case "solve_build":
-      return callRpc<T>(analysisSlot, "solve_build", {
-        payloadJson: JSON.stringify(args?.request ?? {}),
-      });
+      return analysisPool.run<T>("solve_build", JSON.stringify(args?.request ?? {}), signal);
     case "build_upgrade_series":
-      return callRpc<T>(analysisSlot, "build_upgrade_series", {
-        payloadJson: JSON.stringify(args?.request ?? {}),
-      });
+      return analysisPool.run<T>("build_upgrade_series", JSON.stringify(args?.request ?? {}), signal);
     case "ar_bleed_frontier":
-      return callRpc<T>(analysisSlot, "ar_bleed_frontier", {
-        payloadJson: JSON.stringify(args?.request ?? {}),
-      });
+      return analysisPool.run<T>("ar_bleed_frontier", JSON.stringify(args?.request ?? {}), signal);
     case "start_search":
       return searchQueue.start(JSON.stringify(args?.request ?? {}), {
         checked: 0,
@@ -439,7 +551,7 @@ export async function wasmInvoke<T>(command: string, args?: Record<string, unkno
     case "start_path_preview": {
       const payload = args?.request as StartPathPreviewRequestDto | undefined;
       const requests = payload?.requests ?? [];
-      const total = Math.max(requests.reduce((sum, req) => sum + req.levelsAhead + 1, 0), 1);
+      const total = Math.max(requests.reduce((sum, req) => sum + req.levelsAhead + 1, 0) + 1, 1);
       const first = requests[0];
       return pathQueue.start(JSON.stringify(payload ?? { requests: [] }), {
         checked: 0,
@@ -487,7 +599,7 @@ if (import.meta.env.VITE_WASM_BENCH === "1") {
   const bench: ErWasmBench = {
     async ready() {
       await compileWasmModule();
-      await ensureWorkerReady(analysisSlot);
+      await ensureWorkerReady(metadataSlot);
       if (firstCatalogMs.vanilla === undefined) {
         await wasmInvoke<CatalogDto>("get_catalog", { profileId: "vanilla" });
       }
