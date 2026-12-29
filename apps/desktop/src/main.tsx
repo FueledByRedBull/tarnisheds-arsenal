@@ -1,5 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+// Self-hosted Inter Variable (wght + opsz) loads before styles.css so optical metrics and
+// weights resolve cleanly under both the desktop Tauri CSP and browser builds.
+import "@fontsource-variable/inter/standard.css";
 // The base stylesheet loads first, so stylesheets imported by components come after it.
 import "./styles.css";
 import breakpoints from "./breakpoints.css?inline";

@@ -1,11 +1,39 @@
 // One formatter: constructing it per call cost ~5 ms per 50 rendered rows.
 const wholeNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+const groupedDecimal = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
+const groupedDecimal1 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
 export function compactNumber(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) {
     return "-";
   }
   return wholeNumber.format(value);
+}
+
+/**
+ * Grouped number with up to one decimal place: "7,842.1", "6,968", "684.6", "700", "665".
+ * Rounds to the tenth first so values like -0.04 read as unsigned "0".
+ */
+export function metricNumber(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return "-";
+  }
+  const rounded = Number(value.toFixed(1));
+  if (rounded === 0) return "0";
+  return groupedDecimal.format(rounded);
+}
+
+/**
+ * Grouped number with exactly one decimal place: "7,842.1", "6,968.0", "7,079.9".
+ * Rounds to the tenth first so values like -0.01 read as unsigned "0.0".
+ */
+export function metricDecimal1(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return "-";
+  }
+  const rounded = Number(value.toFixed(1));
+  if (rounded === 0) return "0.0";
+  return groupedDecimal1.format(rounded);
 }
 
 /**

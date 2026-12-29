@@ -1,5 +1,5 @@
 import { ChevronRight, Pause, Play } from "lucide-react";
-import { memo, useEffect, useEffectEvent, useId, useMemo, useState } from "react";
+import { memo, type RefObject, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { analysisStatus } from "../../lib/analysis-status";
 import { AnalysisFailure, AnalysisProgress, PreviousRunLabel } from "../shared/AnalysisProgress";
@@ -7,6 +7,7 @@ import { chartX, chartY, contiguousMetricSegments, niceTicks, paddedMetricDomain
 import { PATH_RUN, useAnalysisRun, useBuiltRequest } from "../../lib/hooks";
 import { statLine } from "../../lib/combat-stats";
 import { fixed1, signed1 as signed } from "../../lib/format";
+import { glidePill } from "../../lib/motion";
 import { objectiveLabel, objectiveUnit } from "../../lib/objectives";
 import { clampHorizon, respecChanges, stableSignature } from "../../lib/session";
 import { useDesktopStore } from "../../lib/state";
@@ -23,6 +24,29 @@ const PATH_LANES = { selected: "Selected", compare: "Compare" } as const;
 type LaneId = keyof typeof PATH_LANES;
 const laneLabel = (path: PathPreviewDto) => PATH_LANES[path.title as LaneId];
 const PATH_MODE_NAMES: Record<PathModeId, string> = { no_respec: "No respec", optimum_envelope: "Best per level" };
+
+function useSegmentPill(
+  groupRef: RefObject<HTMLDivElement | null>,
+  pillRef: RefObject<HTMLSpanElement | null>,
+  activeKey: string,
+) {
+  const placed = useRef({ placed: false });
+  useEffect(() => {
+    const group = groupRef.current;
+    const pill = pillRef.current;
+    if (!group || !pill) return;
+    const place = (animateMove: boolean) => {
+      glidePill(group, pill, 'button[aria-pressed="true"]', placed.current, animateMove);
+    };
+    const frame = requestAnimationFrame(() => place(true));
+    const observer = new ResizeObserver(() => place(false));
+    observer.observe(group);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [activeKey, groupRef, pillRef]);
+}
 
 export function PathsView() {
   const catalog = useDesktopStore((state) => state.catalog);
@@ -49,6 +73,9 @@ export function PathsView() {
   const pathProgress = useDesktopStore((state) => state.pathProgress);
   const pushNotice = useDesktopStore((state) => state.pushNotice);
   const pathTraceRequested = useDesktopStore((state) => state.pathTraceRequested);
+  const modeGroupRef = useRef<HTMLDivElement>(null);
+  const modePillRef = useRef<HTMLSpanElement>(null);
+  useSegmentPill(modeGroupRef, modePillRef, `${pathMode}:${resultsStale}`);
   const base = useBuiltRequest(catalog, request, lockedStatMode);
   // The field shows the horizon a run will use: the stored one, limited to the levels left.
   const horizonCap = clampHorizon(request, Number.POSITIVE_INFINITY);
@@ -115,7 +142,8 @@ export function PathsView() {
             : <span id="paths-requires-selection">Requires selected result</span>}
         </WorkspaceHeading>
         <div className="header-controls">
-          <div className="segmented" role="group" aria-label="Path mode">
+          <div className="segmented" ref={modeGroupRef} role="group" aria-label="Path mode">
+            <span className="segment-pill" ref={modePillRef} aria-hidden="true" />
             <button type="button" className={pathMode === "no_respec" ? "active" : ""} aria-pressed={pathMode === "no_respec"} title="One stat point per level, never moved" onClick={() => setPathMode("no_respec")}>No respec</button>
             <button type="button" className={pathMode === "optimum_envelope" ? "active" : ""} aria-pressed={pathMode === "optimum_envelope"} title="The best build at each level, respecs allowed" onClick={() => setPathMode("optimum_envelope")}>Best per level</button>
           </div>
@@ -194,7 +222,10 @@ function LevelPlanList({ paths, objective, mode, request }: {
 }) {
   const [laneId, setLaneId] = useState<string>("selected");
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
+  const laneGroupRef = useRef<HTMLDivElement>(null);
+  const lanePillRef = useRef<HTMLSpanElement>(null);
   const path = paths.find((candidate) => candidate.title === laneId) ?? paths[0];
+  useSegmentPill(laneGroupRef, lanePillRef, `${path.title}:${paths.length}`);
   const plan = useMemo(() => levelPlan(path), [path]);
   const startRespec = useMemo(() => respecChanges(path.solved, request), [path, request]);
   const headingId = useId();
@@ -216,7 +247,8 @@ function LevelPlanList({ paths, objective, mode, request }: {
       <div className="level-plan-head">
         <h2 id={headingId}>Level-up plan</h2>
         {paths.length > 1 ? (
-          <div className="segmented plan-lane-switch" role="group" aria-label="Plan for">
+          <div className="segmented plan-lane-switch" ref={laneGroupRef} role="group" aria-label="Plan for">
+            <span className="segment-pill" ref={lanePillRef} aria-hidden="true" />
             {paths.map((candidate) => (
               <button type="button" key={candidate.title} className={candidate === path ? "active" : ""} aria-pressed={candidate === path}
                 onClick={() => setLaneId(candidate.title)}>{laneLabel(candidate)}</button>

@@ -14,7 +14,8 @@ mechanic coverage and special cases live in the [model reference](../model-refer
 | --- | --- | --- |
 | React + Zustand desktop | Build session, workspace selection, stale results, saved inputs | [`apps/desktop/src`](../../apps/desktop/src) |
 | Native command layer | DTO validation, profile selection, worker ownership, progress and cancellation | [`apps/desktop/src-tauri/src`](../../apps/desktop/src-tauri/src) |
-| Rust optimizer | Prepare legal candidates, optimize stats, rank and materialize results | [`core/er_optimizer_core/src/optimizer.rs`](../../core/er_optimizer_core/src/optimizer.rs) |
+| Rust optimizer | Prepare legal candidates, optimize stats, rank and materialize results | [`core/er_optimizer_core/src/optimizer.rs`](../../core/er_optimizer_core/src/optimizer.rs) and [`optimizer/`](../../core/er_optimizer_core/src/optimizer) (`cache`, `counting`, `coupled`, `dominance`, `exact_dp`, `materialize`, `objective`, `preparation`, `progress`, `ranking`, `types`, `work_unit`) |
+| Search index | Profile-owned weapon, Ash, and compiled route lookup tables | [`core/er_optimizer_core/src/search_index.rs`](../../core/er_optimizer_core/src/search_index.rs) |
 | Calculation model | Exact formulas, scaling, skill routes, status and display projection | [`core/er_optimizer_core/src/math`](../../core/er_optimizer_core/src/math) |
 | Snapshot loader | Validate the manifest and load one complete profile | [`core/er_optimizer_core/src/data.rs`](../../core/er_optimizer_core/src/data.rs) |
 | Extraction and validation | Produce runtime snapshots from local inputs and check their contracts | [`tools/phase1`](../../tools/phase1), [`tools/phase4`](../../tools/phase4) |

@@ -467,7 +467,15 @@ try {
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
-  await assertNoHorizontalOverflow(page, "390x844");
+  await assertNoHorizontalOverflow(page, "390x844 (collapsed)");
+
+  // Expand the collapsible mobile query drawer before exercising coverage and More options popovers.
+  const mobileQueryToggle = page.locator(".mobile-query-toggle");
+  if ((await mobileQueryToggle.isVisible()) && (await mobileQueryToggle.getAttribute("aria-expanded")) === "false") {
+    await mobileQueryToggle.click();
+    await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))));
+    await assertNoHorizontalOverflow(page, "390x844 (expanded)");
+  }
 
   // Open coverage popover on Convergence and confirm it stays within the mobile viewport.
   await page.locator(".coverage-token").click();

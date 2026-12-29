@@ -1,7 +1,7 @@
 {
   "name": "tarnisheds-arsenal-desktop",
   "private": true,
-  "version": "0.27.0",
+  "version": "0.28.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420",
@@ -16,6 +16,7 @@
     "test:web": "node ./scripts/smoke-web.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^6.0.1",
     "@tauri-apps/api": "^2.13.0",
     "lucide-react": "^1.77.0",
     "react": "^19.3.1",

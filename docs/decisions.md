@@ -116,3 +116,20 @@ backend does not support.
 **Reason.** Zero-dependency Lean 4 builds quickly in CI and works natively on
 Windows developer machines, while Ubuntu-only Kani checks the actual Rust
 arithmetic and DP helper code without blocking Windows development.
+
+## Self-hosted Inter Variable for UI copy and numerals
+
+**Decision.** `apps/desktop/` bundles `@fontsource-variable/inter/standard.css`
+(`wght` and `opsz` axes, OFL-1.1) locally via Vite and uses `"Inter Variable"` as
+the primary UI font stack, keeping `Sitka Display` / `Georgia` for display titles.
+
+**Alternatives.** Keeping `Bahnschrift` or relying purely on OS system fonts
+(`Segoe UI Variable Text` / `-apple-system`), which shift vertical glyph metrics
+across platforms (`Bahnschrift` rides ~2 px high inside centered capsule pills on
+Windows); or loading Inter from an external CDN, which violates the desktop's
+`default-src 'self'` CSP and breaks offline use.
+
+**Reason.** Bundled Inter Variable gives consistent optical vertical centering
+inside compact pills and inputs, open-aperture digits (`cv02`, `cv03`, `cv04`,
+`cv11`) alongside tabular numerals, and zero external network requests across
+both Windows desktop and browser builds.

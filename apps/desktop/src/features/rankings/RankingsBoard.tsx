@@ -1,10 +1,10 @@
-import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Download, Info, LockKeyhole, Pin, RefreshCcw } from "lucide-react";
-import { memo, ReactNode, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Download, Info, LockKeyhole, MoreHorizontal, Pin, RefreshCcw, SlidersHorizontal, Sparkles, TrendingUp } from "lucide-react";
+import { memo, ReactNode, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { downloadText, rankingsCsvFilename, rankingsToCsv } from "../../lib/csv";
 import { activeMinimumCount, hasCombatStatLocks } from "../../lib/combat-stats";
-import { compactNumber, errorMessage, fixed1 } from "../../lib/format";
+import { errorMessage, fixed1, metricDecimal1, metricNumber } from "../../lib/format";
 import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel } from "../../lib/objectives";
-import { buildOptimizeRequest, CUSTOM_STATS_CLASS, rowFingerprint, upgradeCapPatch, usesFixedStats } from "../../lib/session";
+import { buildOptimizeRequest, classLabel, CUSTOM_STATS_CLASS, derivedLevel, rowFingerprint, upgradeCapPatch, usesFixedStats } from "../../lib/session";
 import { WORKSPACE_LOCK_REASON_ID, workspaceLockReason } from "../../lib/workspace-lock";
 import { resetWeaponFiltersPatch } from "../query-strip/QueryEditors";
 import { EASE_OUT, reducedMotion, settleRanking } from "../../lib/motion";
@@ -48,6 +48,13 @@ export function RankingsBoard() {
   const deferredSelected = useDeferredValue(liveSelected);
   const selected = rows === liveRows ? liveSelected : deferredSelected;
   const selectRow = useDesktopStore((state) => state.selectRow);
+  const setMobileInspectorOpen = useDesktopStore((state) => state.setMobileInspectorOpen);
+  const handleSelectRow = useCallback((row: SolvedBuildDto) => {
+    selectRow(row);
+    if (typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches) {
+      setMobileInspectorOpen(true);
+    }
+  }, [selectRow, setMobileInspectorOpen]);
   const compareBench = useDesktopStore((state) => state.compareBench);
   const toggleCompareBench = useDesktopStore((state) => state.toggleCompareBench);
   const catalog = useLoadedCatalog();
@@ -57,6 +64,7 @@ export function RankingsBoard() {
   const isSearching = useDesktopStore((state) => state.isSearching);
   const searchGeneration = useDesktopStore((state) => state.searchGeneration);
   const resultsStale = useDesktopStore((state) => state.resultsStale);
+  const rowsSetups = useDesktopStore((state) => state.rowsSetups);
   const pushNotice = useDesktopStore((state) => state.pushNotice);
   const setError = useDesktopStore((state) => state.setError);
   // The board stays rendered while another workspace is shown (App.tsx), so it follows that here,
@@ -69,8 +77,11 @@ export function RankingsBoard() {
   const setExporting = useDesktopStore((state) => state.setExporting);
   const exportController = useRef<AbortController | null>(null);
   const [exportProgress, setExportProgress] = useState<SearchProgressDto | null>(null);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const mobileExportTitleId = useId();
   const exportCache = useRef<{ signature: string; rows: SolvedBuildDto[] } | null>(null);
   const [sort, setSort] = useState<{ key: RankSortKey; reverse: boolean }>({ key: "rank", reverse: false });
+  const [showIdenticalStats, setShowIdenticalStats] = useState(false);
   const stanceColumn = useDesktopStore((state) => state.stanceColumn);
   const setStanceColumn = useDesktopStore((state) => state.setStanceColumn);
   const chooseStanceColumn = (key: string) => {
@@ -94,9 +105,37 @@ export function RankingsBoard() {
   const ariaSort = (key: RankSortKey) => sort.key !== key ? undefined
     : (key === "rank") !== sort.reverse ? "ascending" as const : "descending" as const;
   // A column that would read "Unavailable" on every row says so once, in the header, instead.
-  const skillColumn = rows.length === 0 || rows.some((row) => hasAowDamage(row, aowSupported));
-  const gridClass = `${objective !== "max_ar" ? "with-score" : ""} ${skillColumn ? "" : "no-skill"} ${stanceColumn ? "with-stance" : ""}`;
+  // In AoW Sequence mode the objective column already shows the full sequence damage.
+  const hideDuplicateSkillColumn = objective === "aow_full_sequence";
+  const skillColumn = !hideDuplicateSkillColumn && (rows.length === 0 || rows.some((row) => hasAowDamage(row, aowSupported)));
+  const isFirstRun = rows.length === 0 && !searched && !isSearching;
+  const allRowsShareStats = rows.length > 1 && rows.every((r) =>
+    r.stats.strStat === rows[0].stats.strStat
+    && r.stats.dex === rows[0].stats.dex
+    && r.stats.intStat === rows[0].stats.intStat
+    && r.stats.fai === rows[0].stats.fai
+    && r.stats.arc === rows[0].stats.arc);
+  const sharedStats = allRowsShareStats && rows.length > 1 ? rows[0].stats : null;
+  const hideStatColumns = sharedStats !== null && !showIdenticalStats;
+  const suppressNewBadges = Boolean(rankBaseline && rankBaseline.objective !== objective);
+  const gridClass = [
+    objective !== "max_ar" ? "with-score" : "",
+    skillColumn ? "" : "no-skill",
+    stanceColumn ? "with-stance" : "",
+    hideStatColumns ? "compact-stats" : "",
+  ].filter(Boolean).join(" ");
   const { separateUpgradeCaps, scadutreeScaling: scadutreeAvailable, extendedScalingGrades } = catalog.dataManifest.rules;
+  const fixedStats = usesFixedStats(catalog, request.className);
+  const currentLevel = derivedLevel(catalog, request);
+  const firstRunContext = `${fixedStats ? "Custom stats" : classLabel(catalog, request.className)} · ${fixedStats ? `Total ${currentLevel}` : `Lv ${currentLevel}`} · ${objectiveLabel(objective)} · ${separateUpgradeCaps ? `${request.exactUpgrade ? "Exact" : "Up to"} +${request.standardMaxUpgrade}/+${request.somberMaxUpgrade}` : `${request.exactUpgrade ? "Exact" : "Up to"} +${request.standardMaxUpgrade}`}`;
+  const sortButtonText = sort.key === "rank"
+    ? rows.length > 1
+      ? sort.reverse ? `Rank #${rows.length} → #1` : `Rank #1 → #${rows.length}`
+      : sort.reverse ? "Lowest first" : "Best first"
+    : sort.reverse ? "Lowest first" : "Highest first";
+  const sortButtonLabel = sort.key === "rank"
+    ? `${sortButtonText} · ${sort.reverse ? "Show best rank first" : "Show lowest rank first"}`
+    : `${sortButtonText} · ${sort.reverse ? "Show highest first" : "Show lowest first"}`;
   const lockReason = workspaceLockReason({
     classBudget: catalog.dataManifest.capabilities.classBudget,
     customStats: request.className === CUSTOM_STATS_CLASS,
@@ -357,28 +396,37 @@ export function RankingsBoard() {
       <div className="workspace-header">
         <div>
           <div className="workspace-title-row">
-            <h1>Rankings</h1>
-            <Popover
-              label="Column guide"
-              trigger={<><Info size={13} aria-hidden="true" />Column guide</>}
-              triggerLabel="Column guide"
-              triggerClassName="help-trigger"
-              panelClassName="editor-panel column-guide-panel"
-            >
-              <dl className="editor-body column-guide">
-                {COLUMN_GUIDE.map(([key, term, definition]) => (
-                  <div key={key}><dt>{term}</dt><dd id={guideId(key)}>{definition}</dd></div>
-                ))}
-              </dl>
-            </Popover>
+            <h1 className="rankings-title-heading">Rankings</h1>
+            {isFirstRun ? null : (
+              <Popover
+                label="Column guide"
+                trigger={<><Info size={13} aria-hidden="true" />Column guide</>}
+                triggerLabel="Column guide"
+                triggerClassName="help-trigger"
+                panelClassName="editor-panel column-guide-panel"
+              >
+                <dl className="editor-body column-guide">
+                  {COLUMN_GUIDE.map(([key, term, definition]) => (
+                    <div key={key}><dt>{term}</dt><dd id={guideId(key)}>{definition}</dd></div>
+                  ))}
+                </dl>
+              </Popover>
+            )}
           </div>
-          {rows.length ? <span>{rows.length} ranked {rows.length === 1 ? "row" : "rows"}</span> : null}
+          {rows.length ? (
+            <div className="rankings-meta-line">
+              <span>{rows.length} ranked rows</span>
+              {rowsSetups !== null && !resultsStale ? (
+                <small className="rows-scored-meta">{rowsSetups.toLocaleString()} scored</small>
+              ) : null}
+            </div>
+          ) : null}
           {isSearching ? <small id="export-search-hint">Export CSV is available when the search finishes.</small> : null}
-          {skillColumn ? null : <small>Skill damage isn't modeled for these results.</small>}
+          {!hideDuplicateSkillColumn && !skillColumn ? <small>Skill damage isn't modeled for these results.</small> : null}
           {lockReason ? <small className="workspace-lock-reason" id={WORKSPACE_LOCK_REASON_ID}>{lockReason}</small> : null}
         </div>
-        <div className="result-scroll-actions">
-          <label className="stance-column-picker">
+        {isFirstRun ? null : <div className="result-scroll-actions">
+          <label className="stance-column-picker rankings-desktop-utility">
             Stance column
             <select
               value={stanceColumn ? stanceMoveKey(stanceColumn) : ""}
@@ -395,15 +443,69 @@ export function RankingsBoard() {
             type="button"
             className="reverse-order-button"
             title="Reverse the current order; click again to restore it"
+            aria-label={sortButtonLabel}
             aria-pressed={sort.reverse}
             onClick={() => setSort((current) => ({ ...current, reverse: !current.reverse }))}
           >
             <ArrowDownUp size={15} aria-hidden="true" />
-            {/* Names what a click shows next; the visible part is the whole name minus "Show". */}
-            <span><span className="sr-only">Show </span>{sort.key === "rank"
-              ? sort.reverse ? "Best rank first" : "Lowest rank first"
-              : sort.reverse ? "Highest first" : "Lowest first"}</span>
+            <span>{sortButtonText}</span>
           </button>
+          <Popover
+            label="Ranking display and export options"
+            trigger={<MoreHorizontal size={16} aria-hidden="true" />}
+            triggerLabel="Ranking display and export options"
+            triggerClassName="mobile-rankings-more-trigger"
+            panelClassName="editor-panel mobile-rankings-more-panel"
+            onOpenChange={setMobileMoreOpen}
+          >
+            {(close) => mobileMoreOpen ? (
+              <div className="editor-body mobile-rankings-more-body">
+                <label className="stance-column-picker">
+                  Stance column
+                  <select
+                    value={stanceColumn ? stanceMoveKey(stanceColumn) : ""}
+                    aria-describedby={guideId("stance")}
+                    onChange={(event) => chooseStanceColumn(event.target.value)}
+                  >
+                    <option value="">Hidden</option>
+                    {STANCE_MOVE_OPTIONS.map((option) => (
+                      <option key={stanceMoveKey(option)} value={stanceMoveKey(option)}>{option.label}</option>
+                    ))}
+                  </select>
+                </label>
+                {isExporting ? (
+                  <button
+                    className="export-csv-button"
+                    type="button"
+                    onClick={() => { close(); exportController.current?.abort(); }}
+                  >
+                    <Download size={16} aria-hidden="true" /><span>Cancel export</span>
+                  </button>
+                ) : (
+                  <div className="mobile-export-section">
+                    <strong id={mobileExportTitleId}>Export CSV</strong>
+                    <div className="export-choices" role="group" aria-labelledby={mobileExportTitleId}>
+                      {[25, 100, 500, 2000].map((limit) => (
+                        <button
+                          type="button"
+                          key={limit}
+                          disabled={isSearching}
+                          onClick={() => { close(); void exportCsv(limit); }}
+                        >
+                          {limit === 2000 ? "2,000 rows (max)" : `${limit} rows`}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="editor-note">
+                      {isSearching
+                        ? "Export CSV is available when the search finishes."
+                        : "Rows beyond the current results are ranked again for the file, which lists every assumption."}
+                    </p>
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </Popover>
           {horizontalScroll.overflow ? (
             <>
               <button type="button" title="Show columns hidden to the left" disabled={!horizontalScroll.left} onClick={() => scrollResults(-1)}>
@@ -415,7 +517,7 @@ export function RankingsBoard() {
             </>
           ) : null}
           {isExporting ? (
-            <button className="export-csv-button" type="button" onClick={() => exportController.current?.abort()}>
+            <button className="export-csv-button rankings-desktop-utility" type="button" onClick={() => exportController.current?.abort()}>
               <Download size={16} aria-hidden="true" /><span>Cancel export</span>
             </button>
           ) : (
@@ -423,7 +525,7 @@ export function RankingsBoard() {
               label="Export CSV"
               trigger={<><Download size={16} aria-hidden="true" /><span>Export CSV</span></>}
               triggerLabel="Export CSV"
-              triggerClassName="export-csv-button"
+              triggerClassName="export-csv-button rankings-desktop-utility"
               panelClassName="editor-panel export-panel"
               triggerDescribedBy={isSearching ? "export-search-hint" : undefined}
               disabled={isSearching}
@@ -443,7 +545,7 @@ export function RankingsBoard() {
               )}
             </Popover>
           )}
-        </div>
+        </div>}
       </div>
       {isExporting ? <div className="estimate-strip" role="status">
         <span>Exporting CSV</span>
@@ -461,14 +563,31 @@ export function RankingsBoard() {
           </button>
         </div>
       ) : null}
+      {sharedStats ? (
+        <div className="shared-stats-banner" role="region" aria-label="Shared combat stats">
+          <span className="shared-stats-copy">
+            <strong>Shared stats</strong>
+            <span>{`STR ${sharedStats.strStat} · DEX ${sharedStats.dex} · INT ${sharedStats.intStat} · FAI ${sharedStats.fai} · ARC ${sharedStats.arc}`}</span>
+          </span>
+          <button
+            type="button"
+            className="shared-stats-toggle"
+            aria-expanded={showIdenticalStats}
+            onClick={() => setShowIdenticalStats((current) => !current)}
+          >
+            {showIdenticalStats ? "Hide identical stats" : "Show stat columns"}
+          </button>
+        </div>
+      ) : null}
       <div
         ref={resultBoard}
         className="result-board"
         role="grid"
+        data-same-stats={allRowsShareStats ? "true" : undefined}
         aria-label={resultsStale ? "Ranked builds from the previous query" : "Ranked builds"}
         aria-describedby={resultsStale ? "stale-results-message" : undefined}
       >
-        <div className={`result-head ${gridClass}`} role="row">
+        {isFirstRun ? null : <div className={`result-head ${gridClass}`} role="row">
           <span role="columnheader" aria-sort={ariaSort("rank")}>
             <SortButton label="Rank" direction={ariaSort("rank")} onClick={() => sortBy("rank")}>#</SortButton>
           </span>
@@ -476,10 +595,12 @@ export function RankingsBoard() {
           <span role="columnheader" className="token-column-head" title="Attribute scaling grade at this reinforcement level" aria-describedby={guideId("scaling")}>
             Scaling<StatKeys />
           </span>
-          <span role="columnheader" className="token-column-head" title="Combat stats of this build" aria-describedby={guideId("stats")}>
-            Stats<StatKeys />
-          </span>
-          <span role="columnheader" aria-sort={ariaSort("ar")} title="Raw attack rating before enemy defense and negation">
+          {hideStatColumns ? null : (
+            <span role="columnheader" className="token-column-head stats-group-start" title="Combat stats of this build" aria-describedby={guideId("stats")}>
+              Stats<StatKeys />
+            </span>
+          )}
+          <span role="columnheader" className={objective === "max_ar" ? "is-active-objective" : undefined} aria-sort={ariaSort("ar")} title="Raw attack rating before enemy defense and negation">
             <SortButton direction={ariaSort("ar")} describedBy={guideId("ar")} onClick={() => sortBy("ar")}>AR</SortButton>
           </span>
           {skillColumn ? (
@@ -496,14 +617,14 @@ export function RankingsBoard() {
             </span>
           ) : null}
           {objective !== "max_ar" ? (
-            <span role="columnheader" aria-sort={ariaSort("score")} title="Value used by the active ranking objective">
+            <span role="columnheader" className="is-active-objective" aria-sort={ariaSort("score")} title="Value used by the active ranking objective">
               <SortButton direction={ariaSort("score")} describedBy={guideId("score")} onClick={() => sortBy("score")}>{objectiveLabel(objective)}</SortButton>
             </span>
           ) : null}
           <span role="columnheader" title="Pin for comparison (P) or lock stats to this result (L)" aria-describedby={`${guideId("pin")} ${guideId("lock")}`}>
             <span className="sr-only">Actions</span>
           </span>
-        </div>
+        </div>}
         {rows.length === 0 ? (
           // A grid may only own rows, so the empty state sits in one full-width cell.
           <div role="row">
@@ -518,7 +639,7 @@ export function RankingsBoard() {
                   ? <NoMatchRows constraints={activeConstraints(request, lockedStatMode, usesFixedStats(catalog, request.className))}
                     onResetFilters={weaponFiltersActive(request) ? resetFiltersAndSearch : null}
                     onExample={starterExample} busy={isExporting} classBudget={!usesFixedStats(catalog, request.className)} />
-                  : <EmptyRows onExample={starterExample} busy={isExporting} classBudget={!usesFixedStats(catalog, request.className)} />
+                  : <EmptyRows contextSummary={firstRunContext} onExample={starterExample} busy={isExporting} classBudget={!fixedStats} />
               )}
             </div>
           </div>
@@ -534,17 +655,19 @@ export function RankingsBoard() {
               index={rank}
               row={row}
               movement={movements?.[rank] ?? null}
+              suppressNewBadges={suppressNewBadges}
               active={selectedKey === key}
               tabStop={tabStopKey === key}
               objective={objective}
               gridClass={gridClass}
               skillColumn={skillColumn}
+              hideStatColumns={hideStatColumns}
               stanceColumn={stanceColumn}
               lockDisabled={isExporting}
               aowModelSupported={aowSupported}
               extendedScalingGrades={extendedScalingGrades}
               separateUpgradeCaps={separateUpgradeCaps}
-              onSelect={selectRow}
+              onSelect={handleSelectRow}
               onLock={lockRowAndSearch}
               pinned={pinnedKeys.has(key)}
               onPin={toggleCompareBench}
@@ -646,11 +769,13 @@ const ResultRow = memo(function ResultRow({
   row,
   index,
   movement,
+  suppressNewBadges,
   active,
   tabStop,
   objective,
   gridClass,
   skillColumn,
+  hideStatColumns,
   stanceColumn,
   lockDisabled,
   aowModelSupported,
@@ -664,11 +789,13 @@ const ResultRow = memo(function ResultRow({
   row: SolvedBuildDto;
   index: number;
   movement: RankMovement | null;
+  suppressNewBadges: boolean;
   active: boolean;
   tabStop: boolean;
   objective: Parameters<typeof metricForObjective>[1];
   gridClass: string;
   skillColumn: boolean;
+  hideStatColumns: boolean;
   stanceColumn: StanceMoveChoice | null;
   aowModelSupported: boolean;
   extendedScalingGrades: boolean;
@@ -683,14 +810,18 @@ const ResultRow = memo(function ResultRow({
   const aowAvailable = hasAowDamage(row, aowModelSupported);
   const metric = metricForObjective(row, objective, aowModelSupported);
   const stance = stanceColumn ? stanceValue(row, stanceColumn.stanceMove, stanceColumn.twoHanded) : null;
+  const showMove = Boolean(movement && movement.places !== 0 && !(suppressNewBadges && movement.places === null));
+  const useFixedDecimal1 = objective === "aow_full_sequence" || objective === "aow_first_hit";
+  const formatObjectiveMetric = (value: number) => useFixedDecimal1 ? metricDecimal1(value) : metricNumber(value);
   // The name carries the ranked number, so arrowing through rows reads the answer itself.
   const metricName = `${objective === "max_ar" ? "AR" : objectiveLabel(objective)} ${metric === null ? "unavailable" : fixed1(metric)}`;
   return (
     <div
       className={`result-row ${gridClass} ${active ? "active" : ""}`}
+      data-rank={index + 1}
       role="row"
       aria-selected={active}
-      aria-label={`Select ${row.weaponName}, ${row.affinity}, rank ${index + 1}, ${metricName}${movementText(movement) ? `, ${movementText(movement)}` : ""}`}
+      aria-label={`Select ${row.weaponName}, ${row.affinity}, rank ${index + 1}, ${metricName}${showMove && movementText(movement) ? `, ${movementText(movement)}` : ""}`}
       aria-keyshortcuts="P L"
       tabIndex={tabStop ? 0 : -1}
       onClick={() => onSelect(row)}
@@ -717,7 +848,7 @@ const ResultRow = memo(function ResultRow({
     >
       <span role="gridcell" className="rank-cell">
         {index + 1}
-        {movement && movement.places !== 0 ? (
+        {showMove && movement ? (
           <small className={`rank-move ${movement.places === null ? "new" : movement.places > 0 ? "up" : "down"}`} title={movementText(movement)}>
             {movement.places === null ? "New" : <>{movement.places > 0 ? <ArrowUp size={10} aria-hidden="true" /> : <ArrowDown size={10} aria-hidden="true" />}{Math.abs(movement.places)}</>}
           </small>
@@ -733,21 +864,28 @@ const ResultRow = memo(function ResultRow({
           <span className="loadout-skill">{row.aowName ?? "No skill"}</span>
           <span className="loadout-upgrade">+{row.upgrade}</span>
         </small>
+        <span className="mobile-row-metric" aria-hidden="true">
+          <b>{metric === null ? "—" : metricNumber(metric)}</b>
+          <small>{objective === "max_ar" ? "AR" : objective === "aow_full_sequence" ? "AoW" : objective === "aow_first_hit" ? "1st hit" : "Score"}</small>
+        </span>
+        <span className="mobile-row-chevron" aria-hidden="true">›</span>
       </span>
       <span role="gridcell" className="scaling-cell">
         <ScalingTokens scaling={row.effectiveScaling} extended={extendedScalingGrades} labels={false} />
       </span>
-      <span role="gridcell">
-        <StatTokens row={row} />
-      </span>
-      <span role="gridcell" className="result-metric-cell ar-cell">
-        <strong>{fixed1(row.ar.total)}</strong>
+      {hideStatColumns ? null : (
+        <span role="gridcell" className="stats-cell stats-group-start">
+          <StatTokens row={row} />
+        </span>
+      )}
+      <span role="gridcell" className={`result-metric-cell ar-cell${objective === "max_ar" ? " is-active-objective" : ""}`}>
+        <strong>{metricNumber(row.ar.total)}</strong>
         {objective === "max_ar" ? <MetricDelta movement={movement} objective={objective} /> : null}
       </span>
       {skillColumn ? (
         <span role="gridcell" className="result-metric-cell skill-cell" title={aowAvailable ? undefined : "Skill damage isn't modeled for this loadout."}>
           {aowAvailable
-            ? <><strong>{compactNumber(row.aowFullSequenceDamage)}</strong><small>1st hit {compactNumber(row.aowFirstHitDamage)}</small></>
+            ? <><strong>{metricNumber(row.aowFullSequenceDamage)}</strong><small>1st hit {metricNumber(row.aowFirstHitDamage)}</small></>
             : <span className="result-unavailable">Unavailable</span>}
         </span>
       ) : null}
@@ -759,14 +897,17 @@ const ResultRow = memo(function ResultRow({
         </span>
       ) : null}
       {objective !== "max_ar" ? (
-        <span role="gridcell" className="objective-score">
-          {metric === null ? "Unavailable" : fixed1(metric)}
+        <span role="gridcell" className="objective-score is-active-objective">
+          <strong>{metric === null ? "Unavailable" : formatObjectiveMetric(metric)}</strong>
+          {objective === "aow_full_sequence" && aowAvailable ? (
+            <small className="objective-submetric">1st hit {metricNumber(row.aowFirstHitDamage)}</small>
+          ) : null}
           <MetricDelta movement={movement} objective={objective} />
         </span>
       ) : null}
       {/* Row actions sit outside the tab order: the focused row's P and L reach them, so 25
           rows are 25 tab stops, not 75. They stay clickable and readable. */}
-      <span role="gridcell">
+      <span role="gridcell" className="rank-actions-cell">
         <button
           className="inline-lock"
           type="button"
@@ -868,16 +1009,30 @@ function NoMatchRows({ constraints, onResetFilters, onExample, busy, classBudget
   );
 }
 
-// First run: say what to do next, once. Search itself stays in the strip above.
-function EmptyRows({ onExample, busy, classBudget }: { onExample: (() => void) | null; busy: boolean; classBudget: boolean }) {
+// First run: say what to do next, once, with a direct trigger alongside the starter example.
+function EmptyRows({ contextSummary, onExample, busy, classBudget }: {
+  contextSummary: string;
+  onExample: (() => void) | null;
+  busy: boolean;
+  classBudget: boolean;
+}) {
   return (
-    <div className="empty-state">
-      <strong>Find the best weapon for this character</strong>
-      <span>
-        {classBudget ? "Set your class and stats above, then press Search (Ctrl+Enter)." : "Enter your combat stats above, then press Search (Ctrl+Enter)."}
-        {" "}Every legal weapon, affinity and skill is ranked unless you narrow the loadout.
-      </span>
-      {classBudget && onExample ? <div className="empty-state-actions"><StarterButton onExample={onExample} busy={busy} /></div> : null}
+    <div className="empty-state first-run-empty">
+      <div className="empty-hero-card">
+        <strong>Find the best weapon for this character</strong>
+        <span className="empty-state-context">{contextSummary}</span>
+        <div className="empty-state-actions">
+          <button className="empty-run-search" type="button" onClick={() => void runSearchFromStore()} disabled={busy}>
+            Find best builds
+          </button>
+          {classBudget && onExample ? <StarterButton onExample={onExample} busy={busy} /> : null}
+        </div>
+        <ul className="empty-capability-pills" aria-label="Included analyses">
+          <li><Sparkles size={13} aria-hidden="true" /><span>Exact AR &amp; skill math</span></li>
+          <li><SlidersHorizontal size={13} aria-hidden="true" /><span>Optimal stat respec</span></li>
+          <li><TrendingUp size={13} aria-hidden="true" /><span>Level paths &amp; affinity curves</span></li>
+        </ul>
+      </div>
     </div>
   );
 }
@@ -886,13 +1041,13 @@ function EmptyRows({ onExample, busy, classBudget }: { onExample: (() => void) |
 function StarterButton({ onExample, busy }: { onExample: () => void; busy: boolean }) {
   const noteId = useId();
   return (
-    <>
-      <button className="inline-lock" type="button" onClick={onExample} disabled={busy} aria-describedby={noteId}>
+    <div className="empty-example-group">
+      <button className="empty-example-btn" type="button" onClick={onExample} disabled={busy} aria-describedby={noteId}>
         Try an {STARTER_EXAMPLE.weaponName} +{STARTER_EXAMPLE.upgrade} example
       </button>
       <small className="empty-state-note" id={noteId}>
-        Replaces your weapon, upgrade and objective and clears build requirements; keeps your stats, minimums, locks and world settings.
+        Loads {STARTER_EXAMPLE.weaponName} +{STARTER_EXAMPLE.upgrade} preview; keeps your stats, minimums, locks and world settings.
       </small>
-    </>
+    </div>
   );
 }

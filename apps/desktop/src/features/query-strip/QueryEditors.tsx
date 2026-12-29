@@ -621,8 +621,11 @@ export function ResultsEditor({ request, patchRequest }: {
         ))}
       </div>
       <p className="editor-note" id={noteId}>
-        Auto keeps one row per weapon, or ranks every setup once a weapon is chosen. Per weapon keeps the best
-        setup of each weapon; per loadout ranks every setup.
+        {request.resultGrouping === "automatic"
+          ? "Auto keeps one row per weapon; switches to per loadout once a weapon is chosen."
+          : request.resultGrouping === "weapon"
+            ? "Keeps only the single highest-scoring setup for each weapon."
+            : "Ranks every legal weapon, affinity, skill, and upgrade setup."}
       </p>
     </div>
   );
@@ -651,8 +654,8 @@ export function LimitsEditor({ request, patchRequest, fixedStats, lockedStatMode
         <h3 id={minimumsId}>Minimum stats</h3>
         <p className="editor-note">
           {fixedStats
-            ? "Search uses the entered combat stats exactly, so minimums do not move any stat."
-            : "Search never puts a stat below its minimum. 0 means no minimum."}
+            ? "Fixed-stat mode uses your entered combat stats directly."
+            : "Floors for STR–ARC optimization. 0 means no minimum."}
         </p>
         <div className="editor-floors">
           {COMBAT_STATS.map(({ label, minimum: key }) => (
@@ -673,7 +676,7 @@ export function LimitsEditor({ request, patchRequest, fixedStats, lockedStatMode
         <p className="editor-note" id={exactNoteId}>
           {fixedStats
             ? "Search uses the entered combat stats exactly."
-            : "Pin your entered stats, or use Lock stats on a ranked build to pin its stats. Search then keeps each pinned stat at that value."}
+            : "Keep pinned combat stats fixed with no respec."}
         </p>
         {fixedStats ? null : (
           <button

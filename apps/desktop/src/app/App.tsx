@@ -1,6 +1,6 @@
-import { Activity, useCallback, useDeferredValue, useEffect, useEffectEvent, useRef, useState } from "react";
+import { Activity, type RefObject, useCallback, useDeferredValue, useEffect, useEffectEvent, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { Check, CircleAlert, GitCompareArrows, Radar, RotateCcw, Route, Table2, X } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, GitCompareArrows, Radar, RotateCcw, Route, Table2, X } from "lucide-react";
 import { api } from "../lib/api";
 import { setAnalysisCacheVersion } from "../lib/analysis-cache";
 import { WORKSPACES } from "../lib/commands";
@@ -18,12 +18,12 @@ import { CompareView } from "../features/compare/CompareView";
 import { Inspector } from "../features/inspector/Inspector";
 import { PathsView } from "../features/paths/PathsView";
 import { SkeletonRows } from "../features/shared/SkeletonRows";
-import { EASE_OUT, reducedMotion } from "../lib/motion";
+import { bindGlassSheen, glidePill } from "../lib/motion";
 import { RankingsBoard } from "../features/rankings/RankingsBoard";
 import { ReproductionReport } from "../features/shared/ReproductionReport";
 import { AppErrorBoundary } from "./AppErrorBoundary";
-import { errorMessage } from "../lib/format";
-import { aowModelSupported } from "../lib/objectives";
+import { errorMessage, metricNumber } from "../lib/format";
+import { aowModelSupported, metricForObjective } from "../lib/objectives";
 import { ANNOUNCER_ID } from "../lib/announce";
 import { warmFonts } from "../lib/font-warmup";
 
@@ -50,6 +50,47 @@ const pathsView = <PathsView />;
 const affinityWatchView = <AffinityWatchView />;
 const inspector = <Inspector />;
 
+// Only pointer switches glide pills; keyboard shortcuts and Enter/Arrow activation snap at once.
+function usePointerInput(): RefObject<boolean> {
+  const pointerInput = useRef(false);
+  useEffect(() => {
+    const onPointer = () => { pointerInput.current = true; };
+    const onKey = () => { pointerInput.current = false; };
+    window.addEventListener("pointerdown", onPointer, { capture: true, passive: true });
+    window.addEventListener("keydown", onKey, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", onPointer, { capture: true });
+      window.removeEventListener("keydown", onKey, { capture: true });
+    };
+  }, []);
+  return pointerInput;
+}
+
+function useSlidingPill(
+  barRef: RefObject<HTMLElement | null>,
+  pillRef: RefObject<HTMLSpanElement | null>,
+  activeSelector: string,
+  stateRef: RefObject<{ placed: boolean }>,
+  pointerInput: RefObject<boolean>,
+  changeKey: string,
+) {
+  useEffect(() => {
+    const bar = barRef.current;
+    const pill = pillRef.current;
+    if (!bar || !pill) return;
+    const place = (slide: boolean) => {
+      glidePill(bar, pill, activeSelector, stateRef.current, slide && pointerInput.current);
+    };
+    const frame = requestAnimationFrame(() => place(true));
+    const observer = new ResizeObserver(() => place(false));
+    observer.observe(bar);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [activeSelector, barRef, changeKey, pillRef, pointerInput, stateRef]);
+}
+
 export function App() {
   const profiles = useDesktopStore((state) => state.profiles);
   const setProfiles = useDesktopStore((state) => state.setProfiles);
@@ -64,6 +105,20 @@ export function App() {
   const setError = useDesktopStore((state) => state.setError);
   const [catalogAttempt, setCatalogAttempt] = useState(0);
   const profileGeneration = useRef(0);
+  const shellRef = useRef<HTMLElement>(null);
+  const pointerInput = usePointerInput();
+  const profileBar = useRef<HTMLDivElement>(null);
+  const profilePill = useRef<HTMLSpanElement>(null);
+  const profilePillState = useRef({ placed: false });
+  useEffect(() => bindGlassSheen(shellRef.current), []);
+  useSlidingPill(
+    profileBar,
+    profilePill,
+    'button[aria-checked="true"]',
+    profilePillState,
+    pointerInput,
+    `${profileId}:${profiles.length}`,
+  );
 
   useEffect(() => persistProfileQueries(), []);
 
@@ -148,7 +203,7 @@ export function App() {
   const limitedAowModel = modVersion !== null || (activeProfile && !aowModelSupported(activeProfile));
 
   const profileSwitch = (
-          <div className="profile-switch" role="radiogroup" aria-label="Game profile" onKeyDown={(event) => {
+          <div className="profile-switch" ref={profileBar} role="radiogroup" aria-label="Game profile" onKeyDown={(event) => {
             const direction = ["ArrowRight", "ArrowDown"].includes(event.key) ? 1
               : ["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 0;
             if (!direction || catalogStatus === "loading") return;
@@ -159,6 +214,7 @@ export function App() {
             const focused = Math.max(0, radios.indexOf(document.activeElement as HTMLButtonElement));
             radios[(focused + direction + radios.length) % radios.length]?.focus();
           }}>
+            <span className="profile-pill" ref={profilePill} aria-hidden="true" />
             {profiles.map((profile) => {
               const active = profile.profile.id === profileId;
               const version = profile.profile.modVersion ?? profile.profile.gameVersion;
@@ -177,7 +233,9 @@ export function App() {
                 >
                   <span>
                     {active ? <Check size={13} aria-hidden="true" /> : null}
-                    {profile.profile.displayName}
+                    {/^The\s+/.test(profile.profile.displayName)
+                      ? <><span className="sr-only">The </span>{profile.profile.displayName.replace(/^The\s+/, "")}</>
+                      : profile.profile.displayName}
                     {profile.profile.modVersion !== null ? <span className="sr-only"> Beta</span> : null}
                   </span>
                   <small>
@@ -238,11 +296,11 @@ export function App() {
   );
 
   return (
-    <main className="desktop-shell" aria-busy={catalogStatus === "loading"}>
+    <main className="desktop-shell" ref={shellRef} aria-busy={catalogStatus === "loading"}>
       <div id={ANNOUNCER_ID} className="sr-only" role="status" />
       <QueryStrip profile={profileSwitch} coverage={profileCoverage} onProfileChange={(id) => void loadProfile(id)} />
       <section className="center-workspace">
-        <WorkspaceTabs ready={profileReady} classBudget={activeProfile?.capabilities.classBudget !== false} />
+        <WorkspaceTabs ready={profileReady} classBudget={activeProfile?.capabilities.classBudget !== false} pointerInput={pointerInput} />
         {error ? (
           <div className="error-strip" role="alert">
             <CircleAlert size={16} />
@@ -279,13 +337,22 @@ export function App() {
         </div>
       </section>
       <BuildDetailPanel />
+      <MobileInspectorBar />
     </main>
   );
 }
 
 // The tab bar, notices and stage follow the active workspace themselves, so a tab switch or a
 // selection re-renders only them, not the query strip and Build Detail beside them.
-function WorkspaceTabs({ ready, classBudget }: { ready: boolean; classBudget: boolean }) {
+function WorkspaceTabs({
+  ready,
+  classBudget,
+  pointerInput,
+}: {
+  ready: boolean;
+  classBudget: boolean;
+  pointerInput: RefObject<boolean>;
+}) {
   const activeWorkspace = useDesktopStore((state) => state.activeWorkspace);
   const setWorkspace = useDesktopStore((state) => state.setWorkspace);
   const selected = useDesktopStore((state) => state.selected);
@@ -313,55 +380,20 @@ function WorkspaceTabs({ ready, classBudget }: { ready: boolean; classBudget: bo
     if (!tabState(tabs[index].id).disabled) setWorkspace(tabs[index].id);
   });
 
-  // One pill slides to the active tab, so a workspace switch reads as movement along the bar.
-  // Its size is set once per switch and the slide is a transform, so no frame lays out. It is
-  // measured in the next frame, reusing that frame's layout: measuring during the commit would
-  // lay out the new workspace twice once its effects change it.
+  // One pill glides to the active tab on a damped spring, so a workspace switch reads as movement
+  // along the bar without laying out per frame. It is measured in the next frame, reusing that
+  // frame's layout: measuring during commit would lay out the new workspace twice.
   const tabBar = useRef<HTMLElement>(null);
   const tabPill = useRef<HTMLSpanElement>(null);
-  const pillPlaced = useRef(false);
-  // Only pointer switches slide: Ctrl+1-4, the palette and Enter on a tab place the pill at once.
-  const pointerInput = useRef(false);
-  useEffect(() => {
-    const onPointer = () => { pointerInput.current = true; };
-    const onKey = () => { pointerInput.current = false; };
-    window.addEventListener("pointerdown", onPointer, { capture: true, passive: true });
-    window.addEventListener("keydown", onKey, { capture: true, passive: true });
-    return () => {
-      window.removeEventListener("pointerdown", onPointer, { capture: true });
-      window.removeEventListener("keydown", onKey, { capture: true });
-    };
-  }, []);
-  useEffect(() => {
-    const bar = tabBar.current;
-    const pill = tabPill.current;
-    if (!bar || !pill) return;
-    const place = (slide: boolean) => {
-      const active = bar.querySelector<HTMLElement>('button[aria-current="page"]');
-      pill.style.opacity = active ? "1" : "0";
-      if (!active) return;
-      // Where the pill is drawn now, mid-slide included.
-      const from = pill.getBoundingClientRect();
-      const left = from.left - bar.getBoundingClientRect().left - bar.clientLeft;
-      pill.getAnimations().forEach((animation) => animation.cancel());
-      pill.style.width = `${active.offsetWidth}px`;
-      pill.style.transform = `translateX(${active.offsetLeft}px)`;
-      if (slide && pointerInput.current && pillPlaced.current && from.width > 0 && !reducedMotion()) {
-        pill.animate(
-          [{ transform: `translateX(${left}px) scaleX(${from.width / active.offsetWidth})` }, { transform: `translateX(${active.offsetLeft}px)` }],
-          { duration: 200, easing: EASE_OUT },
-        );
-      }
-      pillPlaced.current = true;
-    };
-    const frame = requestAnimationFrame(() => place(true));
-    const observer = new ResizeObserver(() => place(false));
-    observer.observe(bar);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [activeWorkspace, ready]);
+  const pillPlaced = useRef({ placed: false });
+  useSlidingPill(
+    tabBar,
+    tabPill,
+    'button[aria-current="page"]',
+    pillPlaced,
+    pointerInput,
+    `${activeWorkspace}:${ready}`,
+  );
 
   useEffect(() => {
     const listener = (event: KeyboardEvent) => onTabShortcut(event);
@@ -370,37 +402,39 @@ function WorkspaceTabs({ ready, classBudget }: { ready: boolean; classBudget: bo
   }, []);
 
   return (
-    <nav className="workspace-tabs" ref={tabBar}>
-      <span className="tab-pill" ref={tabPill} aria-hidden="true" />
-      {tabs.map(({ id, label, icon: Icon }, index) => {
-        const { requiresSelection, unsupportedBudget, disabled } = tabState(id);
-        return (
-          <button
-            key={id}
-            className={`${activeWorkspace === id ? "active" : ""} ${requiresSelection ? "locked" : ""}`}
-            type="button"
-            aria-label={label}
-            aria-current={activeWorkspace === id ? "page" : undefined}
-            aria-keyshortcuts={`Control+${index + 1}`}
-            aria-describedby={[
-              id === "compare" && pinnedCount ? "compare-pinned-count" : null,
-              disabled && lockReason ? WORKSPACE_LOCK_REASON_ID : null,
-            ].filter(Boolean).join(" ") || undefined}
-            onClick={() => setWorkspace(id)}
-            title={unsupportedBudget ? "Requires verified profile class budgets" : requiresSelection ? `${label} requires a current selected ranking` : `${label} (Ctrl+${index + 1})`}
-            disabled={disabled}
-          >
-            <Icon size={16} aria-hidden="true" />
-            <span>{label}</span>
-            {/* Keyed by the count so each pin replays the pop (styles.css). */}
-            {id === "compare" && pinnedCount ? <>
-              <span className="tab-count" key={pinnedCount} aria-hidden="true">{pinnedCount}</span>
-              <span className="sr-only" id="compare-pinned-count">{pinnedCount} pinned</span>
-            </> : null}
-          </button>
-        );
-      })}
-    </nav>
+    <div className="workspace-tabs-wrap">
+      <nav className="workspace-tabs" ref={tabBar}>
+        <span className="tab-pill" ref={tabPill} aria-hidden="true" />
+        {tabs.map(({ id, label, icon: Icon }, index) => {
+          const { requiresSelection, unsupportedBudget, disabled } = tabState(id);
+          return (
+            <button
+              key={id}
+              className={`${activeWorkspace === id ? "active" : ""} ${requiresSelection ? "locked" : ""}`}
+              type="button"
+              aria-label={label}
+              aria-current={activeWorkspace === id ? "page" : undefined}
+              aria-keyshortcuts={`Control+${index + 1}`}
+              aria-describedby={[
+                id === "compare" && pinnedCount ? "compare-pinned-count" : null,
+                disabled && lockReason ? WORKSPACE_LOCK_REASON_ID : null,
+              ].filter(Boolean).join(" ") || undefined}
+              onClick={() => setWorkspace(id)}
+              title={unsupportedBudget ? "Requires verified profile class budgets" : requiresSelection ? `${label} requires a current selected ranking` : `${label} (Ctrl+${index + 1})`}
+              disabled={disabled}
+            >
+              <Icon size={16} aria-hidden="true" />
+              <span>{label}</span>
+              {/* Keyed by the count so each pin replays the pop (styles.css). */}
+              {id === "compare" && pinnedCount ? <>
+                <span className="tab-count" key={pinnedCount} aria-hidden="true">{pinnedCount}</span>
+                <span className="sr-only" id="compare-pinned-count">{pinnedCount} pinned</span>
+              </> : null}
+            </button>
+          );
+        })}
+      </nav>
+    </div>
   );
 }
 
@@ -460,4 +494,52 @@ function Workspaces() {
 function BuildDetailPanel() {
   const selection = useDesktopStore((state) => rowFingerprint(state.selected) ?? "");
   return <AppErrorBoundary panel="Build Detail" resetKey={selection}>{inspector}</AppErrorBoundary>;
+}
+
+// Mobile-only sticky bottom bar (hidden on > 760px via CSS) to open Build Detail & saved builds.
+function MobileInspectorBar() {
+  const mobileInspectorOpen = useDesktopStore((state) => state.mobileInspectorOpen);
+  const setMobileInspectorOpen = useDesktopStore((state) => state.setMobileInspectorOpen);
+  const selected = useDesktopStore((state) => state.selected);
+  const catalog = useDesktopStore((state) => state.catalog);
+  const catalogStatus = useDesktopStore((state) => state.catalogStatus);
+  const objective = useDesktopStore((state) => state.rowsObjective ?? state.request.objective);
+
+  if (mobileInspectorOpen) return null;
+  if (selected) {
+    const selectedMetric = metricForObjective(selected, objective, aowModelSupported(catalog?.dataManifest));
+    return (
+      <div className="mobile-inspector-bar">
+        <button
+          type="button"
+          className="mobile-inspector-bar-button"
+          onClick={() => setMobileInspectorOpen(true)}
+        >
+          <span className="mobile-inspector-bar-summary">
+            <strong>{selected.weaponName}</strong>
+            <span>{` · ${selected.affinity} · ${metricNumber(selectedMetric)}`}</span>
+          </span>
+          <span className="mobile-inspector-bar-action">
+            Details
+            <ChevronRight size={15} aria-hidden="true" />
+          </span>
+        </button>
+      </div>
+    );
+  }
+  if (catalogStatus === "ready") {
+    return (
+      <div className="mobile-inspector-bar is-empty">
+        <button
+          type="button"
+          className="mobile-inspector-bar-button"
+          onClick={() => setMobileInspectorOpen(true)}
+        >
+          <span className="mobile-inspector-bar-summary">Saved builds &amp; details</span>
+          <ChevronRight size={15} aria-hidden="true" />
+        </button>
+      </div>
+    );
+  }
+  return null;
 }

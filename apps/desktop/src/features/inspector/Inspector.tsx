@@ -1,13 +1,13 @@
-import { ChartScatter, LockKeyhole, Pin, Save, Target, TriangleAlert } from "lucide-react";
-import { memo, useDeferredValue, useEffect, useMemo, useRef } from "react";
+import { ArrowLeft, ChartScatter, Flame, LockKeyhole, Pin, Save, SlidersHorizontal, Swords, Target, TriangleAlert } from "lucide-react";
+import { memo, type PointerEvent as ReactPointerEvent, type RefObject, useDeferredValue, useEffect, useMemo, useRef } from "react";
 import { bleedTradeoffUnavailableReason } from "../../lib/bleed-tradeoffs";
 import { useWeaponProfileResource } from "../../lib/hooks";
 import { COMBAT_STATS, hasCombatStatLocks, statLockLine } from "../../lib/combat-stats";
-import { compactNumber, fixed1 } from "../../lib/format";
+import { fixed1, metricNumber } from "../../lib/format";
 import { aowModelSupported, hasAowDamage, metricForObjective, objectiveLabel } from "../../lib/objectives";
 import { DEFAULT_STANCE_MOVE, formatStance, stanceMoveLabel, stanceValue } from "../../lib/requirements";
 import { budgetSnapshot, buildOptimizeRequest, rowFingerprint, usesFixedStats } from "../../lib/session";
-import { EASE_OUT, reducedMotion } from "../../lib/motion";
+import { EASE_DRAWER, EASE_OUT, projectMomentum, reducedMotion, rubberband, SPRING_CRISP, SPRING_PILL } from "../../lib/motion";
 import { activeProfileRules, useDesktopStore } from "../../lib/state";
 import { AowEffectDto, AowHitDto, AowRouteDto, CatalogDto, DamageBreakdownDto, OptimizeRequestDto, SolvedBuildDto, StatusBuildupDto, WeaponProfileDto } from "../../lib/types";
 import { lockRowAndSearch } from "../../lib/workflows";
@@ -29,6 +29,24 @@ export function Inspector() {
   const compareBench = useDesktopStore((state) => state.compareBench);
   const toggleCompareBench = useDesktopStore((state) => state.toggleCompareBench);
   const isExporting = useDesktopStore((state) => state.isExporting);
+  const mobileInspectorOpen = useDesktopStore((state) => state.mobileInspectorOpen);
+  const setMobileInspectorOpen = useDesktopStore((state) => state.setMobileInspectorOpen);
+  const asideRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!mobileInspectorOpen) {
+      const sheet = asideRef.current;
+      if (sheet) {
+        sheet.style.transform = "";
+        sheet.style.transition = "";
+      }
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileInspectorOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileInspectorOpen, setMobileInspectorOpen]);
   const fixedStats = usesFixedStats(catalog, request.className);
   const aowSupported = aowModelSupported(catalog?.dataManifest);
   const aowAvailable = selected && hasAowDamage(selected, aowSupported);
@@ -51,17 +69,21 @@ export function Inspector() {
   const modelWarnings = [...new Set(selected?.aowRoute?.actions.flatMap(
     (action) => action.hits.flatMap((hit) => hit.warnings),
   ) ?? [])];
-  // A new selection updates the panel in place and fades it in, instead of rebuilding it.
+  // A new selection updates the panel in place and materializes it with crisp spring physics.
   const fade = useRef<HTMLDivElement>(null);
   const selectedKey = rowFingerprint(selected);
   useEffect(() => {
     if (!selectedKey) return;
-    // Reduced motion keeps the fade and drops the rise.
+    // Reduced motion keeps a quick fade and drops travel, scale and blur.
+    const still = reducedMotion();
     fade.current?.animate(
-      reducedMotion()
-        ? [{ opacity: 0.35 }, { opacity: 1 }]
-        : [{ opacity: 0.35, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }],
-      { duration: 200, easing: EASE_OUT },
+      still
+        ? [{ opacity: 0.45 }, { opacity: 1 }]
+        : [
+          { opacity: 0.42, transform: "translate3d(0, 6px, 0) scale(0.994)", filter: "blur(1.5px)" },
+          { opacity: 1, transform: "none", filter: "blur(0px)" },
+        ],
+      still ? { duration: 150, easing: EASE_OUT } : { duration: 240, easing: SPRING_CRISP },
     );
   }, [selectedKey]);
   const weaponResource = useWeaponProfileResource(request.profileId, selected?.weaponName ?? null, selected?.affinity ?? null);
@@ -78,19 +100,25 @@ export function Inspector() {
   }
 
   return (
-    <aside className="inspector" aria-labelledby="build-detail-title">
+    <aside
+      ref={asideRef}
+      className={`inspector${!selected ? " is-empty-inspector" : ""}`}
+      data-mobile-sheet={mobileInspectorOpen ? "open" : "closed"}
+      aria-labelledby="build-detail-title"
+    >
+      <MobileSheetBar onClose={() => setMobileInspectorOpen(false)} sheetRef={asideRef} />
       <h2 className="inspector-title" id="build-detail-title">
         <Target size={17} />
         <span>Build detail</span>
       </h2>
       {selected ? (
         <div className="selection-detail" ref={fade}>
-          <div className="selected-build">
+          <div className="selected-build" data-rank={rank >= 0 ? rank + 1 : undefined}>
             <div className="selected-build-head">
               <div className="selected-build-title">
                 <strong>{selected.weaponName}</strong>
                 {/* Shown only while the header is stuck (styles.css), so the answer stays in view. */}
-                <span className="selected-build-metric" aria-hidden="true">{selectedMetric === null ? "" : fixed1(selectedMetric)}</span>
+                <span className="selected-build-metric" aria-hidden="true">{selectedMetric === null ? "" : metricNumber(selectedMetric)}</span>
               </div>
               <span>{selected.affinity} / {selected.aowName ?? "No skill"} / +{selected.upgrade}</span>
               {resultsStale ? <small className="stale-label">Previous query build</small> : null}
@@ -116,14 +144,21 @@ export function Inspector() {
             <small>{weaponResource.error}</small>
             <button type="button" onClick={weaponResource.retry}>Retry weapon profile</button>
           </div> : null}
-          <div className="metric-grid">
-            <Metric label={objectiveLabel(request.objective)} value={selectedMetric === null ? null : fixed1(selectedMetric)} />
-            {request.objective !== "max_ar" ? <Metric label="AR" value={fixed1(selected.ar.total)} /> : null}
-            {aowTile ? <Metric label="Raw AoW" value={aowAvailable ? compactNumber(selected.aowFullSequenceDamage) : null} /> : null}
-          </div>
+          <MetricGrid
+            objective={request.objective}
+            selectedMetric={selectedMetric}
+            arTotal={selected.ar.total}
+            aowTile={aowTile}
+            aowAvailable={Boolean(aowAvailable)}
+            aowFirstHitDamage={selected.aowFirstHitDamage}
+            aowFullSequenceDamage={selected.aowFullSequenceDamage}
+          />
           {/* A loaded saved build is alone in the list without having been ranked against anything. */}
           {rank >= 0 && !resultsStale && rowsSetups !== null ? (
-            <p className="rank-context">
+            <p
+              className="rank-context"
+              title={rank === 0 && lead !== null ? "Lead calculated from exact values before 1-decimal display rounding" : behindLeader !== null ? "Gap calculated from exact values before 1-decimal display rounding" : undefined}
+            >
               Rank <strong>{rank + 1}</strong> of {rows.length}
               {rank === 0
                 ? lead === null ? " · best for this query"
@@ -138,12 +173,13 @@ export function Inspector() {
             </p>
           ) : null}
           <StatGrid row={selected} entered={showStatChanges ? request : null} />
-          {/* The one action that searches leads at full width; the bookkeeping pair shares a row. */}
+          {/* Secondary actions share one hierarchy beneath the query strip's single primary Search button. */}
           <div className="inspector-actions build-actions">
-            <button type="button" className="build-action-primary" onClick={() => void lockSelected()} disabled={isExporting} aria-describedby={isExporting ? "inspector-export-hint" : undefined}><LockKeyhole size={15} aria-hidden="true" />Lock stats to this build</button>
+            <button type="button" className="build-action-secondary build-action-wide" onClick={() => void lockSelected()} disabled={isExporting} aria-describedby={isExporting ? "inspector-export-hint" : undefined}><LockKeyhole size={15} aria-hidden="true" />Lock stats to this build</button>
             {isExporting ? <small id="inspector-export-hint">Available when the CSV export finishes.</small> : null}
             <button
               type="button"
+              aria-label="Save build"
               onClick={() => {
                 const panel = document.getElementById("saved-builds-panel") as HTMLDetailsElement | null;
                 if (panel) panel.open = true;
@@ -151,7 +187,7 @@ export function Inspector() {
                 panel?.querySelector("input")?.focus({ preventScroll: true });
               }}
             >
-              <Save size={15} aria-hidden="true" />Save build
+              <Save size={15} aria-hidden="true" />Save
             </button>
             <button
               type="button"
@@ -159,7 +195,7 @@ export function Inspector() {
               aria-label={`${pinned ? "Unpin compare" : "Pin for compare"}: ${selected.weaponName}`}
               onClick={() => toggleCompareBench(selected)}
             >
-              <Pin size={15} aria-hidden="true" />{pinned ? "Unpin compare" : "Pin for compare"}
+              <Pin size={15} aria-hidden="true" />{pinned ? "Unpin" : "Pin"}
             </button>
             {canExploreTradeoffs ? (
               <button type="button" className="build-action-wide" onClick={exploreTradeoffs}>
@@ -173,7 +209,12 @@ export function Inspector() {
       ) : (
         <div className="empty-state compact">
           <strong>No build selected</strong>
-          <span>Search, then pick a ranked row to see why it wins.</span>
+          <span>Run a search and pick any row to inspect its exact math.</span>
+          <ul className="empty-inspector-preview">
+            <li><Flame size={14} aria-hidden="true" /><span>Attack rating &amp; damage type split</span></li>
+            <li><SlidersHorizontal size={14} aria-hidden="true" /><span>Optimal stat allocation &amp; scaling</span></li>
+            <li><Swords size={14} aria-hidden="true" /><span>Skill sequence &amp; stance reference</span></li>
+          </ul>
         </div>
       )}
       <ReferenceSections {...detail} />
@@ -208,11 +249,7 @@ const SelectionSections = memo(function SelectionSections({ catalog, selected, r
           extended={catalog.dataManifest.rules.extendedScalingGrades}
         />
       </div>
-      <div className="detail-block build-token-detail">
-        <span>Status buildup</span>
-        <StatusTokens row={selected} />
-      </div>
-      <StanceDetail row={selected} />
+      <StatusAndStancePair row={selected} twoHanding={request.twoHanding} />
       <ArSplit ar={selected.ar} />
       <AowRouteDetails route={aowAvailable ? selected.aowRoute : null} />
       {!resultsStale ? <details className="model-coverage build-explanation disclosure">
@@ -231,7 +268,7 @@ const ReferenceSections = memo(function ReferenceSections({ catalog, selected, r
   const aowAvailable = selected && hasAowDamage(selected, aowModelSupported(catalog?.dataManifest));
   return (
     <>
-      <details className="model-coverage more-details disclosure">
+      <details className="model-coverage more-details disclosure inspector-disclosure">
         <summary>More details</summary>
         {selected ? <WeaponPoiseDetails profile={weaponProfile} route={aowAvailable ? selected.aowRoute : null} twoHanding={request.twoHanding} /> : null}
         <div className="detail-block">
@@ -258,7 +295,7 @@ const ReferenceSections = memo(function ReferenceSections({ catalog, selected, r
         <ModelCoverage />
       </details>
       <SavedBuildPanel selected={selected} />
-      <details className="model-coverage report-problem disclosure">
+      <details className="model-coverage report-problem disclosure inspector-disclosure">
         <summary>Report a problem</summary>
         <ReproductionReport />
       </details>
@@ -266,15 +303,51 @@ const ReferenceSections = memo(function ReferenceSections({ catalog, selected, r
   );
 });
 
+export function hasStatusBuildup(row: Pick<SolvedBuildDto, "bleedBuildup" | "frostBuildup" | "poisonBuildup" | "scarletRotBuildup" | "sleepBuildup" | "madnessBuildup" | "deathBuildup">): boolean {
+  return row.bleedBuildup > 0
+    || row.frostBuildup > 0
+    || row.poisonBuildup > 0
+    || row.scarletRotBuildup > 0
+    || row.sleepBuildup > 0
+    || row.madnessBuildup > 0
+    || row.deathBuildup > 0;
+}
+
+export function StatusAndStancePair({
+  row,
+  twoHanding,
+}: {
+  row: SolvedBuildDto;
+  twoHanding: boolean;
+}) {
+  const emptyStatus = !hasStatusBuildup(row);
+  return (
+    <div className={`detail-compact-pair${emptyStatus ? " is-empty-status" : ""}`}>
+      <div className={`detail-block build-token-detail${emptyStatus ? " is-empty-status" : ""}`}>
+        <span>Status buildup</span>
+        <StatusTokens row={row} />
+      </div>
+      <StanceDetail row={row} twoHanding={twoHanding} />
+    </div>
+  );
+}
+
 // Stance damage for the move Rankings' stance column shows, or its default move while hidden.
-function StanceDetail({ row }: { row: SolvedBuildDto }) {
+export function StanceDetail({ row, twoHanding }: { row: SolvedBuildDto; twoHanding: boolean }) {
   const move = useDesktopStore((state) => state.stanceColumn) ?? DEFAULT_STANCE_MOVE;
   const value = stanceValue(row, move.stanceMove, move.twoHanded);
   return (
-    <div className="detail-block stance-detail">
+    <div
+      className="detail-block stance-detail"
+      title="Listed stance damage with every hit landing. Stance column in Rankings picks the move."
+    >
       <span>Stance damage · {stanceMoveLabel(move.stanceMove, move.twoHanded)}</span>
       <strong>{value === null ? "None listed" : formatStance(value)}</strong>
-      <small>Listed stance damage with every hit landing. Stance column in Rankings picks the move.</small>
+      {!twoHanding && move.twoHanded ? (
+        <small className="stance-benchmark-note">
+          {move.stanceMove === "charged_heavy" ? "Standard 2H R2 reference" : "2H reference"}
+        </small>
+      ) : null}
     </div>
   );
 }
@@ -400,7 +473,22 @@ export function AowRouteDetails({ route }: { route: AowRouteDto | null }) {
     <details className="aow-route-details">
       <summary>
         <span>{route.routeLabel}</span>
-        <strong>{compactNumber(route.totalDamage.total)} dmg{hasPoise ? ` / ${formatPoiseNumber(route.totalPoiseDamage)} poise` : ""} / {fixed1(route.totalStaminaCost)} stamina</strong>
+        <span className="sequence-metrics">
+          <span className="sequence-metric-item">
+            <strong>{metricNumber(route.totalDamage.total)}</strong>
+            <span>dmg</span>
+          </span>
+          {hasPoise ? (
+            <span className="sequence-metric-item">
+              <strong>{formatPoiseNumber(route.totalPoiseDamage)}</strong>
+              <span>poise</span>
+            </span>
+          ) : null}
+          <span className="sequence-metric-item">
+            <strong>{fixed1(route.totalStaminaCost)}</strong>
+            <span>stamina</span>
+          </span>
+        </span>
       </summary>
       {route.buffActivationActionId ? (
         <small>Weapon buff activates at: {route.buffActivationActionId}</small>
@@ -416,7 +504,7 @@ export function AowRouteDetails({ route }: { route: AowRouteDto | null }) {
               return (
                 <div className="aow-hit" key={`${hit.sheetRow}-${hit.hitOrder}`}>
                   <span>{hit.rawName}</span>
-                  <strong>{compactNumber(hit.damage.total)} raw{hasPoise ? ` / ${formatPoiseNumber(hit.poiseDamage)} poise` : ""} / {hit.physicalAttackAttribute.replaceAll("_", " ")}</strong>
+                  <strong>{metricNumber(hit.damage.total)} raw{hasPoise ? ` / ${formatPoiseNumber(hit.poiseDamage)} poise` : ""} / {hit.physicalAttackAttribute.replaceAll("_", " ")}</strong>
                   <small>{formatStatus(hit.statusBuildup)}{hit.buffActive ? " / buff active" : ""}</small>
                   {notes.effects.map((effect) => (
                     <small key={`${hit.sheetRow}-${effect.effectId}-${effect.isSupported}-${effect.reason}`} className={effect.isSupported ? "" : "tone-warning"}>
@@ -463,16 +551,20 @@ function formatStatus(status: StatusBuildupDto): string {
     ["madness", status.madness],
     ["death", status.death],
   ].filter((entry) => Number(entry[1]) > 0);
-  return values.length ? values.map(([label, value]) => `${label} ${compactNumber(Number(value))}`).join(" / ") : "none";
+  return values.length ? values.map(([label, value]) => `${label} ${metricNumber(Number(value))}`).join(" / ") : "none";
 }
 
 // The build's combat stats in one aligned row, each with how far it moves from the stats as
 // entered. Without entered stats to compare (fixed stats, previous query) only values show.
-function StatGrid({ row, entered }: { row: SolvedBuildDto; entered: OptimizeRequestDto | null }) {
+export function StatGrid({ row, entered }: { row: SolvedBuildDto; entered: OptimizeRequestDto | null }) {
   const changed = entered !== null && COMBAT_STATS.some((stat) => row.stats[stat.key] !== entered[stat.key]);
+  const matchesEntered = entered !== null && !changed;
   return (
     <div className="detail-block build-token-detail stat-grid-detail">
-      <span>Stats</span>
+      <div className="stat-grid-head">
+        <span>Stats</span>
+        {matchesEntered ? <small className="stat-grid-match">Matches entered stats</small> : null}
+      </div>
       <span className="metric-token-grid stat-token-grid" role="list" aria-label="Combat stats">
         {COMBAT_STATS.map((stat) => {
           const value = row.stats[stat.key];
@@ -482,16 +574,19 @@ function StatGrid({ row, entered }: { row: SolvedBuildDto; entered: OptimizeRequ
             <span className="metric-token" role="listitem" key={stat.key} aria-label={`${stat.name} ${value}${change ? `, ${change}` : ""}`}>
               <small aria-hidden="true">{stat.label}</small>
               <b aria-hidden="true">{value}</b>
-              {entered !== null ? (
+              {changed ? (
                 <small aria-hidden="true" className={`stat-change${delta > 0 ? " up" : delta < 0 ? " down" : ""}`}>
                   {delta > 0 ? `+${delta}` : delta < 0 ? `−${-delta}` : "–"}
                 </small>
               ) : null}
+              <span className="stat-bar-track" aria-hidden="true">
+                <i className="stat-bar-fill" style={{ transform: `scaleX(${Math.max(0.04, Math.min(1, value / 99))})` }} />
+              </span>
             </span>
           );
         })}
       </span>
-      {entered !== null ? <small className="stat-grid-note">{changed ? "Change from the stats you entered" : "Uses your stats as entered"}</small> : null}
+      {changed ? <small className="stat-grid-note">Change from the stats you entered</small> : null}
     </div>
   );
 }
@@ -505,20 +600,248 @@ const AR_PARTS = [
 ] as const;
 
 // Only the damage types the weapon deals: a row of zeros hides the one or two that matter.
-function ArSplit({ ar }: { ar: DamageBreakdownDto }) {
+export function ArSplit({ ar }: { ar: DamageBreakdownDto }) {
   const parts = AR_PARTS.filter(([key]) => ar[key] > 0);
+  const total = parts.reduce((sum, [key]) => sum + ar[key], 0);
   return (
     <div className="detail-block ar-split">
       <span>AR split</span>
-      <strong>{parts.length ? parts.map(([key, name]) => `${name} ${fixed1(ar[key])}`).join(" · ") : "No damage"}</strong>
+      {parts.length > 1 && total > 0 ? (
+        <div className="ar-split-bar" aria-hidden="true">
+          {parts.map(([key]) => (
+            <span
+              key={key}
+              className={`ar-seg ar-seg-${key}`}
+              style={{ width: `${(ar[key] / total) * 100}%` }}
+            />
+          ))}
+        </div>
+      ) : null}
+      {parts.length ? (
+        <div className="ar-split-legend">
+          {parts.map(([key, name]) => (
+            <span className="ar-split-item" key={key}>
+              <span className={`ar-split-swatch ar-seg-${key}`} data-type={key} aria-hidden="true" />
+              <strong>{name}&nbsp;{fixed1(ar[key])}</strong>
+            </span>
+          ))}
+        </div>
+      ) : (
+        <strong>No damage</strong>
+      )}
+    </div>
+  );
+}
+
+function setSheetStyle(sheet: HTMLElement, transform: string, transition: string): void {
+  sheet.style.transform = transform;
+  sheet.style.transition = transition;
+}
+
+export function MobileSheetBar({
+  onClose,
+  sheetRef,
+}: {
+  onClose: () => void;
+  sheetRef?: RefObject<HTMLElement | null>;
+}) {
+  const gestureRef = useRef<{
+    pointerId: number;
+    startY: number;
+    lastY: number;
+    lastTime: number;
+    velocity: number;
+    dragging: boolean;
+  } | null>(null);
+  const sheetAnimRef = useRef<Animation | null>(null);
+
+  function releaseCapture(target: HTMLDivElement, pointerId: number) {
+    try {
+      if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+    } catch {
+      // Capture may already be released on cancel or detach.
+    }
+  }
+
+  function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    if ((event.target as HTMLElement | null)?.closest("button")) return;
+    const sheet = sheetRef?.current;
+    if (!sheet || window.innerWidth > 760) return;
+    if (gestureRef.current !== null) return;
+
+    // Catch a mid-flight spring animation cleanly from its live presentation offset.
+    let baseOffset = 0;
+    const running = sheetAnimRef.current;
+    if (running) {
+      const m = new DOMMatrixReadOnly(getComputedStyle(sheet).transform);
+      baseOffset = Number.isFinite(m.m42) ? m.m42 : 0;
+      running.cancel();
+      sheetAnimRef.current = null;
+      setSheetStyle(sheet, `translate3d(0, ${baseOffset}px, 0)`, "none");
+    }
+
+    gestureRef.current = {
+      pointerId: event.pointerId,
+      startY: event.clientY - baseOffset,
+      lastY: event.clientY,
+      lastTime: event.timeStamp,
+      velocity: 0,
+      dragging: baseOffset > 0,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const gesture = gestureRef.current;
+    const sheet = sheetRef?.current;
+    if (!gesture || !sheet || event.pointerId !== gesture.pointerId) return;
+
+    const dy = event.clientY - gesture.startY;
+    if (!gesture.dragging) {
+      if (Math.abs(dy) < 8) return;
+      gesture.dragging = true;
+    }
+
+    const dt = event.timeStamp - gesture.lastTime;
+    if (dt > 0) {
+      const instant = (event.clientY - gesture.lastY) / dt;
+      gesture.velocity = gesture.velocity === 0 ? instant : gesture.velocity * 0.3 + instant * 0.7;
+      gesture.lastY = event.clientY;
+      gesture.lastTime = event.timeStamp;
+    }
+
+    const y = dy < 0 ? -rubberband(-dy, window.innerHeight * 0.4) : dy;
+    setSheetStyle(sheet, `translate3d(0, ${y}px, 0)`, "none");
+  }
+
+  function finishGesture(event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) {
+    const gesture = gestureRef.current;
+    if (!gesture || event.pointerId !== gesture.pointerId) return;
+    gestureRef.current = null;
+    releaseCapture(event.currentTarget, event.pointerId);
+
+    const sheet = sheetRef?.current;
+    if (!sheet || !gesture.dragging) return;
+
+    const rawDy = event.clientY - gesture.startY;
+    const offsetY = rawDy < 0 ? -rubberband(-rawDy, window.innerHeight * 0.4) : rawDy;
+    const velocityPxPerSec = event.timeStamp - gesture.lastTime > 100 ? 0 : gesture.velocity * 1000;
+    const projected = offsetY + projectMomentum(velocityPxPerSec);
+    const shouldDismiss = !cancelled && (offsetY >= 96 || projected >= 180 || velocityPxPerSec > 450);
+    const still = reducedMotion();
+
+    if (shouldDismiss) {
+      if (still) {
+        setSheetStyle(sheet, "", "");
+        onClose();
+        return;
+      }
+      setSheetStyle(sheet, "translate3d(0, 100%, 0)", "none");
+      const anim = sheet.animate(
+        [
+          { transform: `translate3d(0, ${offsetY}px, 0)` },
+          { transform: "translate3d(0, 100%, 0)" },
+        ],
+        { duration: 220, easing: EASE_DRAWER },
+      );
+      sheetAnimRef.current = anim;
+      anim.onfinish = () => {
+        if (sheetAnimRef.current !== anim) return;
+        sheetAnimRef.current = null;
+        setSheetStyle(sheet, "", "");
+        if (sheet.dataset.mobileSheet === "open") onClose();
+      };
+      return;
+    }
+
+    if (still) {
+      setSheetStyle(sheet, "", "");
+      return;
+    }
+
+    setSheetStyle(sheet, "translate3d(0, 0, 0)", "none");
+    const anim = sheet.animate(
+      [
+        { transform: `translate3d(0, ${offsetY}px, 0)` },
+        { transform: "translate3d(0, 0, 0)" },
+      ],
+      { duration: 320, easing: SPRING_PILL },
+    );
+    sheetAnimRef.current = anim;
+    anim.onfinish = () => {
+      if (sheetAnimRef.current !== anim) return;
+      sheetAnimRef.current = null;
+      setSheetStyle(sheet, "", "");
+    };
+  }
+
+  return (
+    <div
+      className="mobile-sheet-bar"
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={(event) => finishGesture(event, false)}
+      onPointerCancel={(event) => finishGesture(event, true)}
+    >
+      <button
+        type="button"
+        className="mobile-sheet-back"
+        aria-label="Back to rankings"
+        onClick={onClose}
+      >
+        <ArrowLeft size={16} aria-hidden="true" />
+        <span>Rankings</span>
+      </button>
+      <span className="mobile-sheet-label">Build detail</span>
+      <span className="mobile-sheet-spacer" aria-hidden="true" />
+    </div>
+  );
+}
+
+export function MetricGrid({
+  objective,
+  selectedMetric,
+  arTotal,
+  aowTile,
+  aowAvailable,
+  aowFirstHitDamage,
+  aowFullSequenceDamage,
+}: {
+  objective: OptimizeRequestDto["objective"];
+  selectedMetric: number | null;
+  arTotal: number;
+  aowTile: boolean;
+  aowAvailable: boolean;
+  aowFirstHitDamage: number | null;
+  aowFullSequenceDamage: number | null;
+}) {
+  const tiles: { label: string; value: string | null; primary?: boolean }[] = [
+    { label: objectiveLabel(objective), value: selectedMetric === null ? null : metricNumber(selectedMetric), primary: true },
+  ];
+  if (objective !== "max_ar") {
+    tiles.push({ label: "AR", value: metricNumber(arTotal) });
+  }
+  if (aowTile) {
+    tiles.push(
+      objective === "aow_full_sequence"
+        ? { label: "1st hit", value: aowAvailable ? metricNumber(aowFirstHitDamage) : null }
+        : { label: "Raw AoW", value: aowAvailable ? metricNumber(aowFullSequenceDamage) : null },
+    );
+  }
+  return (
+    <div className={`metric-grid${tiles.length === 3 ? " metric-grid--three" : ""}`}>
+      {tiles.map((tile) => (
+        <Metric key={tile.label} label={tile.label} value={tile.value} primary={tile.primary} />
+      ))}
     </div>
   );
 }
 
 // A null value is unmodeled: it reads as "Unavailable", in a quieter style than a figure.
-function Metric({ label, value }: { label: string; value: string | null }) {
+function Metric({ label, value, primary = false }: { label: string; value: string | null; primary?: boolean }) {
   return (
-    <div className="metric-tile">
+    <div className={`metric-tile${primary ? " metric-tile--primary" : ""}`}>
       <span>{label}</span>
       <strong className={value === null ? "metric-unavailable" : undefined}>{value ?? "Unavailable"}</strong>
     </div>

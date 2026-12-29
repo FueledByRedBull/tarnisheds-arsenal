@@ -721,7 +721,7 @@ checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 
 [[package]]
 name = "er_optimizer_core"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "brotli",
  "brotli-decompressor",
@@ -2898,7 +2898,7 @@ checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 
 [[package]]
 name = "tarnisheds-arsenal-desktop"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "er_optimizer_core",
  "serde",

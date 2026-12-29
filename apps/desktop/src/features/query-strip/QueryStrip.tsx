@@ -1,4 +1,4 @@
-import { Play, Redo2, RotateCcw, Search, Undo2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Play, Redo2, RotateCcw, Terminal, Undo2 } from "lucide-react";
 import { lazy, ReactNode, Suspense, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import brandMark from "../../assets/brand-mark.png";
 import { CommandAction, CommandContext } from "../../lib/commands";
@@ -39,6 +39,8 @@ import {
 } from "./QueryEditors";
 import { useSearchRunner } from "./useSearchRunner";
 
+const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+
 const CommandPalette = lazy(() => import("../command-palette/CommandPalette")
   .then((module) => ({ default: module.CommandPalette })));
 
@@ -68,6 +70,7 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
   const runner = useSearchRunner();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteLoaded, setPaletteLoaded] = useState(false);
+  const [mobileQueryExpanded, setMobileQueryExpanded] = useState(false);
   const shortcuts = useRef<HTMLDivElement>(null);
   const undoStep = useQueryHistory((state) => state.past.at(-1) ?? null);
   const redoStep = useQueryHistory((state) => state.future.at(-1) ?? null);
@@ -155,6 +158,7 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
 
   function startSearch() {
     if (searchBusy || !catalog) return;
+    setMobileQueryExpanded(false);
     setWorkspace("rankings");
     void runner.runSearch();
   }
@@ -299,7 +303,7 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
   }
 
   return (
-    <header className="query-strip">
+    <header className="query-strip" data-mobile-expanded={mobileQueryExpanded ? "true" : "false"}>
       <div className="strip-line">
         <div className="strip-brand" role="img" aria-label="Tarnished's Arsenal">
           <img src={brandMark} width={30} height={30} alt="" />
@@ -380,7 +384,7 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
           >
             <div className="editor-sections">
               <section aria-labelledby="options-scaling">
-                <h3 id="options-scaling">Scadutree Blessing</h3>
+                <h3 id="options-scaling">DLC scaling</h3>
                 {scadutreeAvailable ? (
                   <ScalingEditor request={request} patchRequest={patchRequest} attackMultipliers={scadutreeMultipliers} />
                 ) : (
@@ -446,11 +450,11 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
               setPaletteOpen(true);
             }}
           >
-            <Search size={15} aria-hidden="true" />
+            <Terminal size={14} aria-hidden="true" />
             <span className="strip-palette-label">Edit anything</span>
-            {/* The hint's text comes from CSS: the button is named by its words, and the shortcut
-                is announced through aria-keyshortcuts. */}
-            <kbd aria-hidden="true" />
+            {/* Shortcut hint renders via CSS ::before so aria-keyshortcuts stays the single AT label
+                and WCAG 2.5.3 label-content-name-mismatch is never tripped when the text label hides. */}
+            <kbd className="strip-kbd" aria-hidden="true" data-shortcut={IS_MAC ? "⌘K" : "Ctrl K"} />
           </button>
           {/* Search keeps its place on every tab; from another tab it opens Rankings, like Ctrl+Enter. */}
           <button
@@ -470,7 +474,35 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
         </div>
       </div>
 
-      <fieldset className="strip-ribbon" disabled={!catalog}>
+      <div className="mobile-query-summary">
+        <button
+          type="button"
+          className="mobile-query-toggle"
+          aria-expanded={mobileQueryExpanded}
+          aria-controls="query-controls-drawer"
+          onClick={() => setMobileQueryExpanded((v) => !v)}
+        >
+          {mobileQueryExpanded ? (
+            <span className="mobile-query-summary-text mobile-query-editing-title">
+              <strong>Edit search &amp; stats</strong>
+              <span>Adjust filters, level, or attributes below</span>
+            </span>
+          ) : (
+            <span className="mobile-query-summary-text">
+              <strong>{`${objectiveLabel(request.objective)} · ${loadout} · ${upgradeSummary}`}</strong>
+              <span>{`${classSummary} · ${fixedStats ? `Total ${currentLevel}` : `Lv ${currentLevel}`} · ${handedness}${optionParts.length ? ` · ${optionParts.length} opt` : ""}`}</span>
+            </span>
+          )}
+          <span className="mobile-query-toggle-action">
+            {mobileQueryExpanded ? "Done" : "Edit"}
+            {mobileQueryExpanded
+              ? <ChevronUp size={15} aria-hidden="true" />
+              : <ChevronDown size={15} aria-hidden="true" />}
+          </span>
+        </button>
+      </div>
+
+      <fieldset id="query-controls-drawer" className="strip-ribbon" disabled={!catalog}>
         <legend className="sr-only">Character stats</legend>
         {/* Starting class sits with the level and stats it sets. */}
         <span className="ribbon-class">
@@ -536,7 +568,7 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
           {EIGHT_STATS.map(({ label, key }, index) => (
             <label
               key={key}
-              className={`ribbon-stat${index === 3 ? " combat-start" : ""}${requirementGaps && (requirementGaps[key] ?? 0) > 0 ? " stat-short" : ""}`}
+              className={`ribbon-stat ${index >= 3 ? "combat-stat" : "base-stat"}${index === 3 ? " combat-start" : ""}${requirementGaps && (requirementGaps[key] ?? 0) > 0 ? " stat-short" : ""}`}
               title={requirementGaps && (requirementGaps[key] ?? 0) > 0 ? `${requirementGaps[key]} below the selected weapon's requirement` : undefined}
             >
               {label}
@@ -584,15 +616,15 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
           {savedCoverageCount ? <span className="ribbon-alert">Profile filters active</span> : null}
         </div>
         <div className="ribbon-end">
-          {runner.isPreparingSearch ? <small className="ribbon-checking" role="status">Checking loadout…</small> : (
-            <SearchProgress searching={isSearching} searchStartedAt={runner.searchStartedAt} objective={objectiveLabel(request.objective)} />
-          )}
+          {runner.isPreparingSearch ? <small className="ribbon-checking" role="status">Checking loadout…</small> : null}
           {isExporting ? <small className="ribbon-checking" id="search-export-hint">{searchWaitingForExport
             ? "Search queued. It runs when the CSV export finishes."
             : "A search started now runs when the CSV export finishes."}</small> : null}
           {coverage}
         </div>
       </fieldset>
+
+      <SearchProgress searching={isSearching} searchStartedAt={runner.searchStartedAt} objective={objectiveLabel(request.objective)} />
 
       <ShortcutsDialog ref={shortcuts} />
       {paletteLoaded ? (
@@ -609,8 +641,8 @@ export function QueryStrip({ profile, coverage, onProfileChange }: {
   );
 }
 
-// The forge bar runs while a search does. A search that lands new rows keeps the same bar,
-// fills it and lets it flare out; one that stops or fails just leaves.
+// The forge bar runs along the bottom edge of the query strip while a search is active,
+// keeping the strip's height invariant across idle, searching, and completed states.
 function SearchProgress({ searching, searchStartedAt, objective }: { searching: boolean; searchStartedAt: number | null; objective: string }) {
   const rows = useDesktopStore((state) => state.rows);
   const [run, setRun] = useState({ searching, rows, landed: false });
@@ -623,38 +655,34 @@ function SearchProgress({ searching, searchStartedAt, objective }: { searching: 
   // The live region stays mounted and names start and finish only, not every progress poll.
   return <>
     <span className="sr-only" role="status">{searching ? "Searching" : run.landed ? `Search done, ${rows.length} ranked` : ""}</span>
-    {searching || run.landed
-      ? <SearchProgressPanel landedRows={searching ? null : rows.length} searchStartedAt={searchStartedAt} objective={objective} />
-      : null}
+    {searching || run.landed ? (
+      <div className="query-strip-progress-overlay">
+        {searching
+          ? <SearchProgressPanel searchStartedAt={searchStartedAt} objective={objective} />
+          : (
+            <div className="progress-strip landed" aria-hidden="true">
+              <span className="forge-bar">
+                <i />
+                <b className="forge-sheen" style={{ width: "100%" }} />
+                <i className="forge-edge" />
+              </span>
+            </div>
+          )}
+      </div>
+    ) : null}
   </>;
 }
 
-function SearchProgressPanel({ landedRows, searchStartedAt, objective }: { landedRows: number | null; searchStartedAt: number | null; objective: string }) {
+function SearchProgressPanel({ searchStartedAt, objective }: { searchStartedAt: number | null; objective: string }) {
   const progress = useDesktopStore((state) => state.progress);
   const [elapsedMs, setElapsedMs] = useState(0);
-  const ticking = landedRows === null && progress === null;
+  const ticking = progress === null;
   useEffect(() => {
     if (!ticking) return;
     const startedAt = searchStartedAt ?? Date.now();
     const tick = window.setInterval(() => setElapsedMs(Date.now() - startedAt), 200);
     return () => window.clearInterval(tick);
   }, [searchStartedAt, ticking]);
-  if (landedRows !== null) {
-    return (
-      <div className="progress-strip landed">
-        <span className="progress-meta">
-          <span>Done</span>
-          <strong>{landedRows}</strong>
-          <span>ranked</span>
-        </span>
-        <span className="forge-bar">
-          <i style={{ transform: "none" }} />
-          <b className="forge-sheen" style={{ width: "100%" }} />
-          <i className="forge-edge" style={{ transform: "none" }} />
-        </span>
-      </div>
-    );
-  }
   const pct = progress ? Math.min(100, (progress.checked / Math.max(progress.total, 1)) * 100) : null;
   const fill = pct === null ? undefined : { transform: `translateX(${pct - 100}%)` };
   return (

@@ -2,12 +2,12 @@
 
 [Home](../../README.md) · [Documentation](../../README.md#documentation) · [Release guide](../releasing.md)
 
-## v0.27.0
+## v0.28.0
 
-Faster exact optimization across both profiles, Schema 7 per-weapon Ash of War overrides
-and SpEffect fixes for Convergence, cancellable browser analysis workers with responsive
-mobile fixes, and dependency updates. Read the [v0.27.0 notes](v0.27.0.md) for the
-changes and download choices.
+Faster level-range, bleed, and Ash of War optimization across both profiles, a refreshed
+dark-glass interface with gliding controls and mobile Build Detail sheet, and bundled
+Inter Variable typography. Read the [v0.28.0 notes](v0.28.0.md) for the changes and
+download choices.
 
 For the current Windows and Linux downloads, visit the
 [latest published release](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/latest),
@@ -17,6 +17,7 @@ or open the [browser edition](https://tarnisheds-arsenal.pages.dev).
 
 | Version | Notes | GitHub release |
 | --- | --- | --- |
+| v0.28.0 | [v0.28.0.md](v0.28.0.md) | [Tarnished's Arsenal v0.28.0](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/tag/v0.28.0) |
 | v0.27.0 | [v0.27.0.md](v0.27.0.md) | [Tarnished's Arsenal v0.27.0](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/tag/v0.27.0) |
 | v0.26.0 | [v0.26.0.md](v0.26.0.md) | [Tarnished's Arsenal v0.26.0](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/tag/v0.26.0) |
 | v0.25.0 | [v0.25.0.md](v0.25.0.md) | [Tarnished's Arsenal v0.25.0](https://github.com/FueledByRedBull/tarnisheds-arsenal/releases/tag/v0.25.0) |

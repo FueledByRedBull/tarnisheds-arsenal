@@ -1,12 +1,12 @@
-// Bahnschrift is a variable system font. Each weight, size and numeric-variant combination the
-// page first lays out loads its own instance, which landed inside the first Search, the first
-// Compare and the first Ctrl+K (6 to 8 ms of one task each). Measuring the combinations the
-// stylesheet uses in an off-screen element while the app is idle moves that cost out of them.
+// Inter Variable is a bundled variable UI font (wght + opsz). Each weight, size and numeric-variant
+// combination the page first lays out loads its own instance, which landed inside the first Search,
+// the first Compare and the first Ctrl+K (6 to 8 ms of one task each). Measuring the combinations
+// the stylesheet uses in an off-screen element while the app is idle moves that cost out of them.
 
 import { IdleTime, whenIdle } from "./idle";
 
 // Weights and sizes come from styles.css: font-weight 400 to 800, and the --text-* sizes that
-// text in Bahnschrift uses (label 12, note 13, body 14, emphasis 16, title 20, heading 22).
+// text in Inter Variable uses (label 12, note 13, body 14, emphasis 16, title 20, heading 22).
 const WEIGHTS = [400, 500, 600, 700, 800] as const;
 const SIZES = [12, 13, 14, 16, 20, 22] as const;
 const SAMPLE = "0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz +-./:%,()";
