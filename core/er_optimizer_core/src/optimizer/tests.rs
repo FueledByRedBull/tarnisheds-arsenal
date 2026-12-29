@@ -1306,10 +1306,10 @@ fn unique_primary_backtrack_rejects_a_tie_at_an_earlier_stage() {
         remaining_free: 2,
         candidate_count: 1,
     };
-    let mut additions = std::array::from_fn(|_| vec![Vec::new(); 3]);
-    additions[STAT_STR][0] = vec![0];
-    additions[STAT_DEX][1] = vec![0, 1];
-    additions[STAT_INT][2] = vec![1];
+    let mut additions: DpAdditions = std::array::from_fn(|_| StatAdditions::Empty);
+    additions[STAT_STR] = StatAdditions::Sparse(vec![vec![0], vec![], vec![]]);
+    additions[STAT_DEX] = StatAdditions::Sparse(vec![vec![], vec![0, 1], vec![]]);
+    additions[STAT_INT] = StatAdditions::Sparse(vec![vec![], vec![], vec![1]]);
 
     assert_eq!(
         unique_primary_combat(&search, &additions, &[STAT_STR, STAT_DEX, STAT_INT], 2),
@@ -1326,13 +1326,10 @@ fn unique_primary_allocation_ignores_ties_in_losing_spends() {
         remaining_free: 2,
         candidate_count: 1,
     };
-    let mut additions = std::array::from_fn(|_| vec![Vec::new(); 3]);
-    additions[STAT_STR][0] = vec![0];
-    additions[STAT_DEX][0] = vec![0];
-    additions[STAT_DEX][1] = vec![1];
-    additions[STAT_INT][0] = vec![0];
-    additions[STAT_INT][1] = vec![0];
-    additions[STAT_INT][2] = vec![2];
+    let mut additions: DpAdditions = std::array::from_fn(|_| StatAdditions::Empty);
+    additions[STAT_STR] = StatAdditions::Sparse(vec![vec![0], vec![], vec![]]);
+    additions[STAT_DEX] = StatAdditions::Sparse(vec![vec![0], vec![1], vec![]]);
+    additions[STAT_INT] = StatAdditions::Sparse(vec![vec![0], vec![0], vec![2]]);
     let ranks = vec![Some(0), Some(0), Some(1)];
     let mut progress = SerialSearchProgress::new(0, 0, |_| {}, || true);
 

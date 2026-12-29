@@ -16,7 +16,7 @@ linked workflow docs. Functions named here live in `core/er_optimizer_core/src/`
 [Feasible domain](#2-feasible-spend-domain) ·
 [Separability](#3-attack-rating-and-separability) ·
 [Recurrence](#4-generalized-lexicographic-dynamic-program) ·
-[Numerical contract](#numerical-contract) · [Claim boundaries](#7-scope-of-the-claims)
+[Numerical contract](#numerical-contract) · [Claim boundaries](#7-scope-of-the-claims) · [Formal verification](#9-formal-verification)
 
 The equations are a fan-made model reconstructed from version-bound regulation data.
 They are not an official FromSoftware specification. The model boundary is summarized
@@ -411,6 +411,32 @@ key.
 Terminal ranks are computed from normalized integer keys. Each component's positive
 scale preserves its order, so only the winning allocation needs direct evaluation.
 
+### Compact DP representations
+
+`exact_dp.rs` keeps the recurrence exact while shrinking state size and memory
+traffic across common active-set shapes:
+
+- **Active-component compaction (`M = 0..5`).** Zero or duplicate normalized
+  components are dropped before the DP runs, dispatching directly to specialized
+  const-generic `i64` or `i128` loops (and promoting to `BigInt` only when a
+  partial-sum overflow bound exceeds `i128`).
+- **One- and two-stat specializations.** Active sets of size 1 and 2 run
+  `run_copy_dp_one` and `run_copy_dp_two` instead of the general layered loop.
+- **Dense flat DP tables.** When the general layered loop runs,
+  `run_copy_dp_dense` stores states in flat contiguous buffers indexed by spend
+  and packs reachable combat vectors into 40 bits inside a `u64` (`UNREACHABLE`
+  is `u64::MAX`).
+- **Bitmask predecessor storage.** `StatAdditions::Mask(Vec<u128>)` records tied
+  predecessor additions in a single `u128` bitmask per destination spend when
+  maximum per-stat addition (or spend for singleton stats) is below 128,
+  avoiding per-state `Vec<u8>` allocations; larger values fall back to
+  `StatAdditions::Sparse`.
+- **Fast coupled normalization.** In `optimizer/coupled.rs`,
+  `normalize_i256_fast` scales coupled-route components directly into `I256`
+  without allocating `BigRational` or `BigInt` whenever every term is
+  `ExactRational::Small` with power-of-two denominators or a `u128` LCM, each
+  component has at most 32 terms, and every scaled entry stays below $2^{250}$.
+
 ### Bounds and scheduling
 
 For AR objectives, an upper bound maximizes each stat's curve independently over
@@ -457,6 +483,34 @@ primary formulas over the same feasible domain, in the objective's primary-pair
 order: physical AR before total AR for Max Physical AR, and bleed before total AR
 for Bleed then AR. Total buff magnitude alone is not sufficient for Max Physical AR.
 Equal pairs retain route and stat tie evaluation.
+
+#### Budget-aware upper concave hull bounds
+
+Before running DP for a candidate, `math/exact_bounds.rs` computes tighter
+integer upper bounds that still respect the point budget $R$ without relying on
+floating-point arithmetic:
+
+- **Ceiling scaling.** Curve entries are pre-rounded toward $+\infty$ at scale
+  $2^{32}$ (`CalcCurveMeta::ceil_q32`), and pre-multiplied coefficients are
+  scaled upward at $2^{24}$ (`UCH_COEFF_SHIFT`), giving combined fixed-point
+  scale $2^{56}$ (`UCH_SHIFT`). Every step rounds strictly upward, so no true
+  allocation can exceed the hull bound.
+- **Upper concave hull and greedy merge.** For each active stat,
+  `push_upper_hull_segments` runs Andrew's monotone chain on
+  $(v, \text{values}[v] - \text{values}[0])$ over $0 \le v \le \max v$.
+  `greedy_hull_gain` then merges segments across stats in descending exact slope
+  order (`dy / dx`), spending within $[p_{\min}, p_{\max}]$ and capping
+  nonpositive-slope segments at $p_{\min}$ so they are never overspent toward
+  $p_{\max}$. Because the upper concave hull lies at or above every discrete
+  point, the greedy merge is a sound upper bound even for non-concave curves.
+- **Range recording invariant.** When recording bounds during a level-range
+  search (`RangeRouteBounds::Record`), the lower spend bound is clamped to
+  $p_{\min} = 0$. A bound computed with nonzero $p_{\min}$ is not transferable
+  to lower levels in the range where $p_{\min}$ shrinks; using $p_{\min} = 0$
+  keeps the recorded bound valid across every lower level.
+- **Coupled correction relaxation.** For non-additive correction records (Section
+  3), the bound replaces `corrBonus` with $\sum_i \max(0, t_i)$, which is always
+  at least the minimum negative term or the sum of nonnegative terms.
 
 #### Upgrade dominance
 
@@ -697,3 +751,34 @@ instead of rounded displayed AR. Zero maximum AR has zero loss. The loss and
 bleed-gain explanation is also subtracted exactly before display projection.
 Neither dominance nor a sacrifice limit establishes proc count, DPS, or a player's
 preferred tradeoff.
+
+## 9. Formal verification
+
+Two automated proof layers back the optimizer's core mathematical and arithmetic
+invariants alongside unit and differential tests:
+
+- **Lean 4 proof suite (`proofs/`).** Targets `leanprover/lean4:v4.37.1` with
+  no Mathlib dependency and 140 public theorems across six modules in
+  `proofs/EldenRingOpt/`: foundational types, exact lexicographic and metric
+  orderings, and the shared `corrBonus` helper (`Basic.lean`, 62), the
+  feasible domain (`FeasibleDomain.lean`, 9), exact normalization
+  (`ExactNormalization.lean`, 16), exact DP optimality and tie-breaking
+  (`ExactDp.lean`, 13), pruning and UCH bounds including Andrew's hull
+  optimality, negative-segment capping at `p_min`, the `p_min = 0` range
+  invariant, and `corrBonus` relaxation (`PruningBounds.lean`, 19), and
+  coupled tail completion, the AR/bleed frontier, and decision-tree query and
+  candidate-pruning lower bounds (`CoupledAndLowerBounds.lean`, 21). CI builds
+  the package and checks `AuditAxioms.lean` so every public theorem is
+  reported and depends only on `{propext, Classical.choice, Quot.sound}`,
+  rejecting `sorry`, `admit`, `native_decide`, `unsafe`, `partial`,
+  `implemented_by`/`extern` attributes, and custom `axiom` declarations.
+- **Bounded Rust verification (`#[cfg(kani)]`).** Twenty-four `#[kani::proof]`
+  harnesses live next to the production code in `math/exact_bounds.rs` (5),
+  `math/exact_value.rs` (8), `optimizer/coupled.rs` (3), and
+  `optimizer/exact_dp.rs` (8). CI runs `cargo-kani --lib --output-format=terse --jobs`
+  on Ubuntu with Kani `0.69.0` and verifies `Cargo.lock` stays unchanged.
+
+These proofs certify the modeled integer recurrences, scaling bounds,
+normalization rules, and low-level Rust helper invariants. They do not replace
+runtime data validation or prove fidelity to the game's compiled `f32` code
+(see [Section 7](#7-scope-of-the-claims)).

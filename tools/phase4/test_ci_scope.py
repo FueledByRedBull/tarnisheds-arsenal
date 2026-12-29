@@ -13,30 +13,49 @@ from tools.phase4.ci_scope import changed_paths, main, select_jobs
 class CiScopeTests(unittest.TestCase):
     def test_conservative_scope(self) -> None:
         cases = [
-            (["README.md", "LICENSE", "docs/release-notes/v0.14.1.md"], (False, False)),
-            (["docs/assets/logo.svg"], (False, False)),
-            (["apps/desktop/src/App.tsx", "docs/performance.md"], (False, True)),
-            (["apps/desktop/tests/search-lifecycle.spec.ts"], (False, True)),
-            (["apps/desktop/vite.config.ts", "apps/desktop/scripts/run-e2e.mjs"], (False, True)),
-            (["core/er_optimizer_core/src/math.rs"], (True, True)),
-            (["apps/desktop/src-tauri/build.rs"], (True, True)),
-            (["apps/desktop/src-tauri/icons/icon.ico"], (True, True)),
-            (["apps/desktop/package-lock.json"], (True, True)),
-            (["data/phase1/weapons.csv", "apps/desktop/src/App.tsx"], (True, True)),
-            (["tools/phase4/ci_scope.py"], (True, True)),
-            ([".github/workflows/ci.yml"], (True, True)),
-            ([".node-version", "docs/releasing.md"], (True, True)),
-            (["docs/new-script.py"], (True, True)),
-            (["unknown/new-file", "README.md"], (True, True)),
-            ([], (True, True)),
-            ([f"docs/{i}.md" for i in range(350)] + ["core/new.rs"], (True, True)),
-            (["docs/space and unicode-\u03b1.md", "docs/new\nline.md"], (False, False)),
+            (["README.md", "LICENSE", "docs/release-notes/v0.14.1.md"], (False, False, False)),
+            (["docs/assets/logo.svg"], (False, False, False)),
+            (["proofs/EldenRingOpt.lean"], (False, False, True)),
+            (["proofs/EldenRingOpt/ExactDp.lean", "proofs/lean-toolchain"], (False, False, True)),
+            (["proofs/AuditAxioms.lean", "docs/design/optimizer-math.md"], (False, False, True)),
+            (["apps/desktop/src/App.tsx", "docs/performance.md"], (False, True, False)),
+            (["apps/desktop/tests/search-lifecycle.spec.ts"], (False, True, False)),
+            (["apps/desktop/vite.config.ts", "apps/desktop/scripts/run-e2e.mjs"], (False, True, False)),
+            (["apps/desktop/src/App.tsx", "proofs/EldenRingOpt/Basic.lean"], (False, True, True)),
+            (["proofs/EldenRingOpt/Basic.lean", "core/er_optimizer_core/src/math.rs"], (True, True, True)),
+            (["proofs/EldenRingOpt/Basic.lean", ".github/workflows/ci.yml"], (True, True, True)),
+            (["core/er_optimizer_core/src/math.rs"], (True, True, True)),
+            (["apps/desktop/src-tauri/build.rs"], (True, True, True)),
+            (["apps/desktop/src-tauri/icons/icon.ico"], (True, True, True)),
+            (["apps/desktop/package-lock.json"], (True, True, True)),
+            (["data/phase1/weapons.csv", "apps/desktop/src/App.tsx"], (True, True, True)),
+            (["tools/phase4/ci_scope.py"], (True, True, True)),
+            ([".github/workflows/ci.yml"], (True, True, True)),
+            ([".node-version", "docs/releasing.md"], (True, True, True)),
+            (["docs/new-script.py"], (True, True, True)),
+            (["unknown/new-file", "README.md"], (True, True, True)),
+            ([], (True, True, True)),
+            ([f"docs/{i}.md" for i in range(350)] + ["core/new.rs"], (True, True, True)),
+            (["docs/space and unicode-\u03b1.md", "docs/new\nline.md"], (False, False, False)),
         ]
         for paths, expected in cases:
             with self.subTest(paths=paths[-2:]):
                 self.assertEqual(select_jobs("pull_request", paths), expected)
                 for event in ("push", "workflow_dispatch", "unknown"):
-                    self.assertEqual(select_jobs(event, paths), (True, True))
+                    self.assertEqual(select_jobs(event, paths), (True, True, True))
+
+    def test_main_writes_rust_frontend_and_lean_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output_file = Path(directory) / "github_output"
+            with (
+                patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_OUTPUT": str(output_file)}),
+                patch("tools.phase4.ci_scope.changed_paths", return_value=["proofs/EldenRingOpt.lean"]),
+            ):
+                main()
+            self.assertEqual(
+                output_file.read_text(encoding="utf-8"),
+                "rust=false\nfrontend=false\nlean=true\n",
+            )
 
     def test_merge_diff_includes_deleted_and_renamed_source(self) -> None:
         scratch = Path(__file__).resolve().parents[2] / ".codex-tmp"
@@ -70,7 +89,7 @@ class CiScopeTests(unittest.TestCase):
             self.assertEqual(set(paths), {
                 "core/old.rs", "core/deleted.rs", "docs/moved.md", "docs/space \u03b1.md",
             })
-            self.assertEqual(select_jobs("pull_request", paths), (True, True))
+            self.assertEqual(select_jobs("pull_request", paths), (True, True, True))
             git("clone", "--depth", "2", root.as_uri(), "shallow")
             self.assertEqual(set(changed_paths(root / "shallow")), set(paths))
 

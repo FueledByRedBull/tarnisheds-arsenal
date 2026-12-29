@@ -221,9 +221,7 @@ fn dyadic_add_sub(ln: i128, ld: i128, rn: i128, rd: i128, subtract: bool) -> Opt
     small_parts_are_safe(numer, denom).then(|| ExactRational::Small(Ratio::new_raw(numer, denom)))
 }
 
-fn cmp_small(left: &SmallRatio, right: &SmallRatio) -> Ordering {
-    let (ln, ld) = (*left.numer(), *left.denom());
-    let (rn, rd) = (*right.numer(), *right.denom());
+fn cmp_small_dyadic(ln: i128, ld: i128, rn: i128, rd: i128) -> Ordering {
     if ln == 0 {
         return 0.cmp(&rn);
     }
@@ -242,33 +240,57 @@ fn cmp_small(left: &SmallRatio, right: &SmallRatio) -> Ordering {
     if ld == rd {
         return ln.cmp(&rn);
     }
-    if (ld as u128).is_power_of_two() && (rd as u128).is_power_of_two() {
-        let (ln, ld) = reduce_powers_of_two(ln, ld);
-        let (rn, rd) = reduce_powers_of_two(rn, rd);
-        let ltz = ld.trailing_zeros();
-        let rtz = rd.trailing_zeros();
-        if ltz >= rtz {
-            return match checked_shl_i128(rn, ltz - rtz) {
-                Some(b) => ln.cmp(&b),
-                None => {
-                    if left_neg {
-                        Ordering::Greater
-                    } else {
-                        Ordering::Less
-                    }
-                }
-            };
-        }
-        return match checked_shl_i128(ln, rtz - ltz) {
-            Some(a) => a.cmp(&rn),
+    let (ln, ld) = reduce_powers_of_two(ln, ld);
+    let (rn, rd) = reduce_powers_of_two(rn, rd);
+    let ltz = ld.trailing_zeros();
+    let rtz = rd.trailing_zeros();
+    if ltz >= rtz {
+        return match checked_shl_i128(rn, ltz - rtz) {
+            Some(b) => ln.cmp(&b),
             None => {
                 if left_neg {
-                    Ordering::Less
-                } else {
                     Ordering::Greater
+                } else {
+                    Ordering::Less
                 }
             }
         };
+    }
+    match checked_shl_i128(ln, rtz - ltz) {
+        Some(a) => a.cmp(&rn),
+        None => {
+            if left_neg {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            }
+        }
+    }
+}
+
+fn cmp_small(left: &SmallRatio, right: &SmallRatio) -> Ordering {
+    let (ln, ld) = (*left.numer(), *left.denom());
+    let (rn, rd) = (*right.numer(), *right.denom());
+    if (ld as u128).is_power_of_two() && (rd as u128).is_power_of_two() {
+        return cmp_small_dyadic(ln, ld, rn, rd);
+    }
+    if ln == 0 {
+        return 0.cmp(&rn);
+    }
+    if rn == 0 {
+        return ln.cmp(&0);
+    }
+    let left_neg = ln < 0;
+    let right_neg = rn < 0;
+    if left_neg != right_neg {
+        return if left_neg {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        };
+    }
+    if ld == rd {
+        return ln.cmp(&rn);
     }
     left.cmp(right)
 }
@@ -341,6 +363,32 @@ fn sub_values(left: &ExactRational, right: &ExactRational) -> ExactRational {
     ExactRational::from_big(left.to_big() - right.to_big())
 }
 
+fn small_mul_fast_path(
+    mut ln: i128,
+    mut ld: i128,
+    mut rn: i128,
+    mut rd: i128,
+) -> Option<(i128, i128)> {
+    if ln == 0 || rn == 0 {
+        return Some((0, 1));
+    }
+    let z1 = ln.unsigned_abs().trailing_zeros().min(ld.trailing_zeros());
+    ln >>= z1;
+    ld >>= z1;
+    let z2 = rn.unsigned_abs().trailing_zeros().min(rd.trailing_zeros());
+    rn >>= z2;
+    rd >>= z2;
+    let z3 = ln.unsigned_abs().trailing_zeros().min(rd.trailing_zeros());
+    ln >>= z3;
+    rd >>= z3;
+    let z4 = rn.unsigned_abs().trailing_zeros().min(ld.trailing_zeros());
+    rn >>= z4;
+    ld >>= z4;
+    let numer = ln.checked_mul(rn)?;
+    let denom = ld.checked_mul(rd)?;
+    small_parts_are_safe(numer, denom).then_some((numer, denom))
+}
+
 fn mul_values(left: &ExactRational, right: &ExactRational) -> ExactRational {
     if left.is_zero() || right.is_zero() {
         return ExactRational::zero();
@@ -352,23 +400,8 @@ fn mul_values(left: &ExactRational, right: &ExactRational) -> ExactRational {
         return left.clone();
     }
     if let (ExactRational::Small(left), ExactRational::Small(right)) = (left, right) {
-        let (mut ln, mut ld) = (*left.numer(), *left.denom());
-        let (mut rn, mut rd) = (*right.numer(), *right.denom());
-        let z1 = ln.unsigned_abs().trailing_zeros().min(ld.trailing_zeros());
-        ln >>= z1;
-        ld >>= z1;
-        let z2 = rn.unsigned_abs().trailing_zeros().min(rd.trailing_zeros());
-        rn >>= z2;
-        rd >>= z2;
-        let z3 = ln.unsigned_abs().trailing_zeros().min(rd.trailing_zeros());
-        ln >>= z3;
-        rd >>= z3;
-        let z4 = rn.unsigned_abs().trailing_zeros().min(ld.trailing_zeros());
-        rn >>= z4;
-        ld >>= z4;
-        if let Some(numer) = ln.checked_mul(rn)
-            && let Some(denom) = ld.checked_mul(rd)
-            && small_parts_are_safe(numer, denom)
+        if let Some((numer, denom)) =
+            small_mul_fast_path(*left.numer(), *left.denom(), *right.numer(), *right.denom())
         {
             return ExactRational::Small(Ratio::new_raw(numer, denom));
         }
@@ -638,7 +671,9 @@ fn small_to_f32(numer: i128, denom: i128) -> Option<f32> {
     if (quotient & 1) != 0 && (r != 0 || (mantissa & 1) != 0) {
         mantissa += 1;
     }
-    let magnitude = (mantissa as f64 * 2f64.powi(1 - shift as i32)) as f32;
+    let exp = 1_i64 - shift;
+    let scale = f64::from_bits(((1023_i64 + exp) as u64) << 52);
+    let magnitude = (mantissa as f64 * scale) as f32;
     Some(if negative { -magnitude } else { magnitude })
 }
 
@@ -940,6 +975,319 @@ mod tests {
             let expected = big_to_f32(&value.to_big());
             assert_eq!(value.to_f32(), expected, "i={i} n={n} d={d}");
             assert_eq!(small_to_f32(n, d), expected, "small i={i} n={n} d={d}");
+        }
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    fn shl_u128_to_u256(val: u128, shift: u32) -> (u128, u128) {
+        if shift == 0 {
+            (0, val)
+        } else {
+            (val >> (128 - shift), val << shift)
+        }
+    }
+
+    fn cmp_exact_dyadic(ln: i128, lshift: u32, rn: i128, rshift: u32) -> Ordering {
+        if ln == 0 {
+            return 0.cmp(&rn);
+        }
+        if rn == 0 {
+            return ln.cmp(&0);
+        }
+        let left_neg = ln < 0;
+        let right_neg = rn < 0;
+        if left_neg != right_neg {
+            return if left_neg {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+        }
+        let lhs = shl_u128_to_u256(ln.unsigned_abs(), rshift);
+        let rhs = shl_u128_to_u256(rn.unsigned_abs(), lshift);
+        let ord = lhs.cmp(&rhs);
+        if left_neg { ord.reverse() } else { ord }
+    }
+
+    #[kani::proof]
+    fn proof_small_parts_are_safe() {
+        let numer: i128 = kani::any();
+        let denom: i128 = kani::any();
+        let safe = small_parts_are_safe(numer, denom);
+        assert_eq!(safe, numer != i128::MIN && denom > 0);
+        if safe {
+            assert!(numer.checked_neg().is_some());
+            assert!(numer.checked_abs().is_some());
+            assert!(denom.checked_neg().is_some());
+            assert!((denom as u128) >= 1);
+            assert!(numer.unsigned_abs() <= i128::MAX as u128);
+        }
+    }
+
+    #[kani::proof]
+    fn proof_checked_shl_i128() {
+        let value: i128 = kani::any();
+        let shift: u32 = kani::any();
+        let result = checked_shl_i128(value, shift);
+        if shift == 0 {
+            assert_eq!(result, Some(value));
+        } else if shift >= 127 || value == i128::MIN {
+            assert_eq!(result, None);
+        } else if let Some(shifted) = result {
+            assert_eq!(shifted >> shift, value);
+            assert_ne!(shifted, i128::MIN);
+        } else {
+            assert!(value.unsigned_abs() > (i128::MAX as u128) >> shift);
+        }
+    }
+
+    #[kani::proof]
+    fn proof_reduce_powers_of_two() {
+        let numer: i128 = kani::any();
+        let denom: i128 = kani::any();
+        kani::assume(small_parts_are_safe(numer, denom));
+        let (rn, rd) = reduce_powers_of_two(numer, denom);
+        assert!(small_parts_are_safe(rn, rd));
+        if numer == 0 {
+            assert_eq!((rn, rd), (0, 1));
+        } else {
+            assert_ne!(rn, 0);
+            assert_eq!(rn < 0, numer < 0);
+            assert!((rn & 1) != 0 || (rd & 1) != 0);
+            let tz = denom.trailing_zeros() - rd.trailing_zeros();
+            assert_eq!(rn << tz, numer);
+            assert_eq!(rd << tz, denom);
+        }
+    }
+
+    #[kani::proof]
+    fn proof_dyadic_add_sub() {
+        let extreme: bool = kani::any();
+        let subtract: bool = kani::any();
+        let (ln, lshift, rn, rshift) = if extreme {
+            const SHIFTS: [u32; 4] = [0, 63, 125, 126];
+            let ls_idx: u8 = kani::any();
+            let rs_idx: u8 = kani::any();
+            kani::assume(ls_idx < 4 && rs_idx < 4);
+            let scale_l: bool = kani::any();
+            let scale_r: bool = kani::any();
+            let ln_raw: i8 = kani::any();
+            let rn_raw: i8 = kani::any();
+            kani::assume(ln_raw != i8::MIN && rn_raw != i8::MIN);
+            let ln = if scale_l {
+                i128::from(ln_raw) << 119
+            } else {
+                i128::from(ln_raw)
+            };
+            let rn = if scale_r {
+                i128::from(rn_raw) << 119
+            } else {
+                i128::from(rn_raw)
+            };
+            (
+                ln,
+                SHIFTS[usize::from(ls_idx)],
+                rn,
+                SHIFTS[usize::from(rs_idx)],
+            )
+        } else {
+            let ln_raw: i32 = kani::any();
+            let rn_raw: i32 = kani::any();
+            let lshift: u32 = kani::any();
+            let rshift: u32 = kani::any();
+            kani::assume(lshift < 16 && rshift < 16);
+            (i128::from(ln_raw), lshift, i128::from(rn_raw), rshift)
+        };
+        let ld = 1_i128 << lshift;
+        let rd = 1_i128 << rshift;
+        kani::assume(small_parts_are_safe(ln, ld) && small_parts_are_safe(rn, rd));
+
+        match dyadic_add_sub(ln, ld, rn, rd, subtract) {
+            None => {}
+            Some(ExactRational::Small(res)) => {
+                assert!(small_parts_are_safe(*res.numer(), *res.denom()));
+                assert!((*res.denom() as u128).is_power_of_two());
+                let (ln_r, ld_r) = reduce_powers_of_two(ln, ld);
+                let (rn_r, rd_r) = reduce_powers_of_two(rn, rd);
+                let ltz = ld_r.trailing_zeros();
+                let rtz = rd_r.trailing_zeros();
+                let max_tz = ltz.max(rtz);
+                let res_tz = res.denom().trailing_zeros();
+                assert!(res_tz <= max_tz);
+                let a = checked_shl_i128(ln_r, max_tz - ltz).expect("dyadic_add_sub succeeded");
+                let b = checked_shl_i128(rn_r, max_tz - rtz).expect("dyadic_add_sub succeeded");
+                let expected = if subtract {
+                    a.checked_sub(b).expect("dyadic_add_sub succeeded")
+                } else {
+                    a.checked_add(b).expect("dyadic_add_sub succeeded")
+                };
+                assert_eq!(*res.numer() << (max_tz - res_tz), expected);
+            }
+            Some(ExactRational::Big(_)) => unreachable!("dyadic_add_sub never returns Big"),
+        }
+
+        // Explicit i128::MIN / overflow rejection boundary checks.
+        assert!(dyadic_add_sub(1_i128 << 126, 1, 1_i128 << 126, 1, false).is_none());
+        assert!(dyadic_add_sub(-(1_i128 << 126), 1, -(1_i128 << 126), 1, false).is_none());
+    }
+
+    #[kani::proof]
+    fn proof_cmp_small_dyadic() {
+        let extreme: bool = kani::any();
+        let (ln, lshift, rn, rshift) = if extreme {
+            const SHIFTS: [u32; 4] = [0, 63, 125, 126];
+            let ls_idx: u8 = kani::any();
+            let rs_idx: u8 = kani::any();
+            kani::assume(ls_idx < 4 && rs_idx < 4);
+            let scale_l: bool = kani::any();
+            let scale_r: bool = kani::any();
+            let ln_raw: i8 = kani::any();
+            let rn_raw: i8 = kani::any();
+            kani::assume(ln_raw != i8::MIN && rn_raw != i8::MIN);
+            let ln = if scale_l {
+                i128::from(ln_raw) << 119
+            } else {
+                i128::from(ln_raw)
+            };
+            let rn = if scale_r {
+                i128::from(rn_raw) << 119
+            } else {
+                i128::from(rn_raw)
+            };
+            (
+                ln,
+                SHIFTS[usize::from(ls_idx)],
+                rn,
+                SHIFTS[usize::from(rs_idx)],
+            )
+        } else {
+            let ln_raw: i32 = kani::any();
+            let rn_raw: i32 = kani::any();
+            let lshift: u32 = kani::any();
+            let rshift: u32 = kani::any();
+            kani::assume(lshift < 16 && rshift < 16);
+            (i128::from(ln_raw), lshift, i128::from(rn_raw), rshift)
+        };
+        let ld = 1_i128 << lshift;
+        let rd = 1_i128 << rshift;
+        kani::assume(small_parts_are_safe(ln, ld) && small_parts_are_safe(rn, rd));
+
+        let lr = cmp_small_dyadic(ln, ld, rn, rd);
+        assert_eq!(cmp_small_dyadic(ln, ld, ln, ld), Ordering::Equal);
+        assert_eq!(lr, cmp_exact_dyadic(ln, lshift, rn, rshift));
+
+        if ln < 0 && rn >= 0 {
+            assert_eq!(lr, Ordering::Less);
+        }
+        if ln > 0 && rn <= 0 {
+            assert_eq!(lr, Ordering::Greater);
+        }
+        if ln == 0 && rn == 0 {
+            assert_eq!(lr, Ordering::Equal);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn proof_cmp_small_general_bounded() {
+        // Max Ratio::cmp recursion depth over [-7..=7] / [1..=7] is 4 (e.g. -3/7 vs -2/5).
+        let an_raw: i8 = kani::any();
+        let ad_raw: u8 = kani::any();
+        let bn_raw: i8 = kani::any();
+        let bd_raw: u8 = kani::any();
+        kani::assume((-7..=7).contains(&an_raw) && (1..=7).contains(&ad_raw));
+        kani::assume((-7..=7).contains(&bn_raw) && (1..=7).contains(&bd_raw));
+
+        let a = Ratio::new_raw(i128::from(an_raw), i128::from(ad_raw));
+        let b = Ratio::new_raw(i128::from(bn_raw), i128::from(bd_raw));
+
+        assert_eq!(cmp_small(&a, &a), Ordering::Equal);
+        let ab = cmp_small(&a, &b);
+        assert_eq!(
+            ab,
+            (i16::from(an_raw) * i16::from(bd_raw)).cmp(&(i16::from(bn_raw) * i16::from(ad_raw)))
+        );
+    }
+
+    #[kani::proof]
+    fn proof_small_mul_fast_path() {
+        let ln_raw: i8 = kani::any();
+        let ld_raw: u8 = kani::any();
+        let rn_raw: i8 = kani::any();
+        let rd_raw: u8 = kani::any();
+        kani::assume((-15..=15).contains(&ln_raw) && (1..=15).contains(&ld_raw));
+        kani::assume((-15..=15).contains(&rn_raw) && (1..=15).contains(&rd_raw));
+
+        let ln = i128::from(ln_raw);
+        let ld = i128::from(ld_raw);
+        let rn = i128::from(rn_raw);
+        let rd = i128::from(rd_raw);
+
+        let (n, d) = small_mul_fast_path(ln, ld, rn, rd).expect("bounded products fit in i128");
+        assert!(small_parts_are_safe(n, d));
+        if ln_raw == 0 || rn_raw == 0 {
+            assert_eq!((n, d), (0, 1));
+        } else {
+            let expected_n = i128::from(i16::from(ln_raw) * i16::from(rn_raw));
+            let expected_d = i128::from(u16::from(ld_raw) * u16::from(rd_raw));
+            let cancelled = ld.trailing_zeros() + rd.trailing_zeros() - d.trailing_zeros();
+            assert_eq!(d << cancelled, expected_d);
+            assert_eq!(n << cancelled, expected_n);
+        }
+
+        // Verify full 128-bit power-of-two cross-cancellation avoids intermediate overflow.
+        const SHIFTS: [u32; 4] = [0, 1, 60, 120];
+        let s_idx: u8 = kani::any();
+        let a_raw: i8 = kani::any();
+        let b_raw: i8 = kani::any();
+        kani::assume(s_idx < 4);
+        kani::assume((-7..=7).contains(&a_raw) && a_raw != 0);
+        kani::assume((-7..=7).contains(&b_raw) && b_raw != 0);
+        let shift = SHIFTS[usize::from(s_idx)];
+        let (cn, cd) = small_mul_fast_path(
+            i128::from(a_raw) << shift,
+            3,
+            i128::from(b_raw),
+            1_i128 << shift,
+        )
+        .expect("cross-cancelled power-of-two product fits in i128");
+        assert!(small_parts_are_safe(cn, cd));
+        assert_eq!(cd, 3);
+        assert_eq!(cn, i128::from(i16::from(a_raw) * i16::from(b_raw)));
+
+        // Concrete overflow check returns None cleanly.
+        assert_eq!(small_mul_fast_path(i128::MAX, 1, 3, 1), None);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(26)]
+    fn proof_small_to_f32_safety() {
+        let test_subnormal: bool = kani::any();
+        let (numer, denom) = if test_subnormal {
+            let neg: bool = kani::any();
+            let shift: u32 = kani::any();
+            kani::assume((120..=126).contains(&shift));
+            (if neg { -1_i128 } else { 1_i128 }, 1_i128 << shift)
+        } else {
+            let numer_raw: i16 = kani::any();
+            let denom_raw: u16 = kani::any();
+            kani::assume(numer_raw != i16::MIN && denom_raw >= 1);
+            (i128::from(numer_raw), i128::from(denom_raw))
+        };
+
+        let value = small_to_f32(numer, denom).expect("small_to_f32 always returns Some");
+        assert!(value.is_finite());
+        if numer == 0 {
+            assert_eq!(value, 0.0);
+            assert!(value.is_sign_positive());
+        } else if numer > 0 {
+            assert!(value > 0.0);
+        } else {
+            assert!(value < 0.0);
         }
     }
 }

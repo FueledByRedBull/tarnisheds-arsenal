@@ -79,3 +79,40 @@ contract.
 
 **Reason.** Waiting on a condition variable eliminates polling backoff latency on fast
 searches without expanding desktop permissions or breaking the wire contract.
+
+## Budget-aware integer UCH bounds and compact exact DP
+
+**Decision.** Pre-DP pruning uses ceiling-scaled integer Upper Concave Hull (UCH)
+bounds (`ceil_q32` at $2^{32}$, coefficient scale $2^{24}$, Andrew's monotone
+chain, and greedy slope merge over `[p_min, p_max]`, clamped to `p_min = 0` when
+recording level-range bounds). The exact DP compacts active normalized components
+(`M = 0..5`), dispatches specialized `i64`/`i128` loops for `|A| = 1, 2` and dense
+flat arrays for larger active sets, stores tied predecessors as `u128` bitmasks
+when maximum per-stat addition (or spend for singleton stats) is below 128, and
+normalizes small coupled routes directly into `I256` via
+`coupled::normalize_i256_fast`.
+
+**Alternatives.** Concave-greedy DP without an exact layered recurrence, which
+runs faster per candidate but drops optimal allocations whenever a scaling curve
+is not strictly discretely concave.
+
+**Reason.** Elden Ring scaling curves violate strict discrete concavity because
+of `f32`-ULP kinks and the two-handed STR `floor(3s/2)` sawtooth. Using UCH only
+for upward-rounded pre-DP bounds while keeping the exact layered DP preserves the
+exact scoring contract.
+
+## Pure Lean 4 proof suite and bounded Kani CI verification
+
+**Decision.** Mathematical theorems live in `proofs/` as pure Lean 4 (`v4.37.1`,
+zero Mathlib), built and axiom-audited in CI so theorems use only
+`{propext, Classical.choice, Quot.sound}`. Low-level Rust arithmetic and helper
+invariants use 24 `#[cfg(kani)]` harnesses verified by Kani `0.69.0` on Ubuntu CI
+runners.
+
+**Alternatives.** Rocq/Coq or Mathlib-backed Lean 4, which add heavy dependency
+caches and slow CI runs; running Kani on Windows runners, which Kani's CBMC
+backend does not support.
+
+**Reason.** Zero-dependency Lean 4 builds quickly in CI and works natively on
+Windows developer machines, while Ubuntu-only Kani checks the actual Rust
+arithmetic and DP helper code without blocking Windows development.

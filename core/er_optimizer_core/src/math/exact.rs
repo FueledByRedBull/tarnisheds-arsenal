@@ -4,6 +4,17 @@ use std::sync::Arc;
 use super::exact_value::ExactRational;
 use num_traits::{One, ToPrimitive, Zero, float::FloatCore};
 
+#[path = "exact_bounds.rs"]
+#[allow(dead_code)] // Items wired into optimizer.rs by Lane 2E.
+pub mod exact_bounds;
+
+#[allow(unused_imports)]
+pub(crate) use exact_bounds::{
+    FastRouteBoundCache, ScaledBound, ScaledRouteBound, fast_scalar_route_box_bound,
+    scaled_ar_with_buff_lt_cutoff, scaled_bound_to_exact, scaled_u128_lt_exact, uch_ar_base_bound,
+    uch_ar_upper_bound, uch_route_upper_bound,
+};
+
 use crate::model::{
     AowAttackRow, COMBAT_STAT_COUNT, DAMAGE_TYPE_COUNT, DamageBreakdown, DamageType, GameData,
     ReinforceLevel, STAT_ARC, Stats, Weapon,
@@ -1093,6 +1104,8 @@ pub(crate) fn exact_scalar_route(
 pub(crate) struct RouteBoundCache<'a> {
     curve_maxima: CurveMaxima,
     terms: Vec<(u8, [Option<SkillWeaponTerms<'a>>; DAMAGE_TYPE_COUNT])>,
+    #[allow(dead_code)] // Wired into optimizer.rs by Lane 2E.
+    pub(crate) fast: FastRouteBoundCache,
 }
 
 /// Bounds a route over independent stat intervals; the STR interval must cover raw and
@@ -1111,9 +1124,41 @@ pub(crate) fn exact_scalar_route_upper_bound<'a>(
     max_stat_values: [u16; COMBAT_STAT_COUNT],
     cache: &mut RouteBoundCache<'a>,
 ) -> Result<(ExactRational, ExactRational), String> {
+    exact_scalar_route_upper_bound_need(
+        route,
+        weapon,
+        upgrade,
+        damage_multiplier,
+        data,
+        min_stat_values,
+        max_stat_values,
+        true,
+        true,
+        cache,
+    )
+}
+
+/// Variant of `exact_scalar_route_upper_bound` that skips computing unused components when
+/// `need_first` or `need_full` is `false` (unused slots return `0`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn exact_scalar_route_upper_bound_need<'a>(
+    route: &ScalarAowRoute<'_>,
+    weapon: &Weapon,
+    upgrade: u8,
+    damage_multiplier: f32,
+    data: &'a GameData,
+    min_stat_values: [u16; COMBAT_STAT_COUNT],
+    max_stat_values: [u16; COMBAT_STAT_COUNT],
+    need_first: bool,
+    need_full: bool,
+    cache: &mut RouteBoundCache<'a>,
+) -> Result<(ExactRational, ExactRational), String> {
     let damage_multiplier = rational(damage_multiplier, "damage multiplier")?;
     let mut first_hit = ExactRational::zero();
     let mut full_sequence = ExactRational::zero();
+    if !need_first && !need_full {
+        return Ok((first_hit, full_sequence));
+    }
     for hit in &route.hits {
         let mut damage = ExactRational::zero();
         for damage_type in DamageType::ALL {
@@ -1142,8 +1187,14 @@ pub(crate) fn exact_scalar_route_upper_bound<'a>(
         }
         scale_if_needed(&mut damage, &damage_multiplier);
         // The first nonzero hit may vary with stats; zero bounds a route without one.
-        first_hit = first_hit.max(damage.clone());
-        add_nonzero(&mut full_sequence, damage);
+        if need_full {
+            if need_first && damage > first_hit {
+                first_hit = damage.clone();
+            }
+            add_nonzero(&mut full_sequence, damage);
+        } else if need_first && damage > first_hit {
+            first_hit = damage;
+        }
     }
     Ok((first_hit, full_sequence))
 }
@@ -1164,6 +1215,7 @@ fn skill_damage_bound<'a>(
     let RouteBoundCache {
         curve_maxima,
         terms,
+        fast: _,
     } = cache;
     let upgrade_idx = match terms.iter().position(|(cached, _)| *cached == upgrade) {
         Some(index) => index,

@@ -9,6 +9,7 @@ codegen-units = 1
 
 [lints.rust]
 unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [dependencies]
 brotli-decompressor = "6"

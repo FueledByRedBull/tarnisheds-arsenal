@@ -17,6 +17,32 @@ type BigKey<const N: usize> = Key<BigInt, N>;
 type BigDeltas<const N: usize> = [Vec<BigKey<N>>; COMBAT_STAT_COUNT];
 type SmallKey<const N: usize> = Key<i128, N>;
 type SmallDeltas<const N: usize> = [Vec<SmallKey<N>>; COMBAT_STAT_COUNT];
+type DynBigDeltas = [Vec<Vec<BigInt>>; COMBAT_STAT_COUNT];
+type DynSmallDeltas = [Vec<Vec<i128>>; COMBAT_STAT_COUNT];
+type BigCoreResult = (Vec<Vec<BigInt>>, Vec<u64>, usize, DpAdditions);
+
+/// Sentinel for unreachable packed combat vectors. Valid packed values use only 40 bits.
+const UNREACHABLE: u64 = u64::MAX;
+
+/// Polls once per `POLL_STRIDE` ticks: a poll costs more than the exact arithmetic of one
+/// table entry, and a stride is still microseconds of work.
+const POLL_STRIDE: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StatAdditions {
+    Empty,
+    Mask(Vec<u128>),
+    Sparse(Vec<Vec<u8>>),
+}
+
+pub type DpAdditions = [StatAdditions; COMBAT_STAT_COUNT];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompactDpResult {
+    pub combat: Vec<Option<Combat>>,
+    pub additions: DpAdditions,
+    pub ranks: Vec<Option<usize>>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DpResult {
@@ -25,6 +51,158 @@ pub struct DpResult {
     pub ranks: Vec<Option<usize>>,
 }
 
+trait DpInt: Copy + Ord + Add<Output = Self> + Default {
+    fn zero() -> Self;
+}
+
+impl DpInt for i64 {
+    #[inline(always)]
+    fn zero() -> Self {
+        0
+    }
+}
+
+impl DpInt for i128 {
+    #[inline(always)]
+    fn zero() -> Self {
+        0
+    }
+}
+
+#[inline(always)]
+const fn pack_combat(c: Combat) -> u64 {
+    ((c[0] as u64) << 32)
+        | ((c[1] as u64) << 24)
+        | ((c[2] as u64) << 16)
+        | ((c[3] as u64) << 8)
+        | (c[4] as u64)
+}
+
+#[inline(always)]
+const fn unpack_combat(packed: u64) -> Combat {
+    [
+        (packed >> 32) as u8,
+        (packed >> 24) as u8,
+        (packed >> 16) as u8,
+        (packed >> 8) as u8,
+        packed as u8,
+    ]
+}
+
+#[inline(always)]
+const fn set_combat_stat(packed: u64, stat: usize, value: u8) -> u64 {
+    let shift = (COMBAT_STAT_COUNT - 1 - stat) * 8;
+    (packed & !(0xFF_u64 << shift)) | ((value as u64) << shift)
+}
+
+#[derive(Default)]
+struct PollTicker(usize);
+
+impl PollTicker {
+    #[inline]
+    fn tick(&mut self, should_continue: &mut dyn FnMut() -> bool) -> Result<(), SearchError> {
+        self.0 += 1;
+        if self.0.is_multiple_of(POLL_STRIDE) {
+            check_continue(should_continue)?;
+        }
+        Ok(())
+    }
+}
+
+fn check_continue<F: FnMut() -> bool + ?Sized>(should_continue: &mut F) -> Result<(), SearchError> {
+    if should_continue() {
+        Ok(())
+    } else {
+        Err(SearchError::Cancelled)
+    }
+}
+
+#[inline]
+fn validate_active_deltas<T>(
+    deltas: &[Vec<T>; COMBAT_STAT_COUNT],
+    active: [bool; COMBAT_STAT_COUNT],
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<(), SearchError> {
+    for stat in 0..COMBAT_STAT_COUNT {
+        if !active[stat] {
+            continue;
+        }
+        check_continue(should_continue)?;
+        if deltas[stat].is_empty() {
+            return Err(format!("exact DP stat {stat} is missing its zero delta").into());
+        }
+    }
+    Ok(())
+}
+
+#[inline]
+fn validate_stat_add_range(min_val: u8, max_add: usize) -> Result<(), SearchError> {
+    let add_u8 = u8::try_from(max_add).map_err(|_| "exact DP addition exceeds u8".to_string())?;
+    min_val
+        .checked_add(add_u8)
+        .ok_or_else(|| "exact DP combat stat exceeds u8".to_string())?;
+    Ok(())
+}
+
+fn empty_dp_additions() -> DpAdditions {
+    std::array::from_fn(|_| StatAdditions::Empty)
+}
+
+fn additions_to_dp(additions: &Additions) -> DpAdditions {
+    std::array::from_fn(|stat| {
+        if additions[stat].is_empty() {
+            StatAdditions::Empty
+        } else {
+            StatAdditions::Sparse(additions[stat].clone())
+        }
+    })
+}
+
+fn compact_to_dp_result(
+    compact: CompactDpResult,
+    active: [bool; COMBAT_STAT_COUNT],
+    track_additions: bool,
+    slots: usize,
+) -> DpResult {
+    let mut additions: Additions = std::array::from_fn(|_| Vec::new());
+    if track_additions {
+        for (stat, entry) in compact.additions.into_iter().enumerate() {
+            if !active[stat] {
+                continue;
+            }
+            additions[stat] = match entry {
+                StatAdditions::Empty => vec![Vec::new(); slots],
+                StatAdditions::Mask(masks) => {
+                    let mut expanded = vec![Vec::new(); slots];
+                    for (destination, mut mask) in masks.into_iter().enumerate() {
+                        if destination >= slots || mask == 0 {
+                            continue;
+                        }
+                        let mut list = Vec::with_capacity(mask.count_ones() as usize);
+                        while mask != 0 {
+                            let add = mask.trailing_zeros() as u8;
+                            mask &= mask - 1;
+                            list.push(add);
+                        }
+                        expanded[destination] = list;
+                    }
+                    expanded
+                }
+                StatAdditions::Sparse(mut vecs) => {
+                    vecs.resize_with(slots, Vec::new);
+                    vecs
+                }
+            };
+        }
+    }
+    DpResult {
+        combat: compact.combat,
+        additions,
+        ranks: compact.ranks,
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub fn solve<const N: usize>(
     base: &[BigRational; N],
@@ -41,34 +219,45 @@ pub fn solve<const N: usize>(
         .ok_or_else(|| "exact DP budget is too large".to_string())?;
     check_continue(should_continue)?;
     let normalized = normalize(base, deltas, active, slots, should_continue)?;
-    if normalized.fits_i128 {
-        let (base, deltas) = to_i128(&normalized)?;
-        run_dp(
-            base,
-            deltas,
+    let dp_allowed = allowed.map(additions_to_dp);
+    let compact = if normalized.fits_i128 {
+        let (_base, small_deltas) = to_i128(&normalized)?;
+        run_big_normalized_from_i128(
+            &small_deltas,
             mins,
             active,
             budget,
             primary_only,
             primary_only,
-            allowed,
+            dp_allowed.as_ref(),
+            true,
             should_continue,
-        )
+        )?
     } else {
-        run_dp(
-            normalized.base,
-            normalized.deltas,
+        let (kept_indices, compacted_deltas) = compact_big_deltas(
+            &normalized.deltas,
+            active,
+            slots,
+            primary_only,
+            should_continue,
+        )?;
+        let _ = kept_indices;
+        run_big_dp_compact(
+            compacted_deltas,
             mins,
             active,
             budget,
             primary_only,
             primary_only,
-            allowed,
+            dp_allowed.as_ref(),
+            true,
             should_continue,
-        )
-    }
+        )?
+    };
+    Ok(compact_to_dp_result(compact, active, primary_only, slots))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub fn solve_exact<const N: usize>(
     base: &[ExactRational; N],
@@ -83,56 +272,466 @@ pub fn solve_exact<const N: usize>(
     let slots = budget
         .checked_add(1)
         .ok_or_else(|| "exact DP budget is too large".to_string())?;
-    check_continue(should_continue)?;
-    let Some((base, deltas)) = normalize_small(base, deltas, active, slots, should_continue)?
-    else {
-        let base = std::array::from_fn(|component| base[component].to_big());
-        let mut big_deltas: [Vec<[BigRational; N]>; COMBAT_STAT_COUNT] =
-            std::array::from_fn(|_| Vec::new());
-        for (stat, values) in deltas.iter().enumerate() {
-            for delta in values {
-                check_continue(should_continue)?;
-                big_deltas[stat].push(std::array::from_fn(|component| delta[component].to_big()));
-            }
-        }
-        return solve(
-            &base,
-            &big_deltas,
-            mins,
-            active,
-            budget,
-            primary_only,
-            allowed,
-            should_continue,
-        );
-    };
-    run_dp(
+    let dp_allowed = allowed.map(additions_to_dp);
+    let compact = solve_exact_compact(
         base,
         deltas,
         mins,
         active,
         budget,
         primary_only,
+        dp_allowed.as_ref(),
+        true,
+        should_continue,
+    )?;
+    Ok(compact_to_dp_result(compact, active, primary_only, slots))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn solve_exact_compact<const N: usize>(
+    base: &[ExactRational; N],
+    deltas: &[Vec<[ExactRational; N]>; COMBAT_STAT_COUNT],
+    mins: Combat,
+    active: [bool; COMBAT_STAT_COUNT],
+    budget: usize,
+    primary_only: bool,
+    allowed: Option<&DpAdditions>,
+    need_ranks: bool,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<CompactDpResult, SearchError> {
+    let _ = base; // Constant base cancels out of every comparison and ranking.
+    let slots = budget
+        .checked_add(1)
+        .ok_or_else(|| "exact DP budget is too large".to_string())?;
+    check_continue(should_continue)?;
+    validate_active_deltas(deltas, active, should_continue)?;
+    let used_components = if primary_only { N.min(2) } else { N };
+    let mut ticker = PollTicker::default();
+
+    let kept_components = find_kept_exact_components(
+        deltas,
+        active,
+        slots,
+        used_components,
+        &mut ticker,
+        should_continue,
+    )?;
+
+    if kept_components.is_empty() {
+        return run_copy_dp_zero(
+            mins,
+            active,
+            deltas,
+            budget,
+            primary_only,
+            primary_only,
+            allowed,
+            need_ranks,
+            should_continue,
+        );
+    }
+
+    if kept_components.len() <= COMBAT_STAT_COUNT
+        && let Some((small_deltas, max_bound)) = normalize_kept_small(
+            deltas,
+            active,
+            slots,
+            &kept_components,
+            &mut ticker,
+            should_continue,
+        )?
+    {
+        if max_bound <= i128::from(i64::MAX) {
+            return dispatch_copy_dp_i64(
+                &small_deltas,
+                kept_components.len(),
+                mins,
+                active,
+                budget,
+                primary_only,
+                primary_only,
+                allowed,
+                need_ranks,
+                should_continue,
+            );
+        } else {
+            return dispatch_copy_dp_i128(
+                &small_deltas,
+                kept_components.len(),
+                mins,
+                active,
+                budget,
+                primary_only,
+                primary_only,
+                allowed,
+                need_ranks,
+                should_continue,
+            );
+        }
+    }
+
+    let big_deltas = normalize_kept_big(deltas, active, slots, &kept_components, should_continue)?;
+    run_big_dp_compact(
+        big_deltas,
+        mins,
+        active,
+        budget,
+        primary_only,
+        primary_only,
+        allowed,
+        need_ranks,
+        should_continue,
+    )
+}
+
+/// Finds the best `(spend, combat)` in `p_min..=p_max` comparing raw completed active stats
+/// (with inactive stats left at `mins`). Callers that must fill inactive stats before comparing
+/// across different spends must use [`solve_exact_compact`] with `need_ranks: false` instead.
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub fn solve_exact_best<const N: usize>(
+    base: &[ExactRational; N],
+    deltas: &[Vec<[ExactRational; N]>; COMBAT_STAT_COUNT],
+    mins: Combat,
+    active: [bool; COMBAT_STAT_COUNT],
+    budget: usize,
+    p_min: usize,
+    p_max: usize,
+    primary_only: bool,
+    allowed: Option<&DpAdditions>,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<Option<(usize, Combat)>, SearchError> {
+    let _ = base; // Constant base cancels out of every comparison.
+    let slots = budget
+        .checked_add(1)
+        .ok_or_else(|| "exact DP budget is too large".to_string())?;
+    check_continue(should_continue)?;
+    validate_active_deltas(deltas, active, should_continue)?;
+    let p_end = p_max.min(budget);
+    if p_min > p_end {
+        return Ok(None);
+    }
+
+    let used_components = if primary_only { N.min(2) } else { N };
+    let mut ticker = PollTicker::default();
+    let kept_components = find_kept_exact_components(
+        deltas,
+        active,
+        slots,
+        used_components,
+        &mut ticker,
+        should_continue,
+    )?;
+
+    if kept_components.is_empty() {
+        return run_copy_dp_zero_best(
+            mins,
+            active,
+            deltas,
+            budget,
+            p_min,
+            p_end,
+            allowed,
+            should_continue,
+        );
+    }
+
+    if kept_components.len() <= COMBAT_STAT_COUNT
+        && let Some((small_deltas, max_bound)) = normalize_kept_small(
+            deltas,
+            active,
+            slots,
+            &kept_components,
+            &mut ticker,
+            should_continue,
+        )?
+    {
+        if max_bound <= i128::from(i64::MAX) {
+            return dispatch_copy_dp_best_i64(
+                &small_deltas,
+                kept_components.len(),
+                mins,
+                active,
+                budget,
+                p_min,
+                p_end,
+                primary_only,
+                allowed,
+                should_continue,
+            );
+        } else {
+            return dispatch_copy_dp_best_i128(
+                &small_deltas,
+                kept_components.len(),
+                mins,
+                active,
+                budget,
+                p_min,
+                p_end,
+                primary_only,
+                allowed,
+                should_continue,
+            );
+        }
+    }
+
+    let big_deltas = normalize_kept_big(deltas, active, slots, &kept_components, should_continue)?;
+    run_big_dp_best(
+        big_deltas,
+        mins,
+        active,
+        budget,
+        p_min,
+        p_end,
         primary_only,
         allowed,
         should_continue,
     )
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 struct Normalized<const N: usize> {
     base: BigKey<N>,
     deltas: BigDeltas<N>,
     fits_i128: bool,
 }
 
-fn check_continue<F: FnMut() -> bool + ?Sized>(should_continue: &mut F) -> Result<(), SearchError> {
-    if should_continue() {
-        Ok(())
-    } else {
-        Err(SearchError::Cancelled)
+fn find_kept_exact_components<const N: usize>(
+    deltas: &[Vec<[ExactRational; N]>; COMBAT_STAT_COUNT],
+    active: [bool; COMBAT_STAT_COUNT],
+    slots: usize,
+    used_components: usize,
+    ticker: &mut PollTicker,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<Vec<usize>, SearchError> {
+    let mut kept = Vec::with_capacity(used_components);
+    for component in 0..used_components {
+        check_continue(should_continue)?;
+        let mut all_zero = true;
+        'zero_check: for (stat, values) in deltas.iter().enumerate() {
+            if !active[stat] {
+                continue;
+            }
+            for value in values.iter().take(slots) {
+                ticker.tick(should_continue)?;
+                if !value[component].is_zero() {
+                    all_zero = false;
+                    break 'zero_check;
+                }
+            }
+        }
+        if all_zero {
+            continue;
+        }
+        let mut duplicate = false;
+        for &previous in &kept {
+            let mut same = true;
+            'dup_check: for (stat, values) in deltas.iter().enumerate() {
+                if !active[stat] {
+                    continue;
+                }
+                for value in values.iter().take(slots) {
+                    ticker.tick(should_continue)?;
+                    if value[component] != value[previous] {
+                        same = false;
+                        break 'dup_check;
+                    }
+                }
+            }
+            if same {
+                duplicate = true;
+                break;
+            }
+        }
+        if !duplicate {
+            kept.push(component);
+        }
     }
+    Ok(kept)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+fn compact_big_deltas<const N: usize>(
+    deltas: &BigDeltas<N>,
+    active: [bool; COMBAT_STAT_COUNT],
+    slots: usize,
+    primary_only: bool,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<(Vec<usize>, DynBigDeltas), SearchError> {
+    let used_components = if primary_only { N.min(2) } else { N };
+    let mut kept = Vec::with_capacity(used_components);
+    for component in 0..used_components {
+        check_continue(should_continue)?;
+        let all_zero = deltas.iter().enumerate().all(|(stat, values)| {
+            !active[stat]
+                || values
+                    .iter()
+                    .take(slots)
+                    .all(|value| value[component].is_zero())
+        });
+        if all_zero {
+            continue;
+        }
+        let duplicate = kept.iter().any(|&previous| {
+            deltas.iter().enumerate().all(|(stat, values)| {
+                !active[stat]
+                    || values
+                        .iter()
+                        .take(slots)
+                        .all(|value| value[component] == value[previous])
+            })
+        });
+        if !duplicate {
+            kept.push(component);
+        }
+    }
+    let mut out: [Vec<Vec<BigInt>>; COMBAT_STAT_COUNT] = std::array::from_fn(|_| Vec::new());
+    for stat in 0..COMBAT_STAT_COUNT {
+        if !active[stat] {
+            continue;
+        }
+        let len = deltas[stat].len().min(slots);
+        let mut stat_out = Vec::with_capacity(len);
+        for row in deltas[stat].iter().take(len) {
+            stat_out.push(
+                kept.iter()
+                    .map(|&component| row[component].clone())
+                    .collect(),
+            );
+        }
+        out[stat] = stat_out;
+    }
+    Ok((kept, out))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+fn run_big_normalized_from_i128<const N: usize>(
+    deltas: &SmallDeltas<N>,
+    mins: Combat,
+    active: [bool; COMBAT_STAT_COUNT],
+    budget: usize,
+    primary_only: bool,
+    track_additions: bool,
+    allowed: Option<&DpAdditions>,
+    need_ranks: bool,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<CompactDpResult, SearchError> {
+    let slots = budget + 1;
+    let used_components = if primary_only { N.min(2) } else { N };
+    let mut kept = Vec::with_capacity(used_components);
+    for component in 0..used_components {
+        let all_zero = deltas.iter().enumerate().all(|(stat, values)| {
+            !active[stat] || values.iter().take(slots).all(|v| v[component] == 0)
+        });
+        if all_zero {
+            continue;
+        }
+        let dup = kept.iter().any(|&prev| {
+            deltas.iter().enumerate().all(|(stat, values)| {
+                !active[stat] || values.iter().take(slots).all(|v| v[component] == v[prev])
+            })
+        });
+        if !dup {
+            kept.push(component);
+        }
+    }
+    if kept.is_empty() {
+        return run_copy_dp_zero(
+            mins,
+            active,
+            deltas,
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        );
+    }
+    let mut packed: [Vec<Vec<i128>>; COMBAT_STAT_COUNT] = std::array::from_fn(|_| Vec::new());
+    let mut max_bound = 0_i128;
+    let mut fits_i128 = true;
+    for stat in 0..COMBAT_STAT_COUNT {
+        if !active[stat] {
+            continue;
+        }
+        let len = deltas[stat].len().min(slots);
+        packed[stat] = Vec::with_capacity(len);
+        for row in deltas[stat].iter().take(len) {
+            packed[stat].push(kept.iter().map(|&c| row[c]).collect());
+        }
+    }
+    for k in 0..kept.len() {
+        let mut bound = 0_i128;
+        for (stat, stat_deltas) in packed.iter().enumerate() {
+            if !active[stat] {
+                continue;
+            }
+            let mut max_mag = 0_i128;
+            for delta in stat_deltas {
+                let Some(mag) = delta[k].checked_abs() else {
+                    fits_i128 = false;
+                    break;
+                };
+                max_mag = max_mag.max(mag);
+            }
+            let Some(next) = bound.checked_add(max_mag) else {
+                fits_i128 = false;
+                break;
+            };
+            bound = next;
+        }
+        max_bound = max_bound.max(bound);
+    }
+    if fits_i128 && kept.len() <= COMBAT_STAT_COUNT {
+        if max_bound <= i128::from(i64::MAX) {
+            return dispatch_copy_dp_i64(
+                &packed,
+                kept.len(),
+                mins,
+                active,
+                budget,
+                primary_only,
+                track_additions,
+                allowed,
+                need_ranks,
+                should_continue,
+            );
+        }
+        return dispatch_copy_dp_i128(
+            &packed,
+            kept.len(),
+            mins,
+            active,
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        );
+    }
+    let big: [Vec<Vec<BigInt>>; COMBAT_STAT_COUNT] = std::array::from_fn(|stat| {
+        packed[stat]
+            .iter()
+            .map(|row| row.iter().copied().map(BigInt::from).collect())
+            .collect()
+    });
+    run_big_dp_compact(
+        big,
+        mins,
+        active,
+        budget,
+        primary_only,
+        track_additions,
+        allowed,
+        need_ranks,
+        should_continue,
+    )
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn normalize<const N: usize>(
     base: &[BigRational; N],
     deltas: &[Vec<[BigRational; N]>; COMBAT_STAT_COUNT],
@@ -295,23 +894,321 @@ fn normalize<const N: usize>(
     })
 }
 
-/// Polls once per `POLL_STRIDE` ticks: a poll costs more than the exact arithmetic of one
-/// table entry, and a stride is still microseconds of work.
-#[derive(Default)]
-struct PollTicker(usize);
-
-const POLL_STRIDE: usize = 64;
-
-impl PollTicker {
-    fn tick(&mut self, should_continue: &mut dyn FnMut() -> bool) -> Result<(), SearchError> {
-        self.0 += 1;
-        if self.0.is_multiple_of(POLL_STRIDE) {
-            check_continue(should_continue)?;
+fn normalize_kept_big<const N: usize>(
+    deltas: &[Vec<[ExactRational; N]>; COMBAT_STAT_COUNT],
+    active: [bool; COMBAT_STAT_COUNT],
+    slots: usize,
+    kept_components: &[usize],
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<[Vec<Vec<BigInt>>; COMBAT_STAT_COUNT], SearchError> {
+    let mut out: [Vec<Vec<BigInt>>; COMBAT_STAT_COUNT] = std::array::from_fn(|_| Vec::new());
+    let stat_lens: [usize; COMBAT_STAT_COUNT] = std::array::from_fn(|stat| {
+        if active[stat] {
+            deltas[stat].len().min(slots)
+        } else {
+            0
         }
-        Ok(())
+    });
+    for stat in 0..COMBAT_STAT_COUNT {
+        if active[stat] {
+            out[stat] = vec![vec![BigInt::zero(); kept_components.len()]; stat_lens[stat]];
+        }
     }
+    let total_values: usize = stat_lens.iter().sum();
+    let mut values = Vec::with_capacity(total_values);
+    for (k_idx, &component) in kept_components.iter().enumerate() {
+        check_continue(should_continue)?;
+        let mut denominator_exponent = Some(0usize);
+        let mut denominator = None;
+        for (stat, stat_deltas) in deltas.iter().enumerate() {
+            if !active[stat] {
+                continue;
+            }
+            for delta in stat_deltas.iter().take(slots) {
+                check_continue(should_continue)?;
+                let big = delta[component].to_big();
+                collect_denominator(&mut denominator_exponent, &mut denominator, big.denom());
+            }
+        }
+        values.clear();
+        let denominator = denominator.as_ref();
+        for (stat, stat_deltas) in deltas.iter().enumerate() {
+            if !active[stat] {
+                continue;
+            }
+            for delta in stat_deltas.iter().take(slots) {
+                check_continue(should_continue)?;
+                let big = delta[component].to_big();
+                values.push(match denominator_exponent {
+                    Some(exponent) => scale_rational_dyadic(&big, exponent),
+                    None => scale_rational(&big, denominator.expect("generic denominator")),
+                });
+            }
+        }
+        let mut divisor = BigInt::zero();
+        for value in &values {
+            check_continue(should_continue)?;
+            divisor = divisor.gcd(value);
+            if divisor.is_one() {
+                break;
+            }
+        }
+        if !divisor.is_zero() && !divisor.is_one() {
+            for value in &mut values {
+                check_continue(should_continue)?;
+                *value /= &divisor;
+            }
+        }
+        let mut idx = 0;
+        for (stat, &len) in stat_lens.iter().enumerate() {
+            if !active[stat] {
+                continue;
+            }
+            for row in out[stat].iter_mut().take(len) {
+                row[k_idx] = std::mem::take(&mut values[idx]);
+                idx += 1;
+            }
+        }
+    }
+    Ok(out)
 }
 
+/// Computes the checked sum of per-active-stat max absolute values for a flat slice of
+/// normalized integer delta values laid out sequentially by active stat.
+#[inline]
+fn checked_max_bound_flat(values: &[i128], stat_lens: &[usize; COMBAT_STAT_COUNT]) -> Option<i128> {
+    let mut offset = 0usize;
+    let mut bound = 0_i128;
+    for &len in stat_lens {
+        if len == 0 {
+            continue;
+        }
+        let mut max_mag = 0_i128;
+        for &val in &values[offset..offset + len] {
+            let mag = val.checked_abs()?;
+            if mag > max_mag {
+                max_mag = mag;
+            }
+        }
+        bound = bound.checked_add(max_mag)?;
+        offset += len;
+    }
+    Some(bound)
+}
+
+/// Normalizes kept components into `i128` using:
+/// 1. Dyadic bit-shift fast path when all denominators are powers of 2 (zero divisions).
+/// 2. Immediate common power-of-2 stripping (`min_tz` right shift).
+/// 3. Early overflow-bound check: if `max_bound <= i64::MAX`, skip odd GCD entirely.
+/// 4. Stein's binary GCD (switching to native `u64` once both operands fit in `u64`)
+///    with immediate exit when `divisor == 1`.
+fn normalize_kept_small<const N: usize>(
+    deltas: &[Vec<[ExactRational; N]>; COMBAT_STAT_COUNT],
+    active: [bool; COMBAT_STAT_COUNT],
+    slots: usize,
+    kept_components: &[usize],
+    ticker: &mut PollTicker,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<Option<(DynSmallDeltas, i128)>, SearchError> {
+    let stat_lens: [usize; COMBAT_STAT_COUNT] = std::array::from_fn(|stat| {
+        if active[stat] {
+            deltas[stat].len().min(slots)
+        } else {
+            0
+        }
+    });
+    let total_values: usize = stat_lens.iter().sum();
+    let k_count = kept_components.len();
+
+    // Verify all active kept values have small i128 representations.
+    for &component in kept_components {
+        check_continue(should_continue)?;
+        for (stat, stat_deltas) in deltas.iter().enumerate() {
+            if !active[stat] {
+                continue;
+            }
+            for delta in stat_deltas.iter().take(stat_lens[stat]) {
+                ticker.tick(should_continue)?;
+                if delta[component].small().is_none() {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    let mut out: [Vec<Vec<i128>>; COMBAT_STAT_COUNT] = std::array::from_fn(|_| Vec::new());
+    for (stat, &len) in stat_lens.iter().enumerate() {
+        if len > 0 {
+            out[stat] = vec![vec![0_i128; k_count]; len];
+        }
+    }
+
+    let mut values = Vec::with_capacity(total_values);
+    let mut overall_max_bound = 0_i128;
+
+    for (k_idx, &component) in kept_components.iter().enumerate() {
+        check_continue(should_continue)?;
+        let mut all_dyadic = true;
+        let mut max_tz = 0_u32;
+        let mut denominator = 1_i128;
+
+        for (stat, stat_deltas) in deltas.iter().enumerate() {
+            if !active[stat] {
+                continue;
+            }
+            for delta in stat_deltas.iter().take(stat_lens[stat]) {
+                ticker.tick(should_continue)?;
+                let value = delta[component]
+                    .small()
+                    .expect("small representation checked");
+                let denom = *value.denom();
+                if all_dyadic {
+                    if is_power_of_two(denom) {
+                        max_tz = max_tz.max(denom.trailing_zeros());
+                        continue;
+                    }
+                    all_dyadic = false;
+                    denominator = if max_tz >= 127 {
+                        return Ok(None);
+                    } else {
+                        1_i128 << max_tz
+                    };
+                }
+                let Some(next_denom) = checked_lcm_i128(denominator, denom) else {
+                    return Ok(None);
+                };
+                denominator = next_denom;
+            }
+        }
+
+        values.clear();
+        let mut min_tz = 128_u32;
+        if all_dyadic {
+            for (stat, stat_deltas) in deltas.iter().enumerate() {
+                if !active[stat] {
+                    continue;
+                }
+                for delta in stat_deltas.iter().take(stat_lens[stat]) {
+                    ticker.tick(should_continue)?;
+                    let value = delta[component]
+                        .small()
+                        .expect("small representation checked");
+                    let shift = max_tz - value.denom().trailing_zeros();
+                    let Some(scaled) = checked_mul_pow2_i128(*value.numer(), shift) else {
+                        return Ok(None);
+                    };
+                    if scaled != 0 {
+                        min_tz = min_tz.min(scaled.trailing_zeros());
+                    }
+                    values.push(scaled);
+                }
+            }
+        } else {
+            for (stat, stat_deltas) in deltas.iter().enumerate() {
+                if !active[stat] {
+                    continue;
+                }
+                for delta in stat_deltas.iter().take(stat_lens[stat]) {
+                    ticker.tick(should_continue)?;
+                    let value = delta[component]
+                        .small()
+                        .expect("small representation checked");
+                    let Some(scaled) = checked_scale_ratio(value, denominator) else {
+                        return Ok(None);
+                    };
+                    if scaled != 0 {
+                        min_tz = min_tz.min(scaled.trailing_zeros());
+                    }
+                    values.push(scaled);
+                }
+            }
+        }
+
+        // Step (a): Strip common power-of-2 factor via pure bit-shift (zero divisions).
+        if min_tz > 0 && min_tz < 128 {
+            for value in &mut values {
+                ticker.tick(should_continue)?;
+                // Every non-zero value is divisible by 2^min_tz, so arithmetic shift is exact.
+                *value >>= min_tz;
+            }
+        }
+
+        // Step (b): If max_bound already fits in i64::MAX, skip odd GCD completely!
+        let mut bound_opt = checked_max_bound_flat(&values, &stat_lens);
+        let skip_odd_gcd = bound_opt.is_some_and(|b| b <= i128::from(i64::MAX));
+
+        if !skip_odd_gcd {
+            // Step (c): Odd GCD via Stein's binary GCD (zero u128 divisions).
+            let mut divisor = 0_u128;
+            for &value in &values {
+                ticker.tick(should_continue)?;
+                let Some(abs_val) = value.checked_abs() else {
+                    return Ok(None);
+                };
+                if abs_val == 0 {
+                    continue;
+                }
+                let mut odd_mag = abs_val as u128;
+                odd_mag >>= odd_mag.trailing_zeros();
+                if divisor == 0 {
+                    divisor = odd_mag;
+                } else if odd_mag != divisor {
+                    divisor = binary_gcd_odd_u128(divisor, odd_mag);
+                }
+                if divisor == 1 {
+                    break;
+                }
+            }
+            if divisor > 1 {
+                let mut offset = 0usize;
+                let mut new_bound = 0_i128;
+                for &len in &stat_lens {
+                    if len == 0 {
+                        continue;
+                    }
+                    let mut max_mag = 0_i128;
+                    for value in &mut values[offset..offset + len] {
+                        ticker.tick(should_continue)?;
+                        let divided = div_i128_by_u128(*value, divisor);
+                        *value = divided;
+                        let mag = divided.abs();
+                        if mag > max_mag {
+                            max_mag = mag;
+                        }
+                    }
+                    let Some(next) = new_bound.checked_add(max_mag) else {
+                        return Ok(None);
+                    };
+                    new_bound = next;
+                    offset += len;
+                }
+                bound_opt = Some(new_bound);
+            }
+        }
+
+        let Some(component_bound) = bound_opt else {
+            return Ok(None);
+        };
+        if component_bound > overall_max_bound {
+            overall_max_bound = component_bound;
+        }
+
+        let mut idx = 0;
+        for (stat, &len) in stat_lens.iter().enumerate() {
+            if len == 0 {
+                continue;
+            }
+            for row in out[stat].iter_mut().take(len) {
+                row[k_idx] = values[idx];
+                idx += 1;
+            }
+        }
+    }
+
+    Ok(Some((out, overall_max_bound)))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn normalize_small<const N: usize>(
     base: &[ExactRational; N],
     deltas: &[Vec<[ExactRational; N]>; COMBAT_STAT_COUNT],
@@ -388,14 +1285,18 @@ fn normalize_small<const N: usize>(
             continue;
         }
 
-        let mut denominator = 1i128;
-        let mut add_denominator = |value: &Ratio<i128>| -> Option<()> {
-            denominator = checked_lcm_i128(denominator, *value.denom())?;
-            Some(())
+        let mut all_dyadic = is_power_of_two(*base_value.denom());
+        let mut max_tz = if all_dyadic {
+            base_value.denom().trailing_zeros()
+        } else {
+            0
         };
-        if add_denominator(base_value).is_none() {
-            return Ok(None);
-        }
+        let mut denominator = if all_dyadic {
+            1_i128
+        } else {
+            *base_value.denom()
+        };
+
         for (stat, stat_deltas) in deltas.iter().enumerate() {
             if !active[stat] {
                 continue;
@@ -405,9 +1306,23 @@ fn normalize_small<const N: usize>(
                 let value = delta[component]
                     .small()
                     .expect("small normalization checked delta values");
-                if add_denominator(value).is_none() {
-                    return Ok(None);
+                let denom = *value.denom();
+                if all_dyadic {
+                    if is_power_of_two(denom) {
+                        max_tz = max_tz.max(denom.trailing_zeros());
+                        continue;
+                    }
+                    all_dyadic = false;
+                    denominator = if max_tz >= 127 {
+                        return Ok(None);
+                    } else {
+                        1_i128 << max_tz
+                    };
                 }
+                let Some(next_denom) = checked_lcm_i128(denominator, denom) else {
+                    return Ok(None);
+                };
+                denominator = next_denom;
             }
         }
 
@@ -417,46 +1332,123 @@ fn normalize_small<const N: usize>(
                 .map(|stat| normalized_deltas[stat].len())
                 .sum::<usize>(),
         );
-        let Some(value) = checked_scale_ratio(base_value, denominator) else {
-            return Ok(None);
-        };
-        values.push(value);
-        for (stat, stat_deltas) in deltas.iter().enumerate() {
-            if !active[stat] {
-                continue;
+        let mut min_tz = 128_u32;
+        if all_dyadic {
+            let shift = max_tz - base_value.denom().trailing_zeros();
+            let Some(value) = checked_mul_pow2_i128(*base_value.numer(), shift) else {
+                return Ok(None);
+            };
+            if value != 0 {
+                min_tz = min_tz.min(value.trailing_zeros());
             }
-            for delta in stat_deltas.iter().take(slots) {
-                ticker.tick(should_continue)?;
-                let value = delta[component]
-                    .small()
-                    .expect("small normalization checked delta values");
-                let Some(value) = checked_scale_ratio(value, denominator) else {
-                    return Ok(None);
-                };
-                values.push(value);
+            values.push(value);
+            for (stat, stat_deltas) in deltas.iter().enumerate() {
+                if !active[stat] {
+                    continue;
+                }
+                for delta in stat_deltas.iter().take(slots) {
+                    ticker.tick(should_continue)?;
+                    let value = delta[component]
+                        .small()
+                        .expect("small normalization checked delta values");
+                    let shift = max_tz - value.denom().trailing_zeros();
+                    let Some(value) = checked_mul_pow2_i128(*value.numer(), shift) else {
+                        return Ok(None);
+                    };
+                    if value != 0 {
+                        min_tz = min_tz.min(value.trailing_zeros());
+                    }
+                    values.push(value);
+                }
+            }
+        } else {
+            let Some(value) = checked_scale_ratio(base_value, denominator) else {
+                return Ok(None);
+            };
+            if value != 0 {
+                min_tz = min_tz.min(value.trailing_zeros());
+            }
+            values.push(value);
+            for (stat, stat_deltas) in deltas.iter().enumerate() {
+                if !active[stat] {
+                    continue;
+                }
+                for delta in stat_deltas.iter().take(slots) {
+                    ticker.tick(should_continue)?;
+                    let value = delta[component]
+                        .small()
+                        .expect("small normalization checked delta values");
+                    let Some(value) = checked_scale_ratio(value, denominator) else {
+                        return Ok(None);
+                    };
+                    if value != 0 {
+                        min_tz = min_tz.min(value.trailing_zeros());
+                    }
+                    values.push(value);
+                }
             }
         }
 
-        let mut divisor = 0i128;
-        for value in &values {
-            ticker.tick(should_continue)?;
-            let Some(magnitude) = value.checked_abs() else {
-                return Ok(None);
-            };
-            divisor = gcd_i128(divisor, magnitude);
-            if divisor == 1 {
-                break;
-            }
-        }
-        if divisor != 0 && divisor != 1 {
-            let shift = is_power_of_two(divisor).then(|| divisor.trailing_zeros());
+        if min_tz > 0 && min_tz < 128 {
             for value in &mut values {
                 ticker.tick(should_continue)?;
-                // Every value is a multiple of the divisor, so the shift is exact.
-                *value = match shift {
-                    Some(shift) => *value >> shift,
-                    None => *value / divisor,
+                *value >>= min_tz;
+            }
+        }
+
+        // Compute bound after power-of-2 stripping; skip odd GCD if already <= i64::MAX.
+        let mut bound_check = values[0].checked_abs();
+        if let Some(mut bound) = bound_check {
+            let mut idx = 1usize;
+            for stat in 0..COMBAT_STAT_COUNT {
+                if !active[stat] {
+                    continue;
+                }
+                let len = normalized_deltas[stat].len();
+                let mut max_delta = 0_i128;
+                for &v in &values[idx..idx + len] {
+                    let Some(mag) = v.checked_abs() else {
+                        bound_check = None;
+                        break;
+                    };
+                    max_delta = max_delta.max(mag);
+                }
+                bound_check = bound_check.and_then(|_| bound.checked_add(max_delta));
+                let Some(next) = bound_check else {
+                    break;
                 };
+                bound = next;
+                idx += len;
+            }
+        }
+
+        let skip_odd_gcd = bound_check.is_some_and(|b| b <= i128::from(i64::MAX));
+        if !skip_odd_gcd {
+            let mut divisor = 0_u128;
+            for &value in &values {
+                ticker.tick(should_continue)?;
+                let Some(magnitude) = value.checked_abs() else {
+                    return Ok(None);
+                };
+                if magnitude == 0 {
+                    continue;
+                }
+                let mut odd_mag = magnitude as u128;
+                odd_mag >>= odd_mag.trailing_zeros();
+                if divisor == 0 {
+                    divisor = odd_mag;
+                } else if odd_mag != divisor {
+                    divisor = binary_gcd_odd_u128(divisor, odd_mag);
+                }
+                if divisor == 1 {
+                    break;
+                }
+            }
+            if divisor > 1 {
+                for value in &mut values {
+                    ticker.tick(should_continue)?;
+                    *value = div_i128_by_u128(*value, divisor);
+                }
             }
         }
 
@@ -503,20 +1495,128 @@ fn normalize_small<const N: usize>(
     Ok(Some((normalized_base, normalized_deltas)))
 }
 
+#[inline(always)]
 fn is_power_of_two(value: i128) -> bool {
     value > 0 && value & (value - 1) == 0
 }
 
-/// `gcd` of a running divisor and a nonnegative value. Once the divisor settles nearly every
-/// value is a multiple of it, which is cheaper to see than to run the full algorithm.
-fn gcd_i128(divisor: i128, magnitude: i128) -> i128 {
-    if is_power_of_two(divisor) {
-        return 1i128 << divisor.trailing_zeros().min(magnitude.trailing_zeros());
+#[inline(always)]
+fn binary_gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    if a == 0 {
+        return b;
     }
-    if divisor > 0 && (magnitude as u128).is_multiple_of(divisor as u128) {
-        return divisor;
+    if b == 0 {
+        return a;
     }
-    divisor.gcd(&magnitude)
+    let shift = (a | b).trailing_zeros();
+    a >>= a.trailing_zeros();
+    if a == 1 {
+        return 1_u64 << shift;
+    }
+    loop {
+        b >>= b.trailing_zeros();
+        if b == 1 {
+            return 1_u64 << shift;
+        }
+        if a > b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        b -= a;
+        if b == 0 {
+            return a << shift;
+        }
+    }
+}
+
+/// Stein's binary GCD for `u128`, switching to native `u64` as soon as both operands fit in
+/// `u64` (zero software `u128` divisions).
+#[inline]
+fn binary_gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    if a <= u64::MAX as u128 && b <= u64::MAX as u128 {
+        return u128::from(binary_gcd_u64(a as u64, b as u64));
+    }
+    if a == 0 {
+        return b;
+    }
+    if b == 0 {
+        return a;
+    }
+    let shift = (a | b).trailing_zeros();
+    a >>= a.trailing_zeros();
+    if a == 1 {
+        return 1_u128 << shift;
+    }
+    loop {
+        b >>= b.trailing_zeros();
+        if b == 1 {
+            return 1_u128 << shift;
+        }
+        if a <= u64::MAX as u128 && b <= u64::MAX as u128 {
+            return u128::from(binary_gcd_u64(a as u64, b as u64)) << shift;
+        }
+        if a > b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        b -= a;
+        if b == 0 {
+            return a << shift;
+        }
+    }
+}
+
+/// Stein's binary GCD specialized for two nonzero odd `u128` operands.
+#[inline]
+fn binary_gcd_odd_u128(mut a: u128, mut b: u128) -> u128 {
+    debug_assert!(a & 1 == 1 && b & 1 == 1);
+    if a == 1 || b == 1 {
+        return 1;
+    }
+    loop {
+        if a <= u64::MAX as u128 && b <= u64::MAX as u128 {
+            return u128::from(binary_gcd_u64(a as u64, b as u64));
+        }
+        if a > b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        b -= a;
+        if b == 0 {
+            return a;
+        }
+        b >>= b.trailing_zeros();
+        if b == 1 {
+            return 1;
+        }
+    }
+}
+
+#[inline]
+fn div_i128_by_u128(value: i128, divisor: u128) -> i128 {
+    debug_assert!(divisor > 0 && value != i128::MIN);
+    let mag = value.unsigned_abs();
+    let q = if mag <= u64::MAX as u128 && divisor <= u64::MAX as u128 {
+        u128::from((mag as u64) / (divisor as u64))
+    } else {
+        mag / divisor
+    };
+    if value < 0 { -(q as i128) } else { q as i128 }
+}
+
+#[inline]
+fn checked_mul_pow2_i128(value: i128, shift: u32) -> Option<i128> {
+    if value == i128::MIN {
+        return None;
+    }
+    if value == 0 || shift == 0 {
+        return Some(value);
+    }
+    if shift >= 127 {
+        return None;
+    }
+    let mag = value.unsigned_abs();
+    if mag > (i128::MAX as u128) >> shift {
+        return None;
+    }
+    Some(value << shift)
 }
 
 fn checked_lcm_i128(left: i128, right: i128) -> Option<i128> {
@@ -526,26 +1626,38 @@ fn checked_lcm_i128(left: i128, right: i128) -> Option<i128> {
     if left == right || left >> left.trailing_zeros() == right >> right.trailing_zeros() {
         return Some(left.max(right));
     }
-    let divisor = left.gcd(&right);
-    left.checked_div(divisor)?.checked_mul(right)
+    let divisor = binary_gcd_u128(left as u128, right as u128) as i128;
+    let reduced = div_i128_by_u128(left, divisor as u128);
+    reduced.checked_mul(right)
 }
 
 fn checked_scale_ratio(value: &Ratio<i128>, denominator: i128) -> Option<i128> {
-    if denominator == *value.denom() {
-        return Some(*value.numer());
+    let numer = *value.numer();
+    let denom = *value.denom();
+    if numer == i128::MIN || denom <= 0 || denominator <= 0 {
+        return None;
     }
-    let source_shift = value.denom().trailing_zeros();
+    if denominator == denom {
+        return Some(numer);
+    }
+    let source_shift = denom.trailing_zeros();
     let target_shift = denominator.trailing_zeros();
-    if target_shift >= source_shift && denominator >> target_shift == *value.denom() >> source_shift
-    {
-        return value
-            .numer()
-            .checked_mul(1i128 << (target_shift - source_shift));
+    if target_shift >= source_shift && (denominator >> target_shift) == (denom >> source_shift) {
+        return checked_mul_pow2_i128(numer, target_shift - source_shift);
     }
-    let multiplier = denominator.checked_div(*value.denom())?;
-    value.numer().checked_mul(multiplier)
+    if denominator % denom != 0 {
+        return None;
+    }
+    let multiplier = denominator.checked_div(denom)?;
+    let scaled = numer.checked_mul(multiplier)?;
+    if scaled == i128::MIN {
+        None
+    } else {
+        Some(scaled)
+    }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn to_i128<const N: usize>(
     normalized: &Normalized<N>,
 ) -> Result<(SmallKey<N>, SmallDeltas<N>), SearchError> {
@@ -574,271 +1686,1692 @@ fn to_i128<const N: usize>(
     Ok((base, deltas))
 }
 
-#[derive(Clone)]
-struct State<I, const N: usize> {
-    key: Key<I, N>,
-    combat: Combat,
+#[inline(always)]
+fn add_key<I: DpInt, const M: usize>(prev: &[I; M], delta: &[I; M]) -> [I; M] {
+    let mut out = [I::zero(); M];
+    for c in 0..M {
+        out[c] = prev[c] + delta[c];
+    }
+    out
 }
 
-enum AddSink<'a> {
-    None,
-    Mask(&'a mut u128),
-    Vec(&'a mut Vec<u8>),
+#[inline(always)]
+fn cmp_add_key<I: DpInt, const M: usize>(prev: &[I; M], delta: &[I; M], best: &[I; M]) -> Ordering {
+    for c in 0..M {
+        let ord = (prev[c] + delta[c]).cmp(&best[c]);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    Ordering::Equal
 }
 
-impl AddSink<'_> {
-    #[inline]
-    fn set_single(&mut self, add: u8) {
-        match self {
-            Self::None => {}
-            Self::Mask(mask) => **mask = 1_u128 << add,
-            Self::Vec(vec) => {
-                vec.clear();
-                vec.push(add);
-            }
-        }
-    }
+fn convert_deltas_i64<const M: usize>(
+    source: &[Vec<Vec<i128>>; COMBAT_STAT_COUNT],
+) -> [Vec<[i64; M]>; COMBAT_STAT_COUNT] {
+    std::array::from_fn(|stat| {
+        source[stat]
+            .iter()
+            .map(|row| std::array::from_fn(|c| row[c] as i64))
+            .collect()
+    })
+}
 
-    #[inline]
-    fn add_tie(&mut self, add: u8) {
-        match self {
-            Self::None => {}
-            Self::Mask(mask) => **mask |= 1_u128 << add,
-            Self::Vec(vec) => vec.push(add),
-        }
-    }
+fn convert_deltas_i128<const M: usize>(
+    source: &[Vec<Vec<i128>>; COMBAT_STAT_COUNT],
+) -> [Vec<[i128; M]>; COMBAT_STAT_COUNT] {
+    std::array::from_fn(|stat| {
+        source[stat]
+            .iter()
+            .map(|row| std::array::from_fn(|c| row[c]))
+            .collect()
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_dp<I, const N: usize>(
-    base: Key<I, N>,
-    deltas: [Vec<Key<I, N>>; COMBAT_STAT_COUNT],
+fn dispatch_copy_dp_i64(
+    source: &[Vec<Vec<i128>>; COMBAT_STAT_COUNT],
+    kept_len: usize,
     mins: Combat,
     active: [bool; COMBAT_STAT_COUNT],
     budget: usize,
     primary_only: bool,
     track_additions: bool,
-    allowed: Option<&Additions>,
+    allowed: Option<&DpAdditions>,
+    need_ranks: bool,
     should_continue: &mut dyn FnMut() -> bool,
-) -> Result<DpResult, SearchError>
-where
-    I: Clone + Ord + Add<Output = I>,
-{
-    let slots = budget + 1;
-    let mut states: Vec<Option<State<I, N>>> = vec![None; slots];
-    let mut next: Vec<Option<State<I, N>>> = vec![None; slots];
-    states[0] = Some(State {
-        key: base,
-        combat: mins,
-    });
-    let mut additions: Additions = std::array::from_fn(|_| Vec::new());
-    let mut masks: Vec<u128> = Vec::new();
-    let mut max_reachable = 0;
+) -> Result<CompactDpResult, SearchError> {
+    match kept_len {
+        0 => run_copy_dp_zero(
+            mins,
+            active,
+            source,
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        ),
+        1 => run_copy_dp::<i64, 1>(
+            convert_deltas_i64(source),
+            mins,
+            active,
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        ),
+        2 => run_copy_dp::<i64, 2>(
+            convert_deltas_i64(source),
+            mins,
+            active,
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        ),
+        3 => run_copy_dp::<i64, 3>(
+            convert_deltas_i64(source),
+            mins,
+            active,
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        ),
+        4 => run_copy_dp::<i64, 4>(
+            convert_deltas_i64(source),
+            mins,
+            active,
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        ),
+        5 => run_copy_dp::<i64, 5>(
+            convert_deltas_i64(source),
+            mins,
+            active,
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        ),
+        _ => unreachable!("kept_len checked <= 5"),
+    }
+}
 
-    for stat in 0..COMBAT_STAT_COUNT {
-        if !active[stat] {
-            continue;
+#[allow(clippy::too_many_arguments)]
+fn dispatch_copy_dp_i128(
+    source: &[Vec<Vec<i128>>; COMBAT_STAT_COUNT],
+    kept_len: usize,
+    mins: Combat,
+    active: [bool; COMBAT_STAT_COUNT],
+    budget: usize,
+    primary_only: bool,
+    track_additions: bool,
+    allowed: Option<&DpAdditions>,
+    need_ranks: bool,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<CompactDpResult, SearchError> {
+    match kept_len {
+        0 => run_copy_dp_zero(
+            mins,
+            active,
+            source,
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        ),
+        1 => run_copy_dp::<i128, 1>(
+            convert_deltas_i128(source),
+            mins,
+            active,
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        ),
+        2 => run_copy_dp::<i128, 2>(
+            convert_deltas_i128(source),
+            mins,
+            active,
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        ),
+        3 => run_copy_dp::<i128, 3>(
+            convert_deltas_i128(source),
+            mins,
+            active,
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        ),
+        4 => run_copy_dp::<i128, 4>(
+            convert_deltas_i128(source),
+            mins,
+            active,
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        ),
+        5 => run_copy_dp::<i128, 5>(
+            convert_deltas_i128(source),
+            mins,
+            active,
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        ),
+        _ => unreachable!("kept_len checked <= 5"),
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+fn dispatch_copy_dp_best_i64(
+    source: &[Vec<Vec<i128>>; COMBAT_STAT_COUNT],
+    kept_len: usize,
+    mins: Combat,
+    active: [bool; COMBAT_STAT_COUNT],
+    budget: usize,
+    p_min: usize,
+    p_max: usize,
+    primary_only: bool,
+    allowed: Option<&DpAdditions>,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<Option<(usize, Combat)>, SearchError> {
+    match kept_len {
+        0 => run_copy_dp_zero_best(
+            mins,
+            active,
+            source,
+            budget,
+            p_min,
+            p_max,
+            allowed,
+            should_continue,
+        ),
+        1 => run_copy_dp_best::<i64, 1>(
+            convert_deltas_i64(source),
+            mins,
+            active,
+            budget,
+            p_min,
+            p_max,
+            primary_only,
+            allowed,
+            should_continue,
+        ),
+        2 => run_copy_dp_best::<i64, 2>(
+            convert_deltas_i64(source),
+            mins,
+            active,
+            budget,
+            p_min,
+            p_max,
+            primary_only,
+            allowed,
+            should_continue,
+        ),
+        3 => run_copy_dp_best::<i64, 3>(
+            convert_deltas_i64(source),
+            mins,
+            active,
+            budget,
+            p_min,
+            p_max,
+            primary_only,
+            allowed,
+            should_continue,
+        ),
+        4 => run_copy_dp_best::<i64, 4>(
+            convert_deltas_i64(source),
+            mins,
+            active,
+            budget,
+            p_min,
+            p_max,
+            primary_only,
+            allowed,
+            should_continue,
+        ),
+        5 => run_copy_dp_best::<i64, 5>(
+            convert_deltas_i64(source),
+            mins,
+            active,
+            budget,
+            p_min,
+            p_max,
+            primary_only,
+            allowed,
+            should_continue,
+        ),
+        _ => unreachable!("kept_len checked <= 5"),
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+fn dispatch_copy_dp_best_i128(
+    source: &[Vec<Vec<i128>>; COMBAT_STAT_COUNT],
+    kept_len: usize,
+    mins: Combat,
+    active: [bool; COMBAT_STAT_COUNT],
+    budget: usize,
+    p_min: usize,
+    p_max: usize,
+    primary_only: bool,
+    allowed: Option<&DpAdditions>,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<Option<(usize, Combat)>, SearchError> {
+    match kept_len {
+        0 => run_copy_dp_zero_best(
+            mins,
+            active,
+            source,
+            budget,
+            p_min,
+            p_max,
+            allowed,
+            should_continue,
+        ),
+        1 => run_copy_dp_best::<i128, 1>(
+            convert_deltas_i128(source),
+            mins,
+            active,
+            budget,
+            p_min,
+            p_max,
+            primary_only,
+            allowed,
+            should_continue,
+        ),
+        2 => run_copy_dp_best::<i128, 2>(
+            convert_deltas_i128(source),
+            mins,
+            active,
+            budget,
+            p_min,
+            p_max,
+            primary_only,
+            allowed,
+            should_continue,
+        ),
+        3 => run_copy_dp_best::<i128, 3>(
+            convert_deltas_i128(source),
+            mins,
+            active,
+            budget,
+            p_min,
+            p_max,
+            primary_only,
+            allowed,
+            should_continue,
+        ),
+        4 => run_copy_dp_best::<i128, 4>(
+            convert_deltas_i128(source),
+            mins,
+            active,
+            budget,
+            p_min,
+            p_max,
+            primary_only,
+            allowed,
+            should_continue,
+        ),
+        5 => run_copy_dp_best::<i128, 5>(
+            convert_deltas_i128(source),
+            mins,
+            active,
+            budget,
+            p_min,
+            p_max,
+            primary_only,
+            allowed,
+            should_continue,
+        ),
+        _ => unreachable!("kept_len checked <= 5"),
+    }
+}
+
+fn active_stats_list(active: [bool; COMBAT_STAT_COUNT]) -> ([usize; COMBAT_STAT_COUNT], usize) {
+    let mut list = [0usize; COMBAT_STAT_COUNT];
+    let mut count = 0usize;
+    for (stat, &is_active) in active.iter().enumerate() {
+        if is_active {
+            list[count] = stat;
+            count += 1;
         }
-        check_continue(should_continue)?;
-        next[..=max_reachable].fill(None);
-        let cap = deltas[stat].len() - 1;
-        let next_max = budget.min(max_reachable + cap);
-        let use_mask = track_additions && deltas[stat].len() <= 128;
-        if use_mask {
-            masks.clear();
-            masks.resize(next_max + 1, 0);
-        } else if track_additions {
-            additions[stat] = vec![Vec::new(); slots];
+    }
+    (list, count)
+}
+
+#[inline]
+fn singleton_additions(max_spend: usize, slots: usize) -> StatAdditions {
+    if max_spend < 128 {
+        let mut masks = vec![0_u128; slots];
+        for (d, slot) in masks.iter_mut().enumerate().take(max_spend + 1) {
+            *slot = 1_u128 << d;
         }
-        for destination in 0..=next_max {
-            check_continue(should_continue)?;
-            let mut sink = if use_mask {
-                AddSink::Mask(&mut masks[destination])
-            } else if track_additions {
-                AddSink::Vec(&mut additions[stat][destination])
-            } else {
-                AddSink::None
-            };
-            if let Some(allowed_stat) = allowed.map(|entries| &entries[stat]) {
-                if let Some(adds) = allowed_stat.get(destination) {
-                    for &add in adds {
-                        consider(
-                            &states,
-                            &mut next,
-                            &deltas[stat],
-                            mins[stat],
-                            stat,
-                            destination,
-                            usize::from(add),
-                            primary_only,
-                            &mut sink,
-                        )?;
-                    }
-                }
-            } else {
-                let min_add = destination.saturating_sub(max_reachable);
-                let max_add = destination.min(cap);
-                for add in min_add..=max_add {
-                    consider(
-                        &states,
-                        &mut next,
-                        &deltas[stat],
-                        mins[stat],
-                        stat,
-                        destination,
-                        add,
-                        primary_only,
-                        &mut sink,
-                    )?;
-                }
-            }
+        StatAdditions::Mask(masks)
+    } else {
+        let mut sparse = vec![Vec::new(); slots];
+        for (d, slot) in sparse.iter_mut().enumerate().take(max_spend + 1) {
+            slot.push(d as u8);
         }
-        if use_mask {
-            let mut stat_additions = vec![Vec::new(); slots];
-            for (destination, mut mask) in masks.iter().copied().enumerate() {
-                if mask == 0 {
-                    continue;
-                }
-                let mut entry = Vec::with_capacity(mask.count_ones() as usize);
-                while mask != 0 {
-                    let add = mask.trailing_zeros() as u8;
-                    mask &= mask - 1;
-                    entry.push(add);
-                }
-                stat_additions[destination] = entry;
-            }
-            additions[stat] = stat_additions;
+        StatAdditions::Sparse(sparse)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_copy_dp_zero<T>(
+    mins: Combat,
+    active: [bool; COMBAT_STAT_COUNT],
+    deltas: &[Vec<T>; COMBAT_STAT_COUNT],
+    budget: usize,
+    primary_only: bool,
+    track_additions: bool,
+    allowed: Option<&DpAdditions>,
+    need_ranks: bool,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<CompactDpResult, SearchError> {
+    let dummy_deltas: [Vec<[i64; 0]>; COMBAT_STAT_COUNT] = std::array::from_fn(|stat| {
+        if active[stat] {
+            vec![[]; deltas[stat].len().min(budget + 1)]
+        } else {
+            Vec::new()
         }
-        std::mem::swap(&mut states, &mut next);
-        max_reachable = next_max;
+    });
+    run_copy_dp::<i64, 0>(
+        dummy_deltas,
+        mins,
+        active,
+        budget,
+        primary_only,
+        track_additions,
+        allowed,
+        need_ranks,
+        should_continue,
+    )
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+fn run_copy_dp_zero_best<T>(
+    mins: Combat,
+    active: [bool; COMBAT_STAT_COUNT],
+    deltas: &[Vec<T>; COMBAT_STAT_COUNT],
+    budget: usize,
+    p_min: usize,
+    p_max: usize,
+    allowed: Option<&DpAdditions>,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<Option<(usize, Combat)>, SearchError> {
+    let dummy_deltas: [Vec<[i64; 0]>; COMBAT_STAT_COUNT] = std::array::from_fn(|stat| {
+        if active[stat] {
+            vec![[]; deltas[stat].len().min(budget + 1)]
+        } else {
+            Vec::new()
+        }
+    });
+    run_copy_dp_best::<i64, 0>(
+        dummy_deltas,
+        mins,
+        active,
+        budget,
+        p_min,
+        p_max,
+        false,
+        allowed,
+        should_continue,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_copy_dp<I: DpInt, const M: usize>(
+    deltas: [Vec<[I; M]>; COMBAT_STAT_COUNT],
+    mins: Combat,
+    active: [bool; COMBAT_STAT_COUNT],
+    budget: usize,
+    primary_only: bool,
+    track_additions: bool,
+    allowed: Option<&DpAdditions>,
+    need_ranks: bool,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<CompactDpResult, SearchError> {
+    let slots = budget + 1;
+    let mins_packed = pack_combat(mins);
+    let (active_list, active_count) = active_stats_list(active);
+
+    if active_count == 0 {
+        let mut combat = vec![None; slots];
+        combat[0] = Some(mins);
+        let ranks = if need_ranks {
+            let mut r = vec![None; slots];
+            r[0] = Some(0);
+            r
+        } else {
+            Vec::new()
+        };
+        return Ok(CompactDpResult {
+            combat,
+            additions: empty_dp_additions(),
+            ranks,
+        });
     }
 
-    let ranks = rank_states(&states, primary_only);
-    Ok(DpResult {
-        combat: states
-            .into_iter()
-            .map(|state| state.map(|state| state.combat))
-            .collect(),
+    if allowed.is_none() && active_count == 1 {
+        return run_copy_dp_one(
+            &deltas,
+            mins,
+            mins_packed,
+            active_list[0],
+            budget,
+            track_additions,
+            need_ranks,
+            should_continue,
+        );
+    }
+
+    if allowed.is_none() && active_count == 2 {
+        return run_copy_dp_two(
+            &deltas,
+            mins,
+            mins_packed,
+            active_list[0],
+            active_list[1],
+            budget,
+            primary_only,
+            track_additions,
+            need_ranks,
+            should_continue,
+        );
+    }
+
+    if let Some(allowed) = allowed {
+        run_copy_dp_masked(
+            &deltas,
+            mins,
+            mins_packed,
+            &active_list[..active_count],
+            budget,
+            primary_only,
+            track_additions,
+            allowed,
+            need_ranks,
+            should_continue,
+        )
+    } else {
+        run_copy_dp_dense(
+            &deltas,
+            mins,
+            mins_packed,
+            &active_list[..active_count],
+            budget,
+            primary_only,
+            track_additions,
+            need_ranks,
+            should_continue,
+        )
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+fn run_copy_dp_best<I: DpInt, const M: usize>(
+    deltas: [Vec<[I; M]>; COMBAT_STAT_COUNT],
+    mins: Combat,
+    active: [bool; COMBAT_STAT_COUNT],
+    budget: usize,
+    p_min: usize,
+    p_max: usize,
+    primary_only: bool,
+    allowed: Option<&DpAdditions>,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<Option<(usize, Combat)>, SearchError> {
+    let mins_packed = pack_combat(mins);
+    let (active_list, active_count) = active_stats_list(active);
+
+    if active_count == 0 {
+        return if p_min == 0 {
+            Ok(Some((0, mins)))
+        } else {
+            Ok(None)
+        };
+    }
+
+    if allowed.is_none() && active_count == 1 {
+        let s0 = active_list[0];
+        let cap0 = deltas[s0].len() - 1;
+        let max_spend = budget.min(cap0);
+        validate_stat_add_range(mins[s0], max_spend)?;
+        let d_end = p_max.min(max_spend);
+        if p_min > d_end {
+            return Ok(None);
+        }
+        let mut ticker = PollTicker::default();
+        let d0 = &deltas[s0];
+        let mut best_key = d0[p_min];
+        let mut best_d = p_min;
+        let mut best_combat = set_combat_stat(mins_packed, s0, mins[s0] + p_min as u8);
+        for (d, &key) in d0.iter().enumerate().take(d_end + 1).skip(p_min + 1) {
+            ticker.tick(should_continue)?;
+            if key > best_key {
+                best_key = key;
+                best_d = d;
+                best_combat = set_combat_stat(mins_packed, s0, mins[s0] + d as u8);
+            }
+        }
+        return Ok(Some((best_d, unpack_combat(best_combat))));
+    }
+
+    if allowed.is_none() && active_count == 2 {
+        let s0 = active_list[0];
+        let s1 = active_list[1];
+        let cap0 = deltas[s0].len() - 1;
+        let cap1 = deltas[s1].len() - 1;
+        validate_stat_add_range(mins[s0], budget.min(cap0))?;
+        validate_stat_add_range(mins[s1], budget.min(cap1))?;
+        let max_reachable = budget.min(cap0 + cap1);
+        let d_end = p_max.min(max_reachable);
+        if p_min > d_end {
+            return Ok(None);
+        }
+        let mut ticker = PollTicker::default();
+        let d0 = &deltas[s0];
+        let d1 = &deltas[s1];
+        let min0 = mins[s0];
+        let min1 = mins[s1];
+        let mut global: Option<([I; M], usize, u64)> = None;
+        for d in p_min..=d_end {
+            ticker.tick(should_continue)?;
+            let v1_max = d.min(cap1);
+            let v1_min = d.saturating_sub(cap0);
+            let mut best_key = add_key(&d0[d - v1_max], &d1[v1_max]);
+            let mut best_v1 = v1_max;
+            for v1 in (v1_min..v1_max).rev() {
+                if cmp_add_key(&d0[d - v1], &d1[v1], &best_key) == Ordering::Greater {
+                    best_key = add_key(&d0[d - v1], &d1[v1]);
+                    best_v1 = v1;
+                }
+            }
+            let packed = set_combat_stat(
+                set_combat_stat(mins_packed, s0, min0 + (d - best_v1) as u8),
+                s1,
+                min1 + best_v1 as u8,
+            );
+            let better = match global {
+                None => true,
+                Some((gk, _, gc)) => best_key > gk || (best_key == gk && packed < gc),
+            };
+            if better {
+                global = Some((best_key, d, packed));
+            }
+        }
+        return Ok(global.map(|(_, d, packed)| (d, unpack_combat(packed))));
+    }
+
+    let compact = if let Some(allowed) = allowed {
+        run_copy_dp_masked_internal(
+            &deltas,
+            mins,
+            mins_packed,
+            &active_list[..active_count],
+            budget,
+            primary_only,
+            false,
+            allowed,
+            false,
+            Some((p_min, p_max)),
+            should_continue,
+        )?
+    } else {
+        run_copy_dp_dense_internal(
+            &deltas,
+            mins,
+            mins_packed,
+            &active_list[..active_count],
+            budget,
+            primary_only,
+            false,
+            false,
+            Some((p_min, p_max)),
+            should_continue,
+        )?
+    };
+    Ok(compact.best)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_copy_dp_one<I: DpInt, const M: usize>(
+    deltas: &[Vec<[I; M]>; COMBAT_STAT_COUNT],
+    mins: Combat,
+    mins_packed: u64,
+    s0: usize,
+    budget: usize,
+    track_additions: bool,
+    need_ranks: bool,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<CompactDpResult, SearchError> {
+    let slots = budget + 1;
+    let cap0 = deltas[s0].len() - 1;
+    let max_spend = budget.min(cap0);
+    validate_stat_add_range(mins[s0], max_spend)?;
+    check_continue(should_continue)?;
+
+    let mut ticker = PollTicker::default();
+    let mut combat = vec![None; slots];
+    let min0 = mins[s0];
+    for (d, slot) in combat.iter_mut().enumerate().take(max_spend + 1) {
+        ticker.tick(should_continue)?;
+        *slot = Some(unpack_combat(set_combat_stat(
+            mins_packed,
+            s0,
+            min0 + d as u8,
+        )));
+    }
+    let mut additions = empty_dp_additions();
+    if track_additions {
+        additions[s0] = singleton_additions(max_spend, slots);
+    }
+    let ranks = if need_ranks {
+        rank_copy_keys_dense(&deltas[s0][..=max_spend], slots)
+    } else {
+        Vec::new()
+    };
+    Ok(CompactDpResult {
+        combat,
         additions,
         ranks,
     })
 }
 
-fn rank_states<I: Ord, const N: usize>(
-    states: &[Option<State<I, N>>],
+#[allow(clippy::too_many_arguments)]
+fn run_copy_dp_two<I: DpInt, const M: usize>(
+    deltas: &[Vec<[I; M]>; COMBAT_STAT_COUNT],
+    mins: Combat,
+    mins_packed: u64,
+    s0: usize,
+    s1: usize,
+    budget: usize,
     primary_only: bool,
-) -> Vec<Option<usize>> {
-    let mut indices = states
-        .iter()
-        .enumerate()
-        .filter_map(|(index, state)| state.as_ref().map(|_| index))
-        .collect::<Vec<_>>();
-    indices.sort_by(|&left, &right| {
-        compare_keys(
-            &states[left].as_ref().expect("ranked state exists").key,
-            &states[right].as_ref().expect("ranked state exists").key,
-            primary_only,
-        )
-    });
+    track_additions: bool,
+    need_ranks: bool,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<CompactDpResult, SearchError> {
+    let slots = budget + 1;
+    let cap0 = deltas[s0].len() - 1;
+    let cap1 = deltas[s1].len() - 1;
+    let max0 = budget.min(cap0);
+    let max1 = budget.min(cap1);
+    validate_stat_add_range(mins[s0], max0)?;
+    validate_stat_add_range(mins[s1], max1)?;
+    check_continue(should_continue)?;
 
-    let mut ranks = vec![None; states.len()];
-    let mut rank = 0;
-    for (position, &index) in indices.iter().enumerate() {
-        if position > 0 {
-            let previous = indices[position - 1];
-            if compare_keys(
-                &states[index].as_ref().expect("ranked state exists").key,
-                &states[previous].as_ref().expect("ranked state exists").key,
-                primary_only,
-            ) != Ordering::Equal
-            {
-                rank += 1;
+    let max_reachable = budget.min(cap0 + cap1);
+    let use_mask = track_additions && max1 < 128;
+    let mut masks = if use_mask {
+        vec![0_u128; slots]
+    } else {
+        Vec::new()
+    };
+    let mut sparse = if track_additions && !use_mask {
+        vec![Vec::new(); slots]
+    } else {
+        Vec::new()
+    };
+    let mut combat = vec![None; slots];
+    let mut final_keys = if need_ranks && M > 0 {
+        vec![[I::zero(); M]; max_reachable + 1]
+    } else {
+        Vec::new()
+    };
+
+    let mut ticker = PollTicker::default();
+    let d0 = &deltas[s0];
+    let d1 = &deltas[s1];
+    let min0 = mins[s0];
+    let min1 = mins[s1];
+    let mut tie_vec = Vec::new();
+
+    for d in 0..=max_reachable {
+        ticker.tick(should_continue)?;
+        let v1_max = d.min(cap1);
+        let v1_min = d.saturating_sub(cap0);
+        let mut best_key = add_key(&d0[d - v1_max], &d1[v1_max]);
+        let mut best_v1 = v1_max;
+        let mut best_mask = if use_mask { 1_u128 << v1_max } else { 0 };
+        if track_additions && !use_mask {
+            tie_vec.clear();
+            tie_vec.push(v1_max as u8);
+        }
+        // Iterate v1 descending so v0 = d - v1 is strictly ascending (strictly ascending combat order).
+        for v1 in (v1_min..v1_max).rev() {
+            let ord = cmp_add_key(&d0[d - v1], &d1[v1], &best_key);
+            if ord == Ordering::Greater {
+                best_key = add_key(&d0[d - v1], &d1[v1]);
+                best_v1 = v1;
+                if use_mask {
+                    best_mask = 1_u128 << v1;
+                } else if track_additions {
+                    tie_vec.clear();
+                    tie_vec.push(v1 as u8);
+                }
+            } else if primary_only && track_additions && ord == Ordering::Equal {
+                if use_mask {
+                    best_mask |= 1_u128 << v1;
+                } else {
+                    tie_vec.push(v1 as u8);
+                }
             }
         }
-        ranks[index] = Some(rank);
+        combat[d] = Some(unpack_combat(set_combat_stat(
+            set_combat_stat(mins_packed, s0, min0 + (d - best_v1) as u8),
+            s1,
+            min1 + best_v1 as u8,
+        )));
+        if use_mask {
+            masks[d] = best_mask;
+        } else if track_additions {
+            tie_vec.reverse();
+            sparse[d] = std::mem::take(&mut tie_vec);
+        }
+        if need_ranks && M > 0 {
+            final_keys[d] = best_key;
+        }
+    }
+
+    let mut additions = empty_dp_additions();
+    if track_additions {
+        additions[s0] = singleton_additions(max0, slots);
+        additions[s1] = if use_mask {
+            StatAdditions::Mask(masks)
+        } else {
+            StatAdditions::Sparse(sparse)
+        };
+    }
+    let ranks = if !need_ranks {
+        Vec::new()
+    } else if M == 0 {
+        let mut r = vec![None; slots];
+        r[..=max_reachable].fill(Some(0));
+        r
+    } else {
+        rank_copy_keys_dense(&final_keys, slots)
+    };
+    Ok(CompactDpResult {
+        combat,
+        additions,
+        ranks,
+    })
+}
+
+struct CopyDpInternal {
+    combat: Vec<Option<Combat>>,
+    additions: DpAdditions,
+    ranks: Vec<Option<usize>>,
+    best: Option<(usize, Combat)>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_copy_dp_dense<I: DpInt, const M: usize>(
+    deltas: &[Vec<[I; M]>; COMBAT_STAT_COUNT],
+    mins: Combat,
+    mins_packed: u64,
+    active_stats: &[usize],
+    budget: usize,
+    primary_only: bool,
+    track_additions: bool,
+    need_ranks: bool,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<CompactDpResult, SearchError> {
+    let internal = run_copy_dp_dense_internal(
+        deltas,
+        mins,
+        mins_packed,
+        active_stats,
+        budget,
+        primary_only,
+        track_additions,
+        need_ranks,
+        None,
+        should_continue,
+    )?;
+    Ok(CompactDpResult {
+        combat: internal.combat,
+        additions: internal.additions,
+        ranks: internal.ranks,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_copy_dp_dense_internal<I: DpInt, const M: usize>(
+    deltas: &[Vec<[I; M]>; COMBAT_STAT_COUNT],
+    mins: Combat,
+    mins_packed: u64,
+    active_stats: &[usize],
+    budget: usize,
+    primary_only: bool,
+    track_additions: bool,
+    need_ranks: bool,
+    best_range: Option<(usize, usize)>,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<CopyDpInternal, SearchError> {
+    let slots = budget + 1;
+    let mut keys = vec![[I::zero(); M]; slots];
+    let mut next_keys = vec![[I::zero(); M]; slots];
+    let mut combats = vec![0_u64; slots];
+    let mut next_combats = vec![0_u64; slots];
+    combats[0] = mins_packed;
+
+    let mut additions = empty_dp_additions();
+    let mut max_reachable = 0usize;
+    let mut ticker = PollTicker::default();
+    let mut tie_vec = Vec::new();
+    let last_layer_idx = active_stats.len() - 1;
+
+    for (layer_idx, &stat) in active_stats.iter().enumerate() {
+        check_continue(should_continue)?;
+        let stat_deltas = &deltas[stat];
+        let cap = stat_deltas.len() - 1;
+        let max_stat_add = budget.min(cap);
+        let min_val = mins[stat];
+        validate_stat_add_range(min_val, max_stat_add)?;
+        let next_max = budget.min(max_reachable + cap);
+
+        let is_final = layer_idx == last_layer_idx;
+        let (d_start, d_end) = if is_final {
+            if let Some((p_min, p_max)) = best_range {
+                let end = next_max.min(p_max);
+                if p_min > end {
+                    return Ok(CopyDpInternal {
+                        combat: Vec::new(),
+                        additions: empty_dp_additions(),
+                        ranks: Vec::new(),
+                        best: None,
+                    });
+                }
+                (p_min, end)
+            } else {
+                (0, next_max)
+            }
+        } else {
+            (0, next_max)
+        };
+
+        let use_mask = track_additions && max_stat_add < 128;
+        let mut masks = if use_mask {
+            vec![0_u128; slots]
+        } else {
+            Vec::new()
+        };
+        let mut sparse = if track_additions && !use_mask {
+            vec![Vec::new(); slots]
+        } else {
+            Vec::new()
+        };
+
+        for destination in d_start..=d_end {
+            ticker.tick(should_continue)?;
+            let min_add = destination.saturating_sub(max_reachable);
+            let max_add = destination.min(cap);
+
+            let mut best_key = add_key(&keys[destination - min_add], &stat_deltas[min_add]);
+            let mut best_combat = set_combat_stat(
+                combats[destination - min_add],
+                stat,
+                min_val + min_add as u8,
+            );
+            let mut best_mask = if use_mask { 1_u128 << min_add } else { 0 };
+            if track_additions && !use_mask {
+                tie_vec.clear();
+                tie_vec.push(min_add as u8);
+            }
+
+            for add in (min_add + 1)..=max_add {
+                let ord = cmp_add_key(&keys[destination - add], &stat_deltas[add], &best_key);
+                if ord == Ordering::Greater {
+                    best_key = add_key(&keys[destination - add], &stat_deltas[add]);
+                    best_combat =
+                        set_combat_stat(combats[destination - add], stat, min_val + add as u8);
+                    if use_mask {
+                        best_mask = 1_u128 << add;
+                    } else if track_additions {
+                        tie_vec.clear();
+                        tie_vec.push(add as u8);
+                    }
+                } else if ord == Ordering::Equal {
+                    let cand_combat =
+                        set_combat_stat(combats[destination - add], stat, min_val + add as u8);
+                    if cand_combat < best_combat {
+                        best_combat = cand_combat;
+                    }
+                    if primary_only && track_additions {
+                        if use_mask {
+                            best_mask |= 1_u128 << add;
+                        } else {
+                            tie_vec.push(add as u8);
+                        }
+                    }
+                }
+            }
+
+            next_keys[destination] = best_key;
+            next_combats[destination] = best_combat;
+            if use_mask {
+                masks[destination] = best_mask;
+            } else if track_additions {
+                sparse[destination] = std::mem::take(&mut tie_vec);
+            }
+        }
+
+        if track_additions {
+            additions[stat] = if use_mask {
+                StatAdditions::Mask(masks)
+            } else {
+                StatAdditions::Sparse(sparse)
+            };
+        }
+        std::mem::swap(&mut keys, &mut next_keys);
+        std::mem::swap(&mut combats, &mut next_combats);
+        max_reachable = next_max;
+    }
+
+    if let Some((p_min, p_max)) = best_range {
+        let d_end = max_reachable.min(p_max);
+        let mut best: Option<([I; M], usize, u64)> = None;
+        for d in p_min..=d_end {
+            let k = keys[d];
+            let c = combats[d];
+            let better = match best {
+                None => true,
+                Some((bk, _, bc)) => k > bk || (k == bk && c < bc),
+            };
+            if better {
+                best = Some((k, d, c));
+            }
+        }
+        return Ok(CopyDpInternal {
+            combat: Vec::new(),
+            additions: empty_dp_additions(),
+            ranks: Vec::new(),
+            best: best.map(|(_, d, c)| (d, unpack_combat(c))),
+        });
+    }
+
+    let mut combat = vec![None; slots];
+    for (d, slot) in combat.iter_mut().enumerate().take(max_reachable + 1) {
+        *slot = Some(unpack_combat(combats[d]));
+    }
+    let ranks = if !need_ranks {
+        Vec::new()
+    } else if M == 0 {
+        let mut r = vec![None; slots];
+        r[..=max_reachable].fill(Some(0));
+        r
+    } else {
+        rank_copy_keys_dense(&keys[..=max_reachable], slots)
+    };
+    Ok(CopyDpInternal {
+        combat,
+        additions,
+        ranks,
+        best: None,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_copy_dp_masked<I: DpInt, const M: usize>(
+    deltas: &[Vec<[I; M]>; COMBAT_STAT_COUNT],
+    mins: Combat,
+    mins_packed: u64,
+    active_stats: &[usize],
+    budget: usize,
+    primary_only: bool,
+    track_additions: bool,
+    allowed: &DpAdditions,
+    need_ranks: bool,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<CompactDpResult, SearchError> {
+    let internal = run_copy_dp_masked_internal(
+        deltas,
+        mins,
+        mins_packed,
+        active_stats,
+        budget,
+        primary_only,
+        track_additions,
+        allowed,
+        need_ranks,
+        None,
+        should_continue,
+    )?;
+    Ok(CompactDpResult {
+        combat: internal.combat,
+        additions: internal.additions,
+        ranks: internal.ranks,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_copy_dp_masked_internal<I: DpInt, const M: usize>(
+    deltas: &[Vec<[I; M]>; COMBAT_STAT_COUNT],
+    mins: Combat,
+    mins_packed: u64,
+    active_stats: &[usize],
+    budget: usize,
+    primary_only: bool,
+    track_additions: bool,
+    allowed: &DpAdditions,
+    need_ranks: bool,
+    best_range: Option<(usize, usize)>,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<CopyDpInternal, SearchError> {
+    let slots = budget + 1;
+    let mut keys = vec![[I::zero(); M]; slots];
+    let mut next_keys = vec![[I::zero(); M]; slots];
+    let mut combats = vec![UNREACHABLE; slots];
+    let mut next_combats = vec![UNREACHABLE; slots];
+    combats[0] = mins_packed;
+
+    let mut additions = empty_dp_additions();
+    let mut max_reachable = 0usize;
+    let mut ticker = PollTicker::default();
+    let mut tie_vec = Vec::new();
+
+    for &stat in active_stats {
+        check_continue(should_continue)?;
+        let stat_deltas = &deltas[stat];
+        let cap = stat_deltas.len() - 1;
+        let max_stat_add = budget.min(cap);
+        let min_val = mins[stat];
+        let next_max = budget.min(max_reachable + cap);
+        next_combats[..=max_reachable].fill(UNREACHABLE);
+
+        let use_mask = track_additions && max_stat_add < 128;
+        let mut masks = if use_mask {
+            vec![0_u128; slots]
+        } else {
+            Vec::new()
+        };
+        let mut sparse = if track_additions && !use_mask {
+            vec![Vec::new(); slots]
+        } else {
+            Vec::new()
+        };
+
+        let allowed_stat = &allowed[stat];
+        match allowed_stat {
+            StatAdditions::Empty => {
+                // No allowed additions for this stat; everything becomes unreachable.
+                next_combats[..=next_max].fill(UNREACHABLE);
+            }
+            StatAdditions::Mask(allowed_masks) => {
+                for destination in 0..=next_max {
+                    ticker.tick(should_continue)?;
+                    let Some(&raw_mask) = allowed_masks.get(destination) else {
+                        next_combats[destination] = UNREACHABLE;
+                        continue;
+                    };
+                    let mut mask = raw_mask;
+                    let mut best_key = [I::zero(); M];
+                    let mut best_combat = UNREACHABLE;
+                    let mut best_mask = 0_u128;
+                    if track_additions && !use_mask {
+                        tie_vec.clear();
+                    }
+                    while mask != 0 {
+                        let add = mask.trailing_zeros() as usize;
+                        mask &= mask - 1;
+                        if add > destination || add >= stat_deltas.len() {
+                            continue;
+                        }
+                        let add_u8 = u8::try_from(add)
+                            .map_err(|_| "exact DP addition exceeds u8".to_string())?;
+                        let value = min_val
+                            .checked_add(add_u8)
+                            .ok_or_else(|| "exact DP combat stat exceeds u8".to_string())?;
+                        let prev_combat = combats[destination - add];
+                        if prev_combat == UNREACHABLE {
+                            continue;
+                        }
+                        if best_combat == UNREACHABLE {
+                            best_key = add_key(&keys[destination - add], &stat_deltas[add]);
+                            best_combat = set_combat_stat(prev_combat, stat, value);
+                            if use_mask {
+                                best_mask = 1_u128 << add;
+                            } else if track_additions {
+                                tie_vec.clear();
+                                tie_vec.push(add_u8);
+                            }
+                        } else {
+                            let ord =
+                                cmp_add_key(&keys[destination - add], &stat_deltas[add], &best_key);
+                            if ord == Ordering::Greater {
+                                best_key = add_key(&keys[destination - add], &stat_deltas[add]);
+                                best_combat = set_combat_stat(prev_combat, stat, value);
+                                if use_mask {
+                                    best_mask = 1_u128 << add;
+                                } else if track_additions {
+                                    tie_vec.clear();
+                                    tie_vec.push(add_u8);
+                                }
+                            } else if ord == Ordering::Equal {
+                                let cand_combat = set_combat_stat(prev_combat, stat, value);
+                                if cand_combat < best_combat {
+                                    best_combat = cand_combat;
+                                }
+                                if primary_only && track_additions {
+                                    if use_mask {
+                                        best_mask |= 1_u128 << add;
+                                    } else {
+                                        tie_vec.push(add_u8);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    next_combats[destination] = best_combat;
+                    if best_combat != UNREACHABLE {
+                        next_keys[destination] = best_key;
+                        if use_mask {
+                            masks[destination] = best_mask;
+                        } else if track_additions {
+                            sparse[destination] = std::mem::take(&mut tie_vec);
+                        }
+                    }
+                }
+            }
+            StatAdditions::Sparse(allowed_sparse) => {
+                for destination in 0..=next_max {
+                    ticker.tick(should_continue)?;
+                    let Some(adds) = allowed_sparse.get(destination) else {
+                        next_combats[destination] = UNREACHABLE;
+                        continue;
+                    };
+                    let mut best_key = [I::zero(); M];
+                    let mut best_combat = UNREACHABLE;
+                    let mut best_mask = 0_u128;
+                    if track_additions && !use_mask {
+                        tie_vec.clear();
+                    }
+                    for &add_u8 in adds {
+                        let add = usize::from(add_u8);
+                        if add > destination || add >= stat_deltas.len() {
+                            continue;
+                        }
+                        let value = min_val
+                            .checked_add(add_u8)
+                            .ok_or_else(|| "exact DP combat stat exceeds u8".to_string())?;
+                        let prev_combat = combats[destination - add];
+                        if prev_combat == UNREACHABLE {
+                            continue;
+                        }
+                        if best_combat == UNREACHABLE {
+                            best_key = add_key(&keys[destination - add], &stat_deltas[add]);
+                            best_combat = set_combat_stat(prev_combat, stat, value);
+                            if use_mask {
+                                best_mask = 1_u128 << add;
+                            } else if track_additions {
+                                tie_vec.clear();
+                                tie_vec.push(add_u8);
+                            }
+                        } else {
+                            let ord =
+                                cmp_add_key(&keys[destination - add], &stat_deltas[add], &best_key);
+                            if ord == Ordering::Greater {
+                                best_key = add_key(&keys[destination - add], &stat_deltas[add]);
+                                best_combat = set_combat_stat(prev_combat, stat, value);
+                                if use_mask {
+                                    best_mask = 1_u128 << add;
+                                } else if track_additions {
+                                    tie_vec.clear();
+                                    tie_vec.push(add_u8);
+                                }
+                            } else if ord == Ordering::Equal {
+                                let cand_combat = set_combat_stat(prev_combat, stat, value);
+                                if cand_combat < best_combat {
+                                    best_combat = cand_combat;
+                                }
+                                if primary_only && track_additions {
+                                    if use_mask {
+                                        best_mask |= 1_u128 << add;
+                                    } else {
+                                        tie_vec.push(add_u8);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    next_combats[destination] = best_combat;
+                    if best_combat != UNREACHABLE {
+                        next_keys[destination] = best_key;
+                        if use_mask {
+                            masks[destination] = best_mask;
+                        } else if track_additions {
+                            sparse[destination] = std::mem::take(&mut tie_vec);
+                        }
+                    }
+                }
+            }
+        }
+
+        if track_additions {
+            additions[stat] = if use_mask {
+                StatAdditions::Mask(masks)
+            } else {
+                StatAdditions::Sparse(sparse)
+            };
+        }
+        std::mem::swap(&mut keys, &mut next_keys);
+        std::mem::swap(&mut combats, &mut next_combats);
+        max_reachable = next_max;
+    }
+
+    if let Some((p_min, p_max)) = best_range {
+        let d_end = max_reachable.min(p_max);
+        let mut best: Option<([I; M], usize, u64)> = None;
+        for d in p_min..=d_end {
+            let c = combats[d];
+            if c == UNREACHABLE {
+                continue;
+            }
+            let k = keys[d];
+            let better = match best {
+                None => true,
+                Some((bk, _, bc)) => k > bk || (k == bk && c < bc),
+            };
+            if better {
+                best = Some((k, d, c));
+            }
+        }
+        return Ok(CopyDpInternal {
+            combat: Vec::new(),
+            additions: empty_dp_additions(),
+            ranks: Vec::new(),
+            best: best.map(|(_, d, c)| (d, unpack_combat(c))),
+        });
+    }
+
+    let mut combat = vec![None; slots];
+    for (d, slot) in combat.iter_mut().enumerate().take(max_reachable + 1) {
+        if combats[d] != UNREACHABLE {
+            *slot = Some(unpack_combat(combats[d]));
+        }
+    }
+    let ranks = if !need_ranks {
+        Vec::new()
+    } else if M == 0 {
+        combat.iter().map(|c| c.map(|_| 0)).collect()
+    } else {
+        rank_copy_keys_sparse(&keys, &combats, max_reachable + 1, slots)
+    };
+    Ok(CopyDpInternal {
+        combat,
+        additions,
+        ranks,
+        best: None,
+    })
+}
+
+fn rank_copy_keys_dense<I: DpInt, const M: usize>(
+    keys: &[[I; M]],
+    slots: usize,
+) -> Vec<Option<usize>> {
+    let count = keys.len();
+    let mut ranks = vec![None; slots];
+    if count == 0 {
+        return ranks;
+    }
+    if M == 0 {
+        ranks[..count].fill(Some(0));
+        return ranks;
+    }
+    let mut indices: Vec<usize> = (0..count).collect();
+    indices.sort_unstable_by(|&a, &b| keys[a].cmp(&keys[b]));
+    let mut rank = 0usize;
+    ranks[indices[0]] = Some(0);
+    for pos in 1..indices.len() {
+        let cur = indices[pos];
+        let prev = indices[pos - 1];
+        if keys[cur] != keys[prev] {
+            rank += 1;
+        }
+        ranks[cur] = Some(rank);
+    }
+    ranks
+}
+
+fn rank_copy_keys_sparse<I: DpInt, const M: usize>(
+    keys: &[[I; M]],
+    combats: &[u64],
+    limit: usize,
+    slots: usize,
+) -> Vec<Option<usize>> {
+    let mut indices: Vec<usize> = (0..limit).filter(|&d| combats[d] != UNREACHABLE).collect();
+    let mut ranks = vec![None; slots];
+    if indices.is_empty() {
+        return ranks;
+    }
+    indices.sort_unstable_by(|&a, &b| keys[a].cmp(&keys[b]));
+    let mut rank = 0usize;
+    ranks[indices[0]] = Some(0);
+    for pos in 1..indices.len() {
+        let cur = indices[pos];
+        let prev = indices[pos - 1];
+        if keys[cur] != keys[prev] {
+            rank += 1;
+        }
+        ranks[cur] = Some(rank);
     }
     ranks
 }
 
 #[allow(clippy::too_many_arguments)]
-fn consider<I, const N: usize>(
-    states: &[Option<State<I, N>>],
-    next: &mut [Option<State<I, N>>],
-    deltas: &[Key<I, N>],
-    min: u8,
-    stat: usize,
-    destination: usize,
-    add: usize,
+fn run_big_dp_compact(
+    deltas: [Vec<Vec<BigInt>>; COMBAT_STAT_COUNT],
+    mins: Combat,
+    active: [bool; COMBAT_STAT_COUNT],
+    budget: usize,
     primary_only: bool,
-    additions: &mut AddSink<'_>,
-) -> Result<(), SearchError>
-where
-    I: Clone + Ord + Add<Output = I>,
-{
-    if add > destination || add >= deltas.len() {
-        return Ok(());
+    track_additions: bool,
+    allowed: Option<&DpAdditions>,
+    need_ranks: bool,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<CompactDpResult, SearchError> {
+    let (keys, combats, max_reachable, additions) = run_big_dp_core(
+        &deltas,
+        mins,
+        active,
+        budget,
+        primary_only,
+        track_additions,
+        allowed,
+        should_continue,
+    )?;
+    let slots = budget + 1;
+    let mut combat = vec![None; slots];
+    for (d, slot) in combat.iter_mut().enumerate().take(max_reachable + 1) {
+        if combats[d] != UNREACHABLE {
+            *slot = Some(unpack_combat(combats[d]));
+        }
     }
-    let add = u8::try_from(add).map_err(|_| "exact DP addition exceeds u8".to_string())?;
-    let value = min
-        .checked_add(add)
-        .ok_or_else(|| "exact DP combat stat exceeds u8".to_string())?;
-    let Some(previous) = states[destination - usize::from(add)].as_ref() else {
-        return Ok(());
-    };
-    let current = next[destination].as_ref();
-    let mut ordering = if current.is_some() {
-        Ordering::Equal
+    let ranks = if !need_ranks {
+        Vec::new()
     } else {
-        Ordering::Greater
+        rank_big_keys(&keys, &combats, max_reachable + 1, slots)
     };
-    let mut key = previous.key.clone();
-    let components = if primary_only { N.min(2) } else { N };
-    for component in 0..components {
-        key[component] =
-            previous.key[component].clone() + deltas[usize::from(add)][component].clone();
-        if ordering == Ordering::Equal {
-            ordering = key[component].cmp(&current.expect("compared state exists").key[component]);
-            if ordering == Ordering::Less {
-                return Ok(());
-            }
-        }
-    }
-    let mut combat = previous.combat;
-    combat[stat] = value;
-    let candidate = State { key, combat };
-
-    let Some(current) = next[destination].as_ref() else {
-        next[destination] = Some(candidate);
-        additions.set_single(add);
-        return Ok(());
-    };
-    let better = ordering == Ordering::Greater
-        || (ordering == Ordering::Equal && !primary_only && candidate.combat < current.combat);
-    if better {
-        next[destination] = Some(candidate);
-        additions.set_single(add);
-    } else if primary_only && ordering == Ordering::Equal {
-        if candidate.combat < current.combat {
-            next[destination] = Some(candidate);
-        }
-        additions.add_tie(add);
-    }
-    Ok(())
+    Ok(CompactDpResult {
+        combat,
+        additions,
+        ranks,
+    })
 }
 
-fn compare_keys<I: Ord, const N: usize>(
-    left: &Key<I, N>,
-    right: &Key<I, N>,
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+fn run_big_dp_best(
+    deltas: [Vec<Vec<BigInt>>; COMBAT_STAT_COUNT],
+    mins: Combat,
+    active: [bool; COMBAT_STAT_COUNT],
+    budget: usize,
+    p_min: usize,
+    p_max: usize,
     primary_only: bool,
-) -> Ordering {
-    let components = if primary_only { N.min(2) } else { N };
-    for component in 0..components {
-        let ordering = left[component].cmp(&right[component]);
-        if ordering != Ordering::Equal {
-            return ordering;
+    allowed: Option<&DpAdditions>,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<Option<(usize, Combat)>, SearchError> {
+    let (keys, combats, max_reachable, _additions) = run_big_dp_core(
+        &deltas,
+        mins,
+        active,
+        budget,
+        primary_only,
+        false,
+        allowed,
+        should_continue,
+    )?;
+    let d_end = max_reachable.min(p_max);
+    let mut best: Option<(&[BigInt], usize, u64)> = None;
+    for d in p_min..=d_end {
+        let c = combats[d];
+        if c == UNREACHABLE {
+            continue;
+        }
+        let k = keys[d].as_slice();
+        let better = match best {
+            None => true,
+            Some((bk, _, bc)) => k > bk || (k == bk && c < bc),
+        };
+        if better {
+            best = Some((k, d, c));
         }
     }
-    Ordering::Equal
+    Ok(best.map(|(_, d, c)| (d, unpack_combat(c))))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_big_dp_core(
+    deltas: &[Vec<Vec<BigInt>>; COMBAT_STAT_COUNT],
+    mins: Combat,
+    active: [bool; COMBAT_STAT_COUNT],
+    budget: usize,
+    primary_only: bool,
+    track_additions: bool,
+    allowed: Option<&DpAdditions>,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> Result<BigCoreResult, SearchError> {
+    let slots = budget + 1;
+    let (active_list, active_count) = active_stats_list(active);
+    let k_count = active_list
+        .first()
+        .filter(|_| active_count > 0)
+        .and_then(|&s| deltas[s].first())
+        .map_or(0, Vec::len);
+
+    let mut keys: Vec<Vec<BigInt>> = vec![vec![BigInt::zero(); k_count]; slots];
+    let mut next_keys: Vec<Vec<BigInt>> = vec![vec![BigInt::zero(); k_count]; slots];
+    let mut combats = vec![UNREACHABLE; slots];
+    let mut next_combats = vec![UNREACHABLE; slots];
+    combats[0] = pack_combat(mins);
+
+    let mut additions = empty_dp_additions();
+    let mut max_reachable = 0usize;
+    let mut ticker = PollTicker::default();
+    let mut tie_vec = Vec::new();
+    let mut cand_buf = vec![BigInt::zero(); k_count];
+
+    for &stat in &active_list[..active_count] {
+        check_continue(should_continue)?;
+        let stat_deltas = &deltas[stat];
+        let cap = stat_deltas.len() - 1;
+        let max_stat_add = budget.min(cap);
+        let min_val = mins[stat];
+        let next_max = budget.min(max_reachable + cap);
+        next_combats[..=max_reachable].fill(UNREACHABLE);
+
+        let use_mask = track_additions && max_stat_add < 128;
+        let mut masks = if use_mask {
+            vec![0_u128; slots]
+        } else {
+            Vec::new()
+        };
+        let mut sparse = if track_additions && !use_mask {
+            vec![Vec::new(); slots]
+        } else {
+            Vec::new()
+        };
+
+        for destination in 0..=next_max {
+            ticker.tick(should_continue)?;
+            let mut best_combat = UNREACHABLE;
+            let mut best_mask = 0_u128;
+            if track_additions && !use_mask {
+                tie_vec.clear();
+            }
+
+            let mut consider_big = |add: usize, add_u8: u8| -> Result<(), SearchError> {
+                if add > destination || add >= stat_deltas.len() {
+                    return Ok(());
+                }
+                let value = min_val
+                    .checked_add(add_u8)
+                    .ok_or_else(|| "exact DP combat stat exceeds u8".to_string())?;
+                let prev_combat = combats[destination - add];
+                if prev_combat == UNREACHABLE {
+                    return Ok(());
+                }
+                let prev_key = &keys[destination - add];
+                let delta = &stat_deltas[add];
+                let mut ord = if best_combat == UNREACHABLE {
+                    Ordering::Greater
+                } else {
+                    Ordering::Equal
+                };
+                for c in 0..k_count {
+                    cand_buf[c] = &prev_key[c] + &delta[c];
+                    if ord == Ordering::Equal {
+                        ord = cand_buf[c].cmp(&next_keys[destination][c]);
+                        if ord == Ordering::Less {
+                            return Ok(());
+                        }
+                    }
+                }
+                if ord == Ordering::Greater {
+                    std::mem::swap(&mut next_keys[destination], &mut cand_buf);
+                    best_combat = set_combat_stat(prev_combat, stat, value);
+                    if use_mask {
+                        best_mask = 1_u128 << add;
+                    } else if track_additions {
+                        tie_vec.clear();
+                        tie_vec.push(add_u8);
+                    }
+                } else if ord == Ordering::Equal {
+                    let cand_combat = set_combat_stat(prev_combat, stat, value);
+                    if cand_combat < best_combat {
+                        best_combat = cand_combat;
+                    }
+                    if primary_only && track_additions {
+                        if use_mask {
+                            best_mask |= 1_u128 << add;
+                        } else {
+                            tie_vec.push(add_u8);
+                        }
+                    }
+                }
+                Ok(())
+            };
+
+            match allowed.map(|a| &a[stat]) {
+                None => {
+                    let min_add = destination.saturating_sub(max_reachable);
+                    let max_add = destination.min(cap);
+                    for add in min_add..=max_add {
+                        let add_u8 = u8::try_from(add)
+                            .map_err(|_| "exact DP addition exceeds u8".to_string())?;
+                        consider_big(add, add_u8)?;
+                    }
+                }
+                Some(StatAdditions::Empty) => {}
+                Some(StatAdditions::Mask(allowed_masks)) => {
+                    if let Some(&raw_mask) = allowed_masks.get(destination) {
+                        let mut mask = raw_mask;
+                        while mask != 0 {
+                            let add = mask.trailing_zeros() as usize;
+                            mask &= mask - 1;
+                            let add_u8 = u8::try_from(add)
+                                .map_err(|_| "exact DP addition exceeds u8".to_string())?;
+                            consider_big(add, add_u8)?;
+                        }
+                    }
+                }
+                Some(StatAdditions::Sparse(allowed_sparse)) => {
+                    if let Some(adds) = allowed_sparse.get(destination) {
+                        for &add_u8 in adds {
+                            consider_big(usize::from(add_u8), add_u8)?;
+                        }
+                    }
+                }
+            }
+
+            next_combats[destination] = best_combat;
+            if best_combat != UNREACHABLE {
+                if use_mask {
+                    masks[destination] = best_mask;
+                } else if track_additions {
+                    sparse[destination] = std::mem::take(&mut tie_vec);
+                }
+            }
+        }
+
+        if track_additions {
+            additions[stat] = if use_mask {
+                StatAdditions::Mask(masks)
+            } else {
+                StatAdditions::Sparse(sparse)
+            };
+        }
+        std::mem::swap(&mut keys, &mut next_keys);
+        std::mem::swap(&mut combats, &mut next_combats);
+        max_reachable = next_max;
+    }
+
+    Ok((keys, combats, max_reachable, additions))
+}
+
+fn rank_big_keys(
+    keys: &[Vec<BigInt>],
+    combats: &[u64],
+    limit: usize,
+    slots: usize,
+) -> Vec<Option<usize>> {
+    let mut indices: Vec<usize> = (0..limit).filter(|&d| combats[d] != UNREACHABLE).collect();
+    let mut ranks = vec![None; slots];
+    if indices.is_empty() {
+        return ranks;
+    }
+    indices.sort_unstable_by(|&a, &b| keys[a].cmp(&keys[b]));
+    let mut rank = 0usize;
+    ranks[indices[0]] = Some(0);
+    for pos in 1..indices.len() {
+        let cur = indices[pos];
+        let prev = indices[pos - 1];
+        if keys[cur] != keys[prev] {
+            rank += 1;
+        }
+        ranks[cur] = Some(rank);
+    }
+    ranks
 }
 
 fn scale_rational(value: &BigRational, denominator: &BigInt) -> BigInt {
@@ -903,6 +3436,191 @@ fn lcm(left: &BigInt, right: &BigInt) -> BigInt {
         return BigInt::zero();
     }
     left.lcm(right)
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    fn euclid_gcd_u8(mut a: u8, mut b: u8) -> u8 {
+        while b != 0 {
+            let r = a % b;
+            a = b;
+            b = r;
+        }
+        a
+    }
+
+    #[kani::proof]
+    fn proof_is_power_of_two() {
+        let v: i128 = kani::any();
+        let actual = is_power_of_two(v);
+        let expected = v > 0 && (v as u128).is_power_of_two();
+        assert_eq!(actual, expected);
+        if actual {
+            assert_eq!(v, 1_i128 << v.trailing_zeros());
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(11)]
+    fn proof_binary_gcd_u128_bounded() {
+        // For a, b <= 63: max Stein iterations = 5, max Euclid iterations = 9.
+        let a: u8 = kani::any();
+        let b: u8 = kani::any();
+        kani::assume(a <= 63 && b <= 63);
+        let g = binary_gcd_u128(u128::from(a), u128::from(b));
+        let expected = euclid_gcd_u8(a, b);
+        assert_eq!(g, u128::from(expected));
+        if a > 0 || b > 0 {
+            let g8 = g as u8;
+            assert!(g8 > 0);
+            assert_eq!(a % g8, 0);
+            assert_eq!(b % g8, 0);
+        }
+
+        // Concrete > u64::MAX checks exercising the u128 loop and u128 -> u64 handoff.
+        assert_eq!(binary_gcd_u128((1_u128 << 70) + 3, (1_u128 << 70) + 1), 1);
+        assert_eq!(binary_gcd_u128(3_u128 << 80, 5_u128 << 80), 1_u128 << 80);
+        assert_eq!(binary_gcd_u128(6_u128 << 70, 9_u128 << 70), 3_u128 << 70);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn proof_checked_lcm_i128_fast_and_bounds() {
+        // For left, right <= 31: max Stein iterations = 4, max Euclid iterations = 7.
+        let left_raw: i8 = kani::any();
+        let right_raw: i8 = kani::any();
+        kani::assume((-2..=31).contains(&left_raw));
+        kani::assume((-2..=31).contains(&right_raw));
+        let out = checked_lcm_i128(i128::from(left_raw), i128::from(right_raw));
+        if left_raw <= 0 || right_raw <= 0 {
+            assert_eq!(out, None);
+        } else {
+            let val = out.expect("small positive lcm fits");
+            let lu = left_raw as u8;
+            let ru = right_raw as u8;
+            let g = euclid_gcd_u8(lu, ru);
+            let expected = u16::from(lu / g) * u16::from(ru);
+            assert_eq!(val, i128::from(expected));
+            assert_eq!(expected % u16::from(lu), 0);
+            assert_eq!(expected % u16::from(ru), 0);
+        }
+    }
+
+    #[kani::proof]
+    fn proof_checked_scale_ratio() {
+        let numer_raw: i8 = kani::any();
+        let denom_raw: u8 = kani::any();
+        let target_raw: u8 = kani::any();
+        kani::assume((-63..=63).contains(&numer_raw));
+        kani::assume((1..=32).contains(&denom_raw));
+        kani::assume((1..=64).contains(&target_raw));
+        let ratio = Ratio::new_raw(i128::from(numer_raw), i128::from(denom_raw));
+        let out = checked_scale_ratio(&ratio, i128::from(target_raw));
+        if target_raw % denom_raw == 0 {
+            let expected = i16::from(numer_raw) * i16::from(target_raw / denom_raw);
+            assert_eq!(out, Some(i128::from(expected)));
+        } else {
+            assert_eq!(out, None);
+        }
+        assert_eq!(checked_scale_ratio(&Ratio::new_raw(i128::MAX, 1), 2), None);
+        assert_eq!(checked_scale_ratio(&Ratio::new_raw(i128::MIN, 1), 1), None);
+
+        let v: i128 = kani::any();
+        let shift: u32 = kani::any();
+        match checked_mul_pow2_i128(v, shift) {
+            Some(res) => {
+                assert_ne!(v, i128::MIN);
+                assert_ne!(res, i128::MIN);
+                if v == 0 || shift == 0 {
+                    assert_eq!(res, v);
+                } else {
+                    assert!(shift < 127);
+                    assert_eq!(res >> shift, v);
+                    assert_eq!(res.unsigned_abs() >> shift, v.unsigned_abs());
+                    assert_eq!(res.unsigned_abs() & ((1_u128 << shift) - 1), 0);
+                }
+            }
+            None => {
+                assert!(
+                    v == i128::MIN
+                        || (v != 0
+                            && shift != 0
+                            && (shift >= 127 || v.unsigned_abs() > (i128::MAX as u128) >> shift))
+                );
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn proof_overflow_bound_kernel_i64() {
+        let d0: i64 = kani::any();
+        let d1: i64 = kani::any();
+        let a0: i64 = kani::any();
+        let a1: i64 = kani::any();
+        kani::assume(d0 >= 0 && d1 >= 0);
+        kani::assume(d0.checked_add(d1).is_some());
+        kani::assume(a0 != i64::MIN && a1 != i64::MIN);
+        kani::assume(a0.abs() <= d0 && a1.abs() <= d1);
+        let sum = a0.checked_add(a1).expect("bounded i64 sum cannot overflow");
+        assert!(sum != i64::MIN);
+        assert!(sum.abs() <= i64::MAX);
+    }
+
+    #[kani::proof]
+    fn proof_overflow_bound_kernel_i128() {
+        let d0: i128 = kani::any();
+        let d1: i128 = kani::any();
+        let d2: i128 = kani::any();
+        let a0: i128 = kani::any();
+        let a1: i128 = kani::any();
+        let a2: i128 = kani::any();
+        kani::assume(d0 >= 0 && d1 >= 0 && d2 >= 0);
+        kani::assume(d0.checked_add(d1).and_then(|s| s.checked_add(d2)).is_some());
+        kani::assume(a0 != i128::MIN && a1 != i128::MIN && a2 != i128::MIN);
+        kani::assume(a0.abs() <= d0 && a1.abs() <= d1 && a2.abs() <= d2);
+        let s01 = a0
+            .checked_add(a1)
+            .expect("bounded i128 partial sum cannot overflow");
+        let s012 = s01
+            .checked_add(a2)
+            .expect("bounded i128 total sum cannot overflow");
+        assert!(s012 != i128::MIN);
+        assert!(s012.abs() <= i128::MAX);
+    }
+
+    #[kani::proof]
+    fn proof_pack_combat_order() {
+        let a: Combat = kani::any();
+        let b: Combat = kani::any();
+        let stat: usize = kani::any();
+        let val: u8 = kani::any();
+        kani::assume(stat < COMBAT_STAT_COUNT);
+
+        let pa = pack_combat(a);
+        let pb = pack_combat(b);
+        assert_eq!(unpack_combat(pa), a);
+        assert_eq!(pa.cmp(&pb), a.cmp(&b));
+        assert_ne!(pa, UNREACHABLE);
+
+        let mut expected = a;
+        expected[stat] = val;
+        assert_eq!(unpack_combat(set_combat_stat(pa, stat, val)), expected);
+    }
+
+    #[kani::proof]
+    fn proof_add_sink_mask_shift() {
+        let a: u8 = kani::any();
+        let b: u8 = kani::any();
+        kani::assume(a < 128 && b < 128);
+        let mut mask = 1_u128 << a;
+        assert_eq!(mask.count_ones(), 1);
+        assert_eq!(mask.trailing_zeros(), u32::from(a));
+        mask |= 1_u128 << b;
+        assert_eq!((mask >> a) & 1, 1);
+        assert_eq!((mask >> b) & 1, 1);
+    }
 }
 
 #[cfg(test)]
@@ -973,6 +3691,184 @@ mod tests {
                 .collect()
         });
         (base, deltas)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_dp<I, const N: usize>(
+        _base: Key<I, N>,
+        deltas: [Vec<Key<I, N>>; COMBAT_STAT_COUNT],
+        mins: Combat,
+        active: [bool; COMBAT_STAT_COUNT],
+        budget: usize,
+        primary_only: bool,
+        track_additions: bool,
+        allowed: Option<&Additions>,
+        should_continue: &mut dyn FnMut() -> bool,
+    ) -> Result<DpResult, SearchError>
+    where
+        I: Into<BigInt> + Clone + Ord + Add<Output = I>,
+    {
+        let slots = budget + 1;
+        let dp_allowed = allowed.map(additions_to_dp);
+        let big: [Vec<Vec<BigInt>>; COMBAT_STAT_COUNT] = std::array::from_fn(|stat| {
+            if !active[stat] {
+                return Vec::new();
+            }
+            deltas[stat]
+                .iter()
+                .take(slots)
+                .map(|row| {
+                    let used = if primary_only { N.min(2) } else { N };
+                    row[..used].iter().cloned().map(Into::into).collect()
+                })
+                .collect()
+        });
+        let compact = run_big_dp_compact(
+            big,
+            mins,
+            active,
+            budget,
+            primary_only,
+            track_additions,
+            dp_allowed.as_ref(),
+            true,
+            should_continue,
+        )?;
+        Ok(compact_to_dp_result(
+            compact,
+            active,
+            track_additions,
+            slots,
+        ))
+    }
+
+    /// Independent BigInt oracle that bypasses all compact/i64/i128/fast-path optimizations.
+    #[allow(clippy::too_many_arguments)]
+    fn oracle_solve_exact<const N: usize>(
+        base: &[ExactRational; N],
+        deltas: &[Vec<[ExactRational; N]>; COMBAT_STAT_COUNT],
+        mins: Combat,
+        active: [bool; COMBAT_STAT_COUNT],
+        budget: usize,
+        primary_only: bool,
+        allowed: Option<&DpAdditions>,
+    ) -> DpResult {
+        let slots = budget + 1;
+        let big_base: [BigRational; N] = std::array::from_fn(|c| base[c].to_big());
+        let big_deltas: [Vec<[BigRational; N]>; COMBAT_STAT_COUNT] = std::array::from_fn(|s| {
+            deltas[s]
+                .iter()
+                .map(|row| std::array::from_fn(|c| row[c].to_big()))
+                .collect()
+        });
+        let used = if primary_only { N.min(2) } else { N };
+        let mut states: Vec<Option<([BigRational; N], Combat)>> = vec![None; slots];
+        states[0] = Some((big_base, mins));
+        let mut additions: Additions = std::array::from_fn(|_| Vec::new());
+
+        for stat in 0..COMBAT_STAT_COUNT {
+            if !active[stat] {
+                continue;
+            }
+            let mut next: Vec<Option<([BigRational; N], Combat)>> = vec![None; slots];
+            let mut stat_adds = if primary_only {
+                vec![Vec::new(); slots]
+            } else {
+                Vec::new()
+            };
+            let cap = big_deltas[stat].len() - 1;
+            for dest in 0..slots {
+                let candidate_adds: Vec<u8> = match allowed.map(|a| &a[stat]) {
+                    None => (0..=dest.min(cap)).map(|a| a as u8).collect(),
+                    Some(StatAdditions::Empty) => Vec::new(),
+                    Some(StatAdditions::Mask(masks)) => {
+                        let mut m = masks.get(dest).copied().unwrap_or(0);
+                        let mut v = Vec::new();
+                        while m != 0 {
+                            let a = m.trailing_zeros() as u8;
+                            m &= m - 1;
+                            v.push(a);
+                        }
+                        v
+                    }
+                    Some(StatAdditions::Sparse(vecs)) => {
+                        vecs.get(dest).cloned().unwrap_or_default()
+                    }
+                };
+                for add_u8 in candidate_adds {
+                    let add = usize::from(add_u8);
+                    if add > dest || add >= big_deltas[stat].len() {
+                        continue;
+                    }
+                    let Some((prev_key, prev_combat)) = states[dest - add].as_ref() else {
+                        continue;
+                    };
+                    let mut cand_key = prev_key.clone();
+                    for c in 0..used {
+                        cand_key[c] += &big_deltas[stat][add][c];
+                    }
+                    let mut cand_combat = *prev_combat;
+                    cand_combat[stat] += add_u8;
+                    match next[dest].as_ref() {
+                        None => {
+                            next[dest] = Some((cand_key, cand_combat));
+                            if primary_only {
+                                stat_adds[dest] = vec![add_u8];
+                            }
+                        }
+                        Some((best_key, best_combat)) => {
+                            let ord = cand_key[..used].cmp(&best_key[..used]);
+                            if ord == Ordering::Greater {
+                                next[dest] = Some((cand_key, cand_combat));
+                                if primary_only {
+                                    stat_adds[dest] = vec![add_u8];
+                                }
+                            } else if ord == Ordering::Equal {
+                                if cand_combat < *best_combat {
+                                    next[dest] = Some((cand_key, cand_combat));
+                                }
+                                if primary_only {
+                                    stat_adds[dest].push(add_u8);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if primary_only {
+                additions[stat] = stat_adds;
+            }
+            states = next;
+        }
+
+        let mut indices: Vec<usize> = states
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.as_ref().map(|_| i))
+            .collect();
+        indices.sort_by(|&a, &b| {
+            let ka = &states[a].as_ref().unwrap().0[..used];
+            let kb = &states[b].as_ref().unwrap().0[..used];
+            ka.cmp(kb)
+        });
+        let mut ranks = vec![None; slots];
+        let mut rank = 0;
+        for (pos, &idx) in indices.iter().enumerate() {
+            if pos > 0 {
+                let prev = indices[pos - 1];
+                if states[idx].as_ref().unwrap().0[..used]
+                    != states[prev].as_ref().unwrap().0[..used]
+                {
+                    rank += 1;
+                }
+            }
+            ranks[idx] = Some(rank);
+        }
+        DpResult {
+            combat: states.into_iter().map(|s| s.map(|(_, c)| c)).collect(),
+            additions,
+            ranks,
+        }
     }
 
     #[test]
@@ -1561,5 +4457,535 @@ mod tests {
         assert_eq!(masked.ranks, untracked_small.ranks);
         assert!(untracked_small.additions.iter().all(Vec::is_empty));
         assert_eq!(masked.additions[1][2], vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn parity_across_all_active_masks_and_kept_dimensions() {
+        let mins = [10, 15, 20, 25, 30];
+        // Build scenarios exercising M = 0, 1, 2, 3, 4, 5 including duplicate components & negative deltas.
+        for kept_pattern in 0..=5 {
+            let base: [ExactRational; 5] = [
+                exact_ratio(1, 3),
+                exact_ratio(-5, 8),
+                exact_ratio(7, 100),
+                exact_integer(42),
+                exact_ratio(1, 2),
+            ];
+            let deltas: [Vec<[ExactRational; 5]>; 5] = std::array::from_fn(|stat| {
+                (0..3)
+                    .map(|add| {
+                        let mut row = [
+                            exact_integer(0),
+                            exact_integer(0),
+                            exact_integer(0),
+                            exact_integer(0),
+                            exact_integer(0),
+                        ];
+                        if add == 0 {
+                            return row;
+                        }
+                        match kept_pattern {
+                            0 => {} // All zero -> M = 0
+                            1 => {
+                                // All equal -> collapses to M = 1
+                                let v = exact_ratio(((stat + 1) * add) as i128, 8);
+                                row = [v.clone(), v.clone(), v.clone(), v.clone(), v];
+                            }
+                            2 => {
+                                // 2 distinct components (0, 2 dup 0; 1, 3, 4 dup 1)
+                                let v0 = exact_ratio(((stat as i128) - 2) * (add as i128), 3);
+                                let v1 = exact_ratio(((stat + 1) * add) as i128, 4);
+                                row = [v0.clone(), v1.clone(), v0, v1.clone(), v1];
+                            }
+                            3 => {
+                                row[0] = exact_ratio(((stat + 1) * add) as i128, 100);
+                                row[1] = row[0].clone(); // dup
+                                row[2] = exact_ratio(-((stat as i128) * (add as i128)), 3);
+                                row[3] = exact_ratio(add as i128, 8);
+                                row[4] = exact_integer(0); // zero
+                            }
+                            4 => {
+                                row[0] = exact_ratio(((stat + 1) * add) as i128, 8);
+                                row[1] = exact_ratio(((stat as i128) - 1) * (add as i128), 3);
+                                row[2] = exact_ratio(((stat + 2) * add) as i128, 100);
+                                row[3] = exact_ratio(-((add as i128) * (stat as i128 + 1)), 16);
+                                row[4] = row[1].clone(); // dup
+                            }
+                            _ => {
+                                for c in 0..5 {
+                                    let sign = if (stat + c + add) % 2 == 0 { 1 } else { -1 };
+                                    row[c] = exact_ratio(
+                                        sign * ((stat + 1) * (c + 1) * add) as i128,
+                                        [8, 3, 100, 16, 7][c],
+                                    );
+                                }
+                            }
+                        }
+                        row
+                    })
+                    .collect()
+            });
+            for primary_only in [false, true] {
+                for mask in 0_u8..32 {
+                    let active = std::array::from_fn(|s| mask & (1 << s) != 0);
+                    let budget = usize::from(mask % 6);
+                    let expected = oracle_solve_exact(
+                        &base,
+                        &deltas,
+                        mins,
+                        active,
+                        budget,
+                        primary_only,
+                        None,
+                    );
+                    let actual = solve_exact(
+                        &base,
+                        &deltas,
+                        mins,
+                        active,
+                        budget,
+                        primary_only,
+                        None,
+                        &mut || true,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        actual, expected,
+                        "kept_pattern={kept_pattern} mask={mask} primary={primary_only}"
+                    );
+                    let compact_no_ranks = solve_exact_compact(
+                        &base,
+                        &deltas,
+                        mins,
+                        active,
+                        budget,
+                        primary_only,
+                        None,
+                        false,
+                        &mut || true,
+                    )
+                    .unwrap();
+                    assert_eq!(compact_no_ranks.combat, expected.combat);
+                    assert!(compact_no_ranks.ranks.is_empty());
+
+                    // Verify solve_exact_best on a sub-interval [p_min, p_max].
+                    let p_min = usize::from(mask % (budget as u8 + 1));
+                    let p_max = budget;
+                    let best = solve_exact_best(
+                        &base,
+                        &deltas,
+                        mins,
+                        active,
+                        budget,
+                        p_min,
+                        p_max,
+                        primary_only,
+                        None,
+                        &mut || true,
+                    )
+                    .unwrap();
+                    let expected_best = (p_min..=p_max)
+                        .filter_map(|p| {
+                            let c = expected.combat[p]?;
+                            let r = expected.ranks[p]?;
+                            Some((r, p, c))
+                        })
+                        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.2.cmp(&a.2)))
+                        .map(|(_, p, c)| (p, c));
+                    assert_eq!(
+                        best, expected_best,
+                        "best kept_pattern={kept_pattern} mask={mask} primary={primary_only} p={p_min}..={p_max}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn i64_and_i128_boundaries_and_odd_gcd_shrinking() {
+        let mins = [0; 5];
+        let active = [true, true, false, false, false];
+        let base: [ExactRational; 5] = std::array::from_fn(|_| exact_integer(0));
+
+        // 1. Exactly i64::MAX stays in i64; i64::MAX + 1 promotes to i128.
+        let mut deltas_i64: [Vec<[ExactRational; 5]>; 5] =
+            std::array::from_fn(|_| vec![exact_zero_row()]);
+        deltas_i64[0].push(exact_row(
+            exact_integer(i128::from(i64::MAX) - 1),
+            exact_integer(0),
+            exact_integer(0),
+        ));
+        deltas_i64[1].push(exact_row(
+            exact_integer(1),
+            exact_integer(0),
+            exact_integer(0),
+        ));
+        let mut ticker = PollTicker::default();
+        let (_, bound_i64) =
+            normalize_kept_small(&deltas_i64, active, 2, &[0], &mut ticker, &mut || true)
+                .unwrap()
+                .unwrap();
+        assert_eq!(bound_i64, i128::from(i64::MAX));
+        assert_eq!(
+            solve_exact(
+                &base,
+                &deltas_i64,
+                mins,
+                active,
+                2,
+                false,
+                None,
+                &mut || true
+            )
+            .unwrap(),
+            oracle_solve_exact(&base, &deltas_i64, mins, active, 2, false, None)
+        );
+
+        let mut deltas_i128 = deltas_i64.clone();
+        deltas_i128[0][1][0] = exact_integer(i128::from(i64::MAX));
+        deltas_i128[1][1][0] = exact_integer(1);
+        let (_, bound_i128) =
+            normalize_kept_small(&deltas_i128, active, 2, &[0], &mut ticker, &mut || true)
+                .unwrap()
+                .unwrap();
+        assert_eq!(bound_i128, i128::from(i64::MAX) + 1);
+        assert_eq!(
+            solve_exact(
+                &base,
+                &deltas_i128,
+                mins,
+                active,
+                2,
+                false,
+                None,
+                &mut || true
+            )
+            .unwrap(),
+            oracle_solve_exact(&base, &deltas_i128, mins, active, 2, false, None)
+        );
+
+        // Even values summing to i64::MAX + 1 are halved via min_tz shift and stay in i64.
+        let mut deltas_halved = deltas_i64.clone();
+        deltas_halved[1][1][0] = exact_integer(2);
+        let (_, bound_halved) =
+            normalize_kept_small(&deltas_halved, active, 2, &[0], &mut ticker, &mut || true)
+                .unwrap()
+                .unwrap();
+        assert_eq!(bound_halved, (i128::from(i64::MAX) + 1) / 2);
+
+        // 2. Odd GCD shrinking >64-bit dyadic rationals down into i64 (mimicking Convergence!).
+        let odd_factor: i128 = (1_i128 << 51) - 3; // large odd prime-like factor
+        let mut deltas_gcd: [Vec<[ExactRational; 5]>; 5] =
+            std::array::from_fn(|_| vec![exact_zero_row()]);
+        deltas_gcd[0].push(exact_row(
+            exact_ratio(odd_factor * 17, 1_i128 << 20),
+            exact_integer(0),
+            exact_integer(0),
+        ));
+        deltas_gcd[0].push(exact_row(
+            exact_ratio(odd_factor * 31, 1_i128 << 19),
+            exact_integer(0),
+            exact_integer(0),
+        ));
+        deltas_gcd[1].push(exact_row(
+            exact_ratio(-odd_factor * 13, 1_i128 << 18),
+            exact_integer(0),
+            exact_integer(0),
+        ));
+        let (_, bound_shrunk) =
+            normalize_kept_small(&deltas_gcd, active, 3, &[0], &mut ticker, &mut || true)
+                .unwrap()
+                .unwrap();
+        assert!(bound_shrunk <= i128::from(i64::MAX), "got {bound_shrunk}");
+        assert_eq!(
+            solve_exact(
+                &base,
+                &deltas_gcd,
+                mins,
+                active,
+                3,
+                false,
+                None,
+                &mut || true
+            )
+            .unwrap(),
+            oracle_solve_exact(&base, &deltas_gcd, mins, active, 3, false, None)
+        );
+
+        // 3. i128 boundary: i128::MAX stays in i128; i128::MAX + 1 promotes to BigInt.
+        let mut deltas_max128: [Vec<[ExactRational; 5]>; 5] =
+            std::array::from_fn(|_| vec![exact_zero_row()]);
+        deltas_max128[0].push(exact_row(
+            exact_integer(i128::MAX - 1),
+            exact_integer(0),
+            exact_integer(0),
+        ));
+        deltas_max128[1].push(exact_row(
+            exact_integer(1),
+            exact_integer(0),
+            exact_integer(0),
+        ));
+        let (_, b_max128) =
+            normalize_kept_small(&deltas_max128, active, 2, &[0], &mut ticker, &mut || true)
+                .unwrap()
+                .unwrap();
+        assert_eq!(b_max128, i128::MAX);
+        assert_eq!(
+            solve_exact(
+                &base,
+                &deltas_max128,
+                mins,
+                active,
+                2,
+                false,
+                None,
+                &mut || true
+            )
+            .unwrap(),
+            oracle_solve_exact(&base, &deltas_max128, mins, active, 2, false, None)
+        );
+        deltas_max128[0][1][0] = exact_integer(i128::MAX);
+        assert!(
+            normalize_kept_small(&deltas_max128, active, 2, &[0], &mut ticker, &mut || true)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            solve_exact(
+                &base,
+                &deltas_max128,
+                mins,
+                active,
+                2,
+                false,
+                None,
+                &mut || true
+            )
+            .unwrap(),
+            oracle_solve_exact(&base, &deltas_max128, mins, active, 2, false, None)
+        );
+    }
+
+    #[test]
+    fn allowed_holes_mask_and_sparse_and_cap_127_128_135() {
+        let base: [ExactRational; 5] = std::array::from_fn(|_| exact_integer(0));
+        // Holes with both Mask and Sparse variants and negative deltas / ties.
+        let mut deltas: [Vec<[ExactRational; 5]>; 5] =
+            std::array::from_fn(|_| vec![exact_zero_row()]);
+        for (stat, slot) in deltas.iter_mut().enumerate().take(3) {
+            *slot = (0..4)
+                .map(|add| {
+                    exact_row(
+                        exact_ratio(((add as i128) - 1) * (stat as i128 + 1), 3),
+                        exact_integer((add % 2) as i128),
+                        exact_integer(add as i128),
+                    )
+                })
+                .collect();
+        }
+        let active = [true, true, true, false, false];
+        let mut allowed_mask = empty_dp_additions();
+        let mut m0 = vec![0_u128; 10];
+        m0[0] = 1;
+        m0[2] = 1 << 2;
+        allowed_mask[0] = StatAdditions::Mask(m0);
+        let mut m1 = vec![0_u128; 10];
+        m1[1] = 1 << 1;
+        m1[3] = (1 << 1) | (1 << 3);
+        m1[4] = 1 << 2;
+        allowed_mask[1] = StatAdditions::Mask(m1);
+        let mut m2 = vec![0_u128; 10];
+        m2[1] = 1;
+        m2[3] = 1 | (1 << 2);
+        m2[5] = (1 << 1) | (1 << 2);
+        allowed_mask[2] = StatAdditions::Mask(m2);
+
+        let allowed_sparse: DpAdditions = std::array::from_fn(|s| match &allowed_mask[s] {
+            StatAdditions::Empty => StatAdditions::Empty,
+            StatAdditions::Mask(ms) => StatAdditions::Sparse(
+                ms.iter()
+                    .map(|&(mut m)| {
+                        let mut v = Vec::new();
+                        while m != 0 {
+                            v.push(m.trailing_zeros() as u8);
+                            m &= m - 1;
+                        }
+                        v
+                    })
+                    .collect(),
+            ),
+            StatAdditions::Sparse(v) => StatAdditions::Sparse(v.clone()),
+        });
+
+        for primary_only in [false, true] {
+            let expected = oracle_solve_exact(
+                &base,
+                &deltas,
+                [5; 5],
+                active,
+                9,
+                primary_only,
+                Some(&allowed_mask),
+            );
+            let actual_mask = solve_exact_compact(
+                &base,
+                &deltas,
+                [5; 5],
+                active,
+                9,
+                primary_only,
+                Some(&allowed_mask),
+                true,
+                &mut || true,
+            )
+            .unwrap();
+            let actual_sparse = solve_exact_compact(
+                &base,
+                &deltas,
+                [5; 5],
+                active,
+                9,
+                primary_only,
+                Some(&allowed_sparse),
+                true,
+                &mut || true,
+            )
+            .unwrap();
+            let dp_mask = compact_to_dp_result(actual_mask, active, primary_only, 10);
+            let dp_sparse = compact_to_dp_result(actual_sparse, active, primary_only, 10);
+            assert_eq!(dp_mask, expected, "mask primary={primary_only}");
+            assert_eq!(dp_sparse, expected, "sparse primary={primary_only}");
+        }
+
+        // Test Empty allowed stat short-circuits cleanly.
+        let mut allowed_empty = empty_dp_additions();
+        allowed_empty[0] = StatAdditions::Empty;
+        let res_empty = solve_exact_compact(
+            &base,
+            &deltas,
+            [5; 5],
+            active,
+            9,
+            true,
+            Some(&allowed_empty),
+            true,
+            &mut || true,
+        )
+        .unwrap();
+        assert!(res_empty.combat.iter().all(Option::is_none));
+        assert!(res_empty.ranks.iter().all(Option::is_none));
+
+        // Test cap = 127 (Mask boundary), cap = 128 (Sparse boundary), cap = 135 (Sparse).
+        for cap in [127_usize, 128, 135] {
+            let mut large_deltas: [Vec<[ExactRational; 5]>; 5] =
+                std::array::from_fn(|_| vec![exact_zero_row()]);
+            large_deltas[0] = (0..=cap)
+                .map(|a| {
+                    exact_row(
+                        exact_integer((a % 13) as i128),
+                        exact_integer(0),
+                        exact_integer(0),
+                    )
+                })
+                .collect();
+            large_deltas[1] = (0..=cap)
+                .map(|a| {
+                    exact_row(
+                        exact_integer((a % 13) as i128),
+                        exact_integer(0),
+                        exact_integer(0),
+                    )
+                })
+                .collect();
+            let two_active = [true, true, false, false, false];
+            let compact = solve_exact_compact(
+                &base,
+                &large_deltas,
+                [0; 5],
+                two_active,
+                cap,
+                true,
+                None,
+                true,
+                &mut || true,
+            )
+            .unwrap();
+            if cap < 128 {
+                assert!(
+                    matches!(compact.additions[0], StatAdditions::Mask(_)),
+                    "cap={cap}"
+                );
+                assert!(
+                    matches!(compact.additions[1], StatAdditions::Mask(_)),
+                    "cap={cap}"
+                );
+            } else {
+                assert!(
+                    matches!(compact.additions[0], StatAdditions::Sparse(_)),
+                    "cap={cap}"
+                );
+                assert!(
+                    matches!(compact.additions[1], StatAdditions::Sparse(_)),
+                    "cap={cap}"
+                );
+            }
+            let dp = compact_to_dp_result(compact, two_active, true, cap + 1);
+            let oracle =
+                oracle_solve_exact(&base, &large_deltas, [0; 5], two_active, cap, true, None);
+            assert_eq!(dp, oracle, "cap={cap}");
+        }
+    }
+
+    #[test]
+    fn binary_gcd_matches_euclid_on_small_and_large_values() {
+        let euclid = |mut a: u128, mut b: u128| {
+            while b != 0 {
+                let r = a % b;
+                a = b;
+                b = r;
+            }
+            a
+        };
+        let samples: &[u128] = &[
+            0,
+            1,
+            2,
+            3,
+            6,
+            12,
+            17,
+            64,
+            u64::MAX as u128,
+            (u64::MAX as u128) + 1,
+            (1_u128 << 51) - 3,
+            ((1_u128 << 51) - 3) * 19,
+            ((1_u128 << 51) - 3) * (1_u128 << 40),
+            i128::MAX as u128,
+        ];
+        for &a in samples {
+            for &b in samples {
+                assert_eq!(binary_gcd_u128(a, b), euclid(a, b), "a={a} b={b}");
+                if a > 0 && b > 0 {
+                    let oa = a >> a.trailing_zeros();
+                    let ob = b >> b.trailing_zeros();
+                    assert_eq!(
+                        binary_gcd_odd_u128(oa, ob),
+                        euclid(oa, ob),
+                        "oa={oa} ob={ob}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn checked_scale_ratio_rejects_non_multiples_and_scales_exact_multiples() {
+        assert_eq!(checked_scale_ratio(&Ratio::new_raw(1, 3), 4), None);
+        assert_eq!(checked_scale_ratio(&Ratio::new_raw(1, 2), 3), None);
+        assert_eq!(checked_scale_ratio(&Ratio::new_raw(-1, 3), 5), None);
+        assert_eq!(checked_scale_ratio(&Ratio::new_raw(1, 3), 6), Some(2));
+        assert_eq!(checked_scale_ratio(&Ratio::new_raw(-5, 3), 12), Some(-20));
+        assert_eq!(checked_scale_ratio(&Ratio::new_raw(3, 4), 16), Some(12));
+        assert_eq!(checked_scale_ratio(&Ratio::new_raw(7, 6), 6), Some(7));
     }
 }

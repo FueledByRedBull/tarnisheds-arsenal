@@ -20,6 +20,7 @@ jobs:
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
       frontend: ${{ steps.scope.outputs.frontend }}
+      lean: ${{ steps.scope.outputs.lean }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -57,7 +58,7 @@ jobs:
         run: python tools/phase4/ci_scope.py
 
   rust-and-data:
-    needs: [select-checks, windows-debug-and-data, windows-release, linux-core-and-data, linux-desktop, desktop-frontend]
+    needs: [select-checks, windows-debug-and-data, windows-release, linux-core-and-data, linux-desktop, desktop-frontend, lean-proofs, kani-verify]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -68,23 +69,30 @@ jobs:
           SCOPE_RESULT: ${{ needs.select-checks.result }}
           RUST_SELECTED: ${{ needs.select-checks.outputs.rust }}
           FRONTEND_SELECTED: ${{ needs.select-checks.outputs.frontend }}
+          LEAN_SELECTED: ${{ needs.select-checks.outputs.lean }}
           DEBUG_RESULT: ${{ needs.windows-debug-and-data.result }}
           RELEASE_RESULT: ${{ needs.windows-release.result }}
           LINUX_RESULT: ${{ needs.linux-core-and-data.result }}
           LINUX_DESKTOP_RESULT: ${{ needs.linux-desktop.result }}
           FRONTEND_RESULT: ${{ needs.desktop-frontend.result }}
+          LEAN_RESULT: ${{ needs.lean-proofs.result }}
+          KANI_RESULT: ${{ needs.kani-verify.result }}
         run: |
           if ($env:SCOPE_RESULT -ne "success" -or
               $env:RUST_SELECTED -cnotin @("true", "false") -or
               $env:FRONTEND_SELECTED -cnotin @("true", "false") -or
+              $env:LEAN_SELECTED -cnotin @("true", "false") -or
               ($env:RUST_SELECTED -eq "true" -and $env:FRONTEND_SELECTED -ne "true")) {
             throw "Check selection failed or returned invalid outputs."
           }
           $rustExpected = if ($env:RUST_SELECTED -eq "true") { "success" } else { "skipped" }
           $frontendExpected = if ($env:FRONTEND_SELECTED -eq "true") { "success" } else { "skipped" }
+          $leanExpected = if ($env:LEAN_SELECTED -eq "true") { "success" } else { "skipped" }
           if ($env:DEBUG_RESULT -ne $rustExpected -or $env:RELEASE_RESULT -ne $rustExpected -or
               $env:LINUX_RESULT -ne $rustExpected -or $env:LINUX_DESKTOP_RESULT -ne $rustExpected -or
-              $env:FRONTEND_RESULT -ne $frontendExpected) {
+              $env:KANI_RESULT -ne $rustExpected -or
+              $env:FRONTEND_RESULT -ne $frontendExpected -or
+              $env:LEAN_RESULT -ne $leanExpected) {
             throw "Selected checks did not succeed or unselected checks were not skipped."
           }
 
@@ -671,3 +679,239 @@ jobs:
             apps/desktop/src-tauri/target/release/bundle/deb/*.deb
             apps/desktop/src-tauri/target/release/bundle/rpm/*.rpm
             apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+
+  lean-proofs:
+    needs: select-checks
+    if: ${{ needs.select-checks.outputs.lean == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version-file: ".python-version"
+
+      - name: Cache elan and Lean toolchain
+        id: elan-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.elan
+          key: ${{ runner.os }}-elan-v4.5.0-${{ hashFiles('proofs/lean-toolchain') }}
+
+      # Pinned elan release archive verified by SHA-256 before execution, matching
+      # the workflow-linter pattern in select-checks.
+      - name: Install elan and Lean toolchain
+        if: steps.elan-cache.outputs.cache-hit != 'true'
+        env:
+          ELAN_URL: https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          ELAN_SHA256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/elan"
+          mkdir -p "$tmp"
+          curl -fsSL --retry 3 -o "$tmp/elan.tar.gz" "$ELAN_URL"
+          echo "$ELAN_SHA256  $tmp/elan.tar.gz" | sha256sum --check --strict
+          tar -xzf "$tmp/elan.tar.gz" -C "$tmp"
+          "$tmp/elan-init" -y --default-toolchain none --no-modify-path
+          toolchain="$(tr -d '\r\n' < proofs/lean-toolchain)"
+          "$HOME/.elan/bin/elan" toolchain install "$toolchain"
+
+      - name: Add elan to PATH
+        run: echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build Lean proofs
+        working-directory: proofs
+        run: lake build
+
+      - name: Audit proof sources and axioms
+        working-directory: proofs
+        run: |
+          set -euo pipefail
+          lake env lean AuditAxioms.lean > "$RUNNER_TEMP/lean-axioms.txt"
+          cat "$RUNNER_TEMP/lean-axioms.txt"
+          python - "$RUNNER_TEMP/lean-axioms.txt" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          def strip_lean_comments(text: str) -> str:
+              out: list[str] = []
+              i = 0
+              n = len(text)
+              depth = 0
+              in_string = False
+              while i < n:
+                  ch = text[i]
+                  if depth > 0:
+                      if text.startswith("/-", i):
+                          depth += 1
+                          i += 2
+                      elif text.startswith("-/", i):
+                          depth -= 1
+                          i += 2
+                      else:
+                          if ch == "\n":
+                              out.append("\n")
+                          i += 1
+                  elif in_string:
+                      if ch == "\\" and i + 1 < n:
+                          if text[i + 1] == "\n":
+                              out.append("\n")
+                          i += 2
+                      elif ch == '"':
+                          in_string = False
+                          out.append('"')
+                          i += 1
+                      else:
+                          if ch == "\n":
+                              out.append("\n")
+                          i += 1
+                  elif text.startswith("--", i):
+                      j = text.find("\n", i)
+                      if j == -1:
+                          break
+                      out.append("\n")
+                      i = j + 1
+                  elif text.startswith("/-", i):
+                      depth += 1
+                      i += 2
+                  elif ch == '"':
+                      in_string = True
+                      out.append('"')
+                      i += 1
+                  else:
+                      out.append(ch)
+                      i += 1
+              return "".join(out)
+
+          root_file = Path("EldenRingOpt.lean")
+          if not root_file.is_file():
+              sys.exit("Missing proofs/EldenRingOpt.lean")
+          sources = [root_file, *sorted(Path("EldenRingOpt").rglob("*.lean"))]
+          forbidden = re.compile(r"\b(sorry|admit|native_decide|unsafe|partial)\b")
+          attr_escape = re.compile(r"@\[\s*(?:implemented_by|extern)\b")
+          axiom_decl = re.compile(
+              r"(?m)^\s*(?:(?:private|protected|noncomputable|unsafe|local|scoped)\s+)*axiom\b"
+          )
+          theorem_decl = re.compile(r"(?m)^\s*(?:protected\s+)?theorem\s+([A-Za-z0-9_']+)")
+          declared_theorems: set[str] = set()
+          errors: list[str] = []
+          for src in sources:
+              stripped = strip_lean_comments(src.read_text(encoding="utf-8"))
+              for match in forbidden.finditer(stripped):
+                  errors.append(f"{src}: forbidden token {match.group(1)!r}")
+              for match in attr_escape.finditer(stripped):
+                  errors.append(f"{src}: forbidden attribute {match.group(0)!r}")
+              if axiom_decl.search(stripped):
+                  errors.append(f"{src}: contains an axiom declaration")
+              for match in theorem_decl.finditer(stripped):
+                  declared_theorems.add(f"EldenRingOpt.{match.group(1)}")
+
+          allowed = {"propext", "Classical.choice", "Quot.sound"}
+          report = Path(sys.argv[1]).read_text(encoding="utf-8")
+          depends_re = re.compile(r"'([^']+)'\s+depends on axioms:\s*\[([^\]]*)\]", re.S)
+          no_axioms_re = re.compile(r"'([^']+)'\s+does not depend on any axioms")
+          checked: set[str] = set()
+          for match in no_axioms_re.finditer(report):
+              checked.add(match.group(1))
+          for match in depends_re.finditer(report):
+              theorem = match.group(1)
+              checked.add(theorem)
+              names = [name.strip() for name in match.group(2).split(",") if name.strip()]
+              unexpected = [name for name in names if name not in allowed]
+              if unexpected:
+                  errors.append(f"Unexpected axiom(s) in {theorem!r}: {unexpected}")
+          if not checked:
+              errors.append("AuditAxioms.lean produced no axiom reports")
+          missing = sorted(declared_theorems - checked)
+          if missing:
+              errors.append(f"Public theorem(s) missing from AuditAxioms.lean: {missing}")
+          if errors:
+              for err in errors:
+                  print(f"ERROR: {err}", file=sys.stderr)
+              sys.exit(1)
+          print(
+              f"Verified {len(checked)} theorem axiom report(s) "
+              f"({len(declared_theorems)} declared public) across {len(sources)} source file(s)."
+          )
+          PY
+
+  kani-verify:
+    needs: select-checks
+    if: ${{ needs.select-checks.outputs.rust == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        # Keep RUSTUP_TOOLCHAIN scoped to setup steps so Run Kani proofs uses Kani's own toolchain.
+        shell: bash
+        env:
+          RUSTUP_PERMIT_COPY_RENAME: "1"
+          RUSTUP_TOOLCHAIN: "1.97.0"
+        run: |
+          rustup toolchain install --profile minimal --no-self-update
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+          echo "CARGO_TERM_COLOR=always" >> "$GITHUB_ENV"
+          rustc --version --verbose
+
+      - name: Cache Cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/git/db
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/er_optimizer_core/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock') }}
+
+      - name: Cache Kani verifier
+        id: kani-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+            ~/.kani
+            ~/.rustup/toolchains/beta-*
+            ~/.rustup/toolchains/nightly-*
+          key: ${{ runner.os }}-kani-0.69.0-v2
+
+      - name: Install Kani verifier
+        if: steps.kani-cache.outputs.cache-hit != 'true'
+        env:
+          RUSTUP_TOOLCHAIN: "1.97.0"
+        run: |
+          cargo install --locked kani-verifier --version 0.69.0
+          cargo kani setup
+
+      - name: Ensure Kani toolchain
+        if: steps.kani-cache.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          tc="$(tr -d '[:space:]' < "$HOME/.kani/kani-0.69.0/rust-toolchain-version")"
+          rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+          if [ ! -x "$HOME/.kani/kani-0.69.0/toolchain/bin/rustc" ]; then
+            echo "Restored Kani toolchain link is missing; installing $tc"
+            rustup toolchain install --no-self-update "$tc"
+            ln -sfn "$rustup_home/toolchains/$tc" "$HOME/.kani/kani-0.69.0/toolchain"
+          fi
+
+      - name: Run Kani proofs
+        working-directory: core/er_optimizer_core
+        run: |
+          set -euo pipefail
+          cargo-kani --lib --output-format=terse --jobs
+          git diff --exit-code -- Cargo.lock
